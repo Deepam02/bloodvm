@@ -14,7 +14,7 @@ cat > "$work/l1.json" <<J
 {"boot-source": {"kernel_image_path": "$PWD/$N/Image", "initrd_path": "$work/l1.cpio", "boot_args": "console=ttyS0 reboot=k panic=1 loglevel=4 ${L1_ARGS:-}"},
  "machine-config": {"vcpu_count": ${L1_CPUS:-4}, "mem_size_mib": ${L1_MIB:-1536}}, "entropy": {}}
 J
-.build/bloodvm --config-file "$work/l1.json" --nested < /dev/null > "$work/log" 2>&1 & vm=$!
+.build/bloodvm --no-api --config-file "$work/l1.json" --nested < /dev/null > "$work/log" 2>&1 & vm=$!
 ( sleep "$limit"; kill $vm ) > /dev/null 2>&1 & timer=$!
 wait $vm || true
 kill $timer 2>/dev/null || true; wait $timer 2>/dev/null || true

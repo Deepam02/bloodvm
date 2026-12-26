@@ -17,7 +17,7 @@ call() { rm -f /guest/v.sock; { vsock call /guest/v.sock 1000000 8 70 && echo "[
 for n in 1 2; do
   sed -i "s/SERIAL/$serial/" /guest/vm$n.json
   call "bloodvm $n"
-  timeout 20 bloodvm --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |^bloodvm|guest done|anic' | sed "s/^/[bloodvm $n] /"
+  timeout 20 bloodvm --no-api --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |^bloodvm|guest done|anic' | sed "s/^/[bloodvm $n] /"
   call "firecracker $n"
   timeout 20 firecracker --no-api --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |guest done|anic|rror' | sed "s/^/[firecracker $n] /"
 done

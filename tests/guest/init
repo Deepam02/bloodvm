@@ -51,6 +51,14 @@ if [ -n "$(arg t.memory)" ]; then
   check vmgenid sh -c 'ls -d /sys/bus/platform/drivers/vmgenid/*vmgenid'
   check vmclock sh -c 'dd if=/dev/vmclock0 bs=4 count=1 2>/dev/null | grep -q VCLK'
 fi
+if [ -n "$(arg t.wait)" ]; then
+  # tests/api.sh drives the monitor meanwhile and ends with the power button.
+  if [ -n "$(arg t.spin)" ]; then for _ in $(seq "$(nproc)"); do while :; do :; done & done; fi
+  /bin/boot-timer
+  echo "guest waiting"
+  check power-button sh -c "test \$(timeout $(arg t.wait) dd if=/dev/input/event0 bs=24 count=1 | wc -c) = 24"
+  check disk-refreshed test "$(cat /sys/block/vdb/size)" = "$(arg t.resized)"
+fi
 [ -x /extra.sh ] && . /extra.sh
 echo "guest done"
 [ "$(arg t.end)" = reboot ] && reboot -f

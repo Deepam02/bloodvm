@@ -32,6 +32,16 @@ pub fn open_net(c: vmm.config.NetworkInterface) -> vmm.net.Net needs { host.TapS
     net
 }
 
+/// Changes the rate limits of interface `index`. What is `.None` stays as it is.
+pub fn Board.limit_net(b: Board, index: u64, rx: Option<vmm.config.RateLimiter>, tx: Option<vmm.config.RateLimiter>) needs { host.PipeSys } {
+    let now = std.perf.now_ns()
+    std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
+        if rx is .Some(limits) { p.model.rx_limiter.update(limits, now) }
+        if tx is .Some(limits) { p.model.tx_limiter.update(limits, now) }
+        b.agenda.post(p.device.line, net_errand(p, b.doorbells[index]))
+    }
+}
+
 priv bundle NetHost = { vmm.Ram, vmm.Irq, vmm.Tap, vmm.Clock }
 
 priv fn store_net(mut p: Part<vmm.net.Net>, reg: u64, size: u8, value: u64) needs { NetHost } {

@@ -1,0 +1,114 @@
+/// What the API can do to a running microVM.
+namespace bloodvm
+
+pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Crew) -> str needs { ControlHost, host.Hypervisor, DeviceHost } fails { vmm.api.Refused } {
+    if c.tell(a) is .Some(json) { return json.clone() }
+    match a {
+        .Pause => {
+            let start = std.perf.now_ns()
+            if c.state == .Running {
+                // If the VM ends meanwhile, the main loop hears of it.
+                let _ = crew.pause()
+                c.state = .Paused
+            }
+            c.report_latency("pause", start)
+        }
+        .Resume => {
+            let start = std.perf.now_ns()
+            if c.state == .Paused {
+                c.state = .Running
+                crew.resume()
+            }
+            c.report_latency("resume", start)
+        }
+        .FlushMetrics => c.flush_metrics()
+        .SendCtrlAltDel => if (try board.press_power()) is .Err(_) {
+            fail vmm.api.Refused { why: "Internal VMM error: The guest uses the power button's pin as an output." }
+        }
+        .PatchDrive { id, path, limited } => {
+            let index = c.config.drives.find_index { d => d.drive_id == id }
+            let result = try c.refresh_drive(index, path, limited, board)
+            if index is .Some(i) && result is .Err(_) { c.meters.add(vmm.metrics.drive_slot(i, vmm.metrics.BLOCK_UPDATE_FAILS), 1) }
+            result?
+        }
+        .PatchNetwork { update } => {
+            let index = c.config.network.find_index { n => n.iface_id == update.iface_id }
+            let .Some(i) = index else { fail vmm.api.Refused { why: "Network config error: Unable to update the net device: $ABSENT" } }
+            board.limit_net(i, update.rx_rate_limiter, update.tx_rate_limiter)
+        }
+        .GetBalloon | .GetBalloonStatistics | .GetHinting | .StartHinting { .. } | .StopHinting => {
+            match move (try balloon_call(a, board)) {
+                .Ok(json) => return json
+                .Err(e) => fail vmm.api.Refused { why: "Internal VMM error: ${balloon_error(e)}" }
+            }
+        }
+        .ResizeBalloon { .. } | .SetBalloonInterval { .. } => {
+            match move (try balloon_call(a, board)) {
+                .Ok(json) => return json
+                .Err(e) => fail vmm.api.Refused { why: "Balloon update error: ${balloon_error(e)}" }
+            }
+        }
+        .GetMemoryHotplug => match try board.memory_status() {
+            .Ok(status) => return std.json.encode(status)
+            .Err(e) => fail vmm.api.Refused { why: "Internal VMM error: ${memory_error(e)}" }
+        }
+        .ResizeMemory { size } => if (try board.resize_memory(size.requested_size_mib)) is .Err(e) {
+            fail vmm.api.Refused { why: "Memory hotplug update error: ${memory_error(e)}" }
+        }
+        _ => return pending(a)?
+    }
+    ""
+}
+
+const ABSENT: str = "Failed perform action on device: Device not found"
+
+priv fn balloon_call(a: vmm.api.Action, board: Board) -> str needs { vmm.Ram, vmm.Irq } fails { vmm.balloon.Error } {
+    match a {
+        .GetBalloon => return std.json.encode(board.balloon_config()?)
+        .GetBalloonStatistics => return std.json.encode(board.balloon_stats()?)
+        .GetHinting => return std.json.encode(board.hinting_status()?)
+        .StartHinting { start } => board.start_hinting(start.acknowledge_on_stop)?
+        .StopHinting => board.stop_hinting()?
+        .ResizeBalloon { size } => board.resize_balloon(size.amount_mib)?
+        .SetBalloonInterval { interval } => board.set_balloon_stats_interval(interval.stats_polling_interval_s)?
+        _ => {}
+    }
+    ""
+}
+
+priv fn balloon_error(e: vmm.balloon.Error) -> str { if e is .NotFound { ABSENT } else { "Failed perform action on device: ${e.message()}" } }
+priv fn memory_error(e: vmm.hotplug.Error) -> str { if e is .NotFound { ABSENT } else { "Failed perform action on device: ${e.message()}" } }
+
+/// Both of Firecracker's threads time the action; here they are one.
+priv fn Control.report_latency(c: Control, verb: str, start: u64) needs { ControlHost } {
+    let us = (std.perf.now_ns() - start) / 1000
+    for prefix in ["", "vmm_"] { c.meters.set(vmm.metrics.slot("latencies_us.$prefix${verb}_vm"), us) }
+    c.log("'$verb vm' VMM action took $us us.")
+}
+
+/// Puts the file now at `path` behind a drive, or the same path again after
+/// its content changed.
+priv fn Control.refresh_drive(mut c: Control, index: Option<u64>, path: Option<str>, limited: bool, board: Board) needs { ControlHost, vmm.Irq } fails { vmm.api.Refused } {
+    let .Some(i) = index else { fail unpatched("Failed perform action on device: Device not found") }
+    if limited { fail vmm.api.not_built("rate_limiter") }
+    let .Some(new) = path else { fail unpatched("Block: Running method expected different backend.") }
+    let how = if c.config.drives[i].is_read_only ?? false { std.os.O_RDONLY } else { std.os.O_RDWR }
+    let file = match move (try std.os.open(new, how, 0)) {
+        .Ok(fd) => fd
+        .Err(e) => fail unpatched("Block: ${backing_error(e, new)}")
+    }
+    let size = try std.sys.Fs.size(file)
+    let fd = std.os.into_raw(move file)
+    let .Ok(bytes) = size else {
+        let _ = host.PipeSys.close(fd)
+        fail unpatched("Block: Virtio backend error: Getting a block's metadata fails for any reason: $new")
+    }
+    let old = board.swap_disk(i, vmm.DiskId { id: fd.to_u32() }, bytes)
+    let _ = host.PipeSys.close(old.id.to_i32())
+    c.config.drives[i].path_on_host = .Some(new.clone())
+    c.meters.add(vmm.metrics.drive_slot(i, vmm.metrics.BLOCK_UPDATES), 1)
+}
+
+priv fn unpatched(why: str) -> vmm.api.Refused {
+    vmm.api.Refused { why: "Drive config error: Unable to patch the block device: $why Please verify the request arguments." }
+}

@@ -3,7 +3,7 @@ namespace vmm.config
 priv fn nic(id: str, mac: Option<str>) -> NetworkInterface {
     NetworkInterface { iface_id: id.clone(), host_dev_name: "tap0", guest_mac: mac.clone() }
 }
-priv fn drive(id: str, root: bool) -> Drive { Drive { drive_id: id.clone(), is_root_device: root } }
+priv fn net_drive(id: str, root: bool) -> Drive { Drive { drive_id: id.clone(), is_root_device: root } }
 priv fn nic_ids(all: [NetworkInterface]) -> str { std.text.join([n.iface_id.clone() for n in all], ",") }
 priv fn drive_ids(all: [Drive]) -> str { std.text.join([d.drive_id.clone() for d in all], ",") }
 
@@ -36,20 +36,20 @@ test "the MTU has bounds" {
 
 test "the root drive comes first and is unique" {
     let all: Vec<Drive> = []
-    for (id, root) in [("a", false), ("b", false), ("root", true)] { add_drive(mut all, drive(id, root))? }
+    for (id, root) in [("a", false), ("b", false), ("root", true)] { add_drive(mut all, net_drive(id, root))? }
     assert drive_ids(all) == "root,a,b"
-    assert (try add_drive(mut all, drive("other", true))) is .Err(.SecondRoot)
-    add_drive(mut all, drive("root", true))?
-    add_drive(mut all, drive("a", false))?
+    assert (try add_drive(mut all, net_drive("other", true))) is .Err(.SecondRoot)
+    add_drive(mut all, net_drive("root", true))?
+    add_drive(mut all, net_drive("a", false))?
     assert drive_ids(all) == "root,a,b"
     // The old root may give way first.
-    add_drive(mut all, drive("root", false))?
-    add_drive(mut all, drive("b", true))?
+    add_drive(mut all, net_drive("root", false))?
+    add_drive(mut all, net_drive("b", true))?
     assert drive_ids(all) == "b,a,root"
 }
 
 test "the root argument names a partition or the first disk" {
-    assert drive("a", true).root_args() == " root=/dev/vda rw"
+    assert net_drive("a", true).root_args() == " root=/dev/vda rw"
     assert Drive { partuuid: .Some("0eaa91a0-01"), is_read_only: .Some(true), ..drive("a", true) }.root_args() == " root=PARTUUID=0eaa91a0-01 ro"
 }
 

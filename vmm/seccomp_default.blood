@@ -80,7 +80,7 @@ priv fn allowing(arch: Arch) -> Filter {
 priv fn Filter.allow_sockets(mut f: Filter, arch: Arch) {
     f.allow_values("socket", 0, [AF_UNIX])
     f.allow_values("fcntl", 1, [F_GETFL, F_SETFL])
-    for name in ["connect", "accept4", "close", "epoll_ctl", "epoll_pwait", "uname"] { f.allow(name) }
+    for name in ["connect", "accept4", "close", "epoll_ctl", "epoll_pwait", "uname", "getpid"] { f.allow(name) }
     if arch == .X86_64 { f.allow("epoll_wait") }
 }
 

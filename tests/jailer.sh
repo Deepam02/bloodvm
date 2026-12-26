@@ -100,7 +100,7 @@ prepare() {
 finished() { grep -q 'guest done' $1 && ! grep -q 'not ok' $1; }
 prepare vm-1
 jailer --id vm-1 --exec-file /bin/bloodvm --uid 123 --gid 456 --new-pid-ns --netns /tmp/netns --cgroup-version 2 --cgroup pids.max=20 \
-  --resource-limit no-file=64 -- --config-file /guest/vm.json < /dev/null > /tmp/log 2>&1
+  --resource-limit no-file=64 -- --no-api --config-file /guest/vm.json < /dev/null > /tmp/log 2>&1
 sleep 0.4
 pid=$(cat $jail/bloodvm.pid)
 grep -E '^(Uid|Gid|NSpid|Seccomp|NoNewPrivs|CapEff):' /proc/$pid/status
@@ -114,7 +114,7 @@ finished /tmp/log || tail -20 /tmp/log
 rm $jail/guest/Image
 
 prepare vm-2
-timeout 12 jailer --id vm-2 --exec-file /bin/bloodvm --uid 123 --gid 456 -- --config-file /guest/vm.json < /dev/null > /tmp/log 2>&1
+timeout 12 jailer --id vm-2 --exec-file /bin/bloodvm --uid 123 --gid 456 -- --no-api --config-file /guest/vm.json < /dev/null > /tmp/log 2>&1
 expect jailed-guest-exit test $? = 0
 expect jailed-guest-in-foreground finished /tmp/log
 jailer --id vm-2 --exec-file /bin/bloodvm --uid 123 --gid 456 > /tmp/log 2>&1

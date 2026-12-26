@@ -39,7 +39,7 @@ run() {
   killall nc 2>/dev/null; sleep 0.1
 }
 for c in free limited; do
-  run bloodvm --config-file /guest/$c.json 2>&1 | sed "s/^/[bloodvm $c] /"
+  run bloodvm --no-api --config-file /guest/$c.json 2>&1 | sed "s/^/[bloodvm $c] /"
   run firecracker --no-api --config-file /guest/$c.json 2>&1 | sed "s/^/[firecracker $c] /"
 done
 S

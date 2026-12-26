@@ -1,0 +1,20 @@
+namespace vmm
+
+layer Disk.Flaky: Disk {
+    fn read(disk: DiskId, offset: u64, into: [virtio.Segment]) -> () fails { DiskError } { if offset > 0 { fail DiskError.Failed } }
+    fn write(disk: DiskId, offset: u64, from: [virtio.Segment]) -> () fails { DiskError } {}
+    fn flush(disk: DiskId) -> () fails { DiskError } {}
+}
+
+test "disk work is counted, failures apart" {
+    let disk = DiskId { id: 1 }
+    let part = [virtio.Segment { at: 0, len: 512 }, virtio.Segment { at: 4096, len: 512 }]
+    provide { Disk.Flaky, Disk.Counted() } {
+        Disk.read(disk, 0, part)?
+        assert (try Disk.read(disk, 512, part)) is .Err(_)
+        Disk.write(disk, 0, part)?
+        Disk.flush(disk)?
+        let t = DiskCount.tally()
+        assert t.reads == 1 && t.read_bytes == 1024 && t.writes == 1 && t.write_bytes == 1024 && t.flushes == 1 && t.fails == 1
+    }
+}

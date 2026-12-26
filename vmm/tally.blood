@@ -1,0 +1,69 @@
+/// Layers that count what a device model asks of the host, so that the models
+/// themselves needn't.
+namespace vmm
+
+/// What one round of requests did.
+@derive(Copy, Eq, Show)
+pub struct DiskTally {
+    pub reads: u64 = 0
+    pub writes: u64 = 0
+    pub read_bytes: u64 = 0
+    pub write_bytes: u64 = 0
+    pub flushes: u64 = 0
+    pub fails: u64 = 0
+    pub read_ns: u64 = 0
+    pub write_ns: u64 = 0
+}
+
+pub shareable service DiskCount { fn tally() -> DiskTally }
+
+pub layer Disk.Counted(): Disk, DiskCount needs { Disk } {
+    let count: std.sync.Mutex<DiskTally> = no_disk_work()
+    fn read(disk: DiskId, offset: u64, into: [virtio.Segment]) -> () fails { DiskError } {
+        let start = std.perf.now_ns()
+        let result = try Disk.read(disk, offset, into)
+        let ns = std.perf.now_ns() - start
+        count.with { mut c =>
+            if result is .Ok(_) {
+                c.reads += 1
+                c.read_bytes += virtio.total(into)
+                c.read_ns += ns
+            } else { c.fails += 1 }
+        }
+        result?
+    }
+    fn write(disk: DiskId, offset: u64, from: [virtio.Segment]) -> () fails { DiskError } {
+        let start = std.perf.now_ns()
+        let result = try Disk.write(disk, offset, from)
+        let ns = std.perf.now_ns() - start
+        count.with { mut c =>
+            if result is .Ok(_) {
+                c.writes += 1
+                c.write_bytes += virtio.total(from)
+                c.write_ns += ns
+            } else { c.fails += 1 }
+        }
+        result?
+    }
+    fn flush(disk: DiskId) -> () fails { DiskError } {
+        let result = try Disk.flush(disk)
+        count.with { mut c => if result is .Ok(_) { c.flushes += 1 } else { c.fails += 1 } }
+        result?
+    }
+    fn tally() -> DiskTally { count.with { mut c => c } }
+}
+
+priv fn no_disk_work() -> std.sync.Mutex<DiskTally> { std.sync.Mutex.new(DiskTally {}) }
+
+pub shareable service RandomCount { fn given() -> u64 }
+
+pub layer Random.Counted(): Random, RandomCount needs { Random } {
+    let bytes: std.sync.Mutex<u64> = no_bytes()
+    fn fill(into: [virtio.Segment]) -> () fails { BadAddress } {
+        Random.fill(into)?
+        bytes.with { mut b => { b += virtio.total(into) } }
+    }
+    fn given() -> u64 { bytes.with { mut b => b } }
+}
+
+priv fn no_bytes() -> std.sync.Mutex<u64> { std.sync.Mutex.new(0u64) }

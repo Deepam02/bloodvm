@@ -52,12 +52,7 @@ pub fn Pipe.has_message(p: Pipe) -> bool needs { PipeSys } { wait_readable([p.ou
 
 /// Waits until one of `fds` is readable and returns which are.
 pub fn wait_readable(fds: [i32], timeout_ms: i32) -> Vec<bool> needs { PipeSys } {
-    // `struct pollfd`: descriptor, then the wanted and returned events (POLLIN is 1).
-    let entries: Vec<u64> = []
-    for fd in fds { entries.push((fd.to_i64() & 0xffff_ffff).to_u64() | 1 << 32) }
-    let count = entries.len()
-    let _ = try PipeSys.poll(mut entries, count, timeout_ms)
-    let ready: Vec<bool> = []
-    for e in entries { ready.push(e >> 48 != 0) }
-    ready
+    let on: Vec<Watch> = []
+    for fd in fds { on.push(Watch { fd }) }
+    wait_any(on, timeout_ms)
 }

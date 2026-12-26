@@ -9,18 +9,19 @@ const DEFAULT_BOOT_ARGS: str = "reboot=k panic=1 nomodule swiotlb=noforce consol
 /// Every service a running VM needs from the process.
 pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock, host.ClockSys, host.RamSys, host.IoSys, host.PipeSys, host.TapSys, host.SocketHost, std.os.Libc, host.seccomp.SeccompSys, host.Hypervisor }
 
-pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool, boot_timer: bool) -> Stop needs { Host } fails { BootError, vmm.BadAddress, host.Error, std.sys.IoError, std.os.Errno, vmm.image.Error, vmm.config.NetworkError, vmm.config.DriveError, host.TapOpenError } {
+pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool) -> Stop needs { Host } fails { BootError, vmm.BadAddress, host.Error, std.sys.IoError, std.os.Errno, vmm.image.Error, vmm.config.NetworkError, vmm.config.DriveError, host.TapOpenError } {
     let started = std.perf.now_ns()
-    let requested: Option<Moment> = if boot_timer { .Some(Moment.now()) } else { .None }
-    let cpus = c.machine.vcpu_count
-    if cpus == 0 || cpus > 32 { fail BootError.BadConfig { why: "vcpu_count must be 1 to 32" } }
-    if c.machine.mem_size_mib == 0 { fail BootError.BadConfig { why: "mem_size_mib must not be zero" } }
+    control.begin()
+    let c = control.config.clone()
+    let .Some(boot) = c.boot_source else { fail BootError.BadConfig { why: "Cannot start microvm without kernel configuration." } }
+    let cpus = c.machine.vcpu_count.to_u64()
+    if cpus == 0 || cpus > 32 { fail BootError.BadConfig { why: "The number of vCPUs ($cpus) exceeds the maximum for a KVM microVM (32)." } }
     let ram_size = c.machine.mem_size_mib << 20
     let x86 = std.os.host_cpu() is .X86_64
     // On x86-64 this is only the RAM below the first hole.
     let ram = if x86 { host.Region.map(0, vmm.x86.ram(ram_size)[0].len)? } else { host.Region.map(vmm.layout.DRAM_START, ram_size)? }
 
-    let kernel = std.sys.Fs.open(c.boot_source.kernel_image_path, .Read)?
+    let kernel = std.sys.Fs.open(boot.kernel_image_path, .Read)?
     defer std.sys.Fs.close_quiet(move kernel)
     let x86_kernel: Option<vmm.x86.Kernel> = .None
     let entry: u64 = 0
@@ -38,7 +39,7 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool,
         fdt_at = vmm.layout.DRAM_START + ram_size - vmm.layout.FDT_MAX_SIZE
     }
     let initrd: Option<(u64, u64)> = .None
-    if c.boot_source.initrd_path is .Some(path) {
+    if boot.initrd_path is .Some(path) {
         let file = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move file)
         let size = std.sys.Fs.size(file)?
@@ -48,17 +49,15 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool,
         initrd = .Some((at, size))
     }
 
-    let board = Board.new(if x86 { vmm.Places.x86() } else { vmm.Places.arm64() }, Platform.new(requested))?
+    let board = Board.new(if x86 { vmm.Places.x86() } else { vmm.Places.arm64() }, control.meters, control.console, control.boot_timer)?
     defer board.release()
-    let args = (c.boot_source.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
+    let args = (boot.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
     if c.balloon is .Some(b) {
         if (try board.add_balloon(b, c.machine.mem_size_mib)) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
     }
     let extras = Extras.new()
     let hotplug_at = if c.memory_hotplug is .Some(h) { extras.reserve(h)? } else { 0 }
-    let drives: Vec<vmm.config.Drive> = []
-    for d in c.drives { vmm.config.add_drive(mut drives, d.clone())? }
-    for d in drives {
+    for d in c.drives {
         let path = d.path_on_host ?? ""
         let read_only = d.is_read_only ?? false
         let file = std.sys.Fs.open(path, if read_only { .Read } else { .ReadWrite })?
@@ -70,7 +69,7 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool,
             disk: vmm.DiskId { id: fd.to_u32() }
             size: size?
             read_only
-            writeback: (d.cache_type ?? "Unsafe") == "Writeback"
+            writeback: d.cache_type == .Writeback
             id
         }
         if d.is_root_device { args.push(d.root_args()) }
@@ -114,32 +113,47 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool,
         defer crew.dismiss()
         filters.vmm.install()?
         crew.start(entry, context)
+        control.started()
         std.sys.Stdio.eprintln("bloodvm: guest started after ${(std.perf.now_ns() - started) / 1000} us")
-        let why = attend(board, crew)
+        let why = attend(mut control, board, crew)
         std.sys.Stdio.eprintln("bloodvm: guest stopped ($why) after ${(std.perf.now_ns() - started) / 1000000} ms")
         why
     }
 }
 
 /// Serves everything that happens outside the guest until the VM stops.
-priv fn attend(board: Board, crew: Crew) -> Stop needs { DeviceHost } {
+priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { DeviceHost, ControlHost, host.Hypervisor } {
     let vsock = board.vsock_fd()
     let typing = true
     loop {
-        // `poll` ignores a negative descriptor.
+        while control.next() is .Some((client, action)) {
+            let result = try control.operate(action, board, crew)
+            control.answer(client, result)
+        }
+        control.sweep()
         let errands = board.agenda.errands()
-        let fds: Vec<i32> = [crew.reports.out, if typing { 0 } else { -1 }, board.agenda.bell.out, vsock]
-        let own = fds.len()
-        for e in errands { for fd in e.fds { fds.push(fd) } }
-        let ready = host.wait_readable(fds, sooner(wait_time(errands), board.tick()))
+        // A paused guest gets its input later. `poll` ignores a negative descriptor.
+        let input = if typing && control.state == .Running { 0 } else { -1 }
+        let on: Vec<host.Watch> = [host.Watch { fd: crew.reports.out }, host.Watch { fd: input }, host.Watch { fd: board.agenda.bell.out }, host.Watch { fd: vsock }]
+        let own = on.len()
+        for e in errands { for fd in e.fds { on.push(host.Watch { fd }) } }
+        let api = on.len()
+        on.append_copy(control.watches())
+        let ready = host.wait_any(on, sooner(sooner(wait_time(errands), board.tick()), control.journal.wait_ms()))
         if ready[0] {
-            if crew.ended() is .Some(why) { return why }
+            match crew.hear() {
+                .Ended { stop } => return stop
+                .Booted { at } => control.booted(at)
+                .Nothing => {}
+            }
         }
         if ready[1] { typing = type_from_stdin(board) }
         if ready[2] { board.agenda.hush() }
         if ready[3] { board.serve_vsock() }
         let now = std.perf.now_ns()
         for i in 0..errands.len() { if ready[own + 2 * i] || ready[own + 2 * i + 1] || errands[i].at <= now { board.tend(i) } }
+        control.exchange(ready[api..ready.len()])
+        if control.journal.is_due() { control.flush_metrics() }
     }
 }
 

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Sends the requests in tests/guest/api-requests to BloodVM and to Firecracker,
+# both on Linux/KVM inside a nested host, and shows where the answers differ.
+# Known differences are in tests/parity.expected.
+set -eu
+cd "$(dirname -- "$0")/.."
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+python3 -I tests/guest/boot-timer.py "$work/boot-timer"
+python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
+  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static bin/boot-timer="$work/boot-timer" init=tests/guest/init
+python3 -I tests/config.py "$work" x x 2 > "$work/vm1.json"
+head -c 1024 /dev/zero > "$work/small.img"
+cat > "$work/script" <<'S'
+for vmm in bloodvm firecracker; do
+  mkdir -p /tmp/$vmm; cd /tmp/$vmm; sock=/tmp/$vmm/sock out=/tmp/$vmm/serial metrics=/tmp/$vmm/metrics
+  $vmm --api-sock $sock --id my-vm --log-path /tmp/$vmm/log --show-level --boot-timer < /dev/null > stdout 2>&1 & pid=$!
+  usleep 300000
+  . /guest/api-requests
+  # The guest reacts to the power button, reports and powers off.
+  for _ in $(seq 50); do kill -0 $pid 2>/dev/null || break; usleep 100000; done
+  wait $pid; echo "$vmm exit status $?"
+  for f in stdout log metrics serial; do sed "s/^/$vmm $f| /" $f; done
+done
+S
+tools/nested/run.sh "$work/script" 90 guest/api-requests=tests/guest/api-requests guest/test-initrd="$work/initrd" \
+  guest/vm1.json="$work/vm1.json" guest/disk.img="$work/disk.img" guest/small.img="$work/small.img" > "$work/all"
+[ $# = 0 ] || cp "$work/all" "$1"
+python3 -I tests/parity.py "$work/all" tests/parity.expected

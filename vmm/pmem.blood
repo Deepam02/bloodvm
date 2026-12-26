@@ -10,13 +10,14 @@ const FLUSH: u32 = 0
 const OK: u32 = 0
 const FAILED: u32 = 0xffff_ffff
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Config {
     pub id: str
     pub path_on_host: str
     pub root_device: bool = false
     pub read_only: bool = false
+    pub rate_limiter: Option<vmm.config.RateLimiter> = .None
 }
 
 /// Checks that at most one device, disk or persistent memory, is the root.

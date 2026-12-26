@@ -1,6 +1,13 @@
 namespace bloodvm
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock } {
+// Firecracker's exit codes.
+const EXIT_FAILED: u8 = 1
+const EXIT_BAD_CONFIG: u8 = 152
+const EXIT_BAD_ARGUMENTS: u8 = 153
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    // Writing to a client that has gone must fail, not end the monitor.
+    std.sys.Process.ignore_sigpipe()
     provide { host.RamSys, host.IoSys, host.PipeSys, host.ClockSys, host.TapSys, host.StreamSys, std.os.Libc, std.os.KqueueSys, std.os.EpollSys, host.seccomp.SeccompSys } {
         if std.os.target() is .Linux {
             if std.os.host_cpu() is .X86_64 {
@@ -15,33 +22,71 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Thre
 }
 
 priv fn app() -> u8 needs { Host, std.sys.Env } {
-    let o = try { cli.parse<Options>(std.os.args())? } catch { u => return cli.report(move u) }
-    if !vmm.is_instance_id(o.id) { return refuse("invalid instance ID: it takes 1 to 64 letters, digits and hyphens") }
-    try {
-        let filters = o.filters()?
-        let c = std.json.decode<vmm.config.Config>(std.sys.Fs.read_text(o.config_file)?)?
-        match run_vm(c, filters, o.nested, o.boot_timer)? { .Failed { .. } => 1, _ => 0 }
-    } catch {
-        std.json.Bad { .. } => refuse("the configuration isn't valid JSON of the expected shape")
-        std.Malformed { .. } => refuse("the configuration isn't UTF-8")
-        std.sys.IoError { path, kind, .. } => refuse("$path: $kind")
-        std.os.Errno { code } => refuse("the host refused with errno $code")
-        host.Error { op, code } => refuse("the hypervisor refused $op with $code")
-        vmm.BadAddress { at, len } => refuse("guest memory has no $len bytes at $at")
-        vmm.image.Error.NotAnImage => refuse("the kernel is not an arm64 Image")
-        vmm.image.Error.TooLarge { need, have } => refuse("the kernel needs $need bytes of memory, the guest has $have")
-        BootError.BadConfig { why } => refuse(why)
-        vmm.config.DriveError.SecondRoot => refuse("A root block device already exists!")
-        vmm.config.NetworkError.BadMac { mac } => refuse("$mac is not a MAC address")
-        vmm.config.NetworkError.MacInUse { mac } => refuse("The MAC address is already in use: $mac")
-        vmm.config.NetworkError.BadMtu { mtu } => refuse("the MTU $mtu is not 68 to 65535")
-        host.TapOpenError.Unsupported => refuse("network interfaces need a Linux host")
-        host.TapOpenError.BadName { name } => refuse("$name is too long for an interface name")
-        host.TapOpenError.Refused { name, errno } => refuse("the host refused tap interface $name with errno $errno")
+    let o = try { cli.parse<Options>(std.os.args())? } catch {
+        u => return if cli.report(move u) == 0 { 0 } else { EXIT_BAD_ARGUMENTS }
+    }
+    if o.version {
+        let _ = try std.sys.Stdio.write_out("BloodVM v$VERSION (Firecracker API v$API_VERSION)\n\n")
+        return 0
+    }
+    if (try o.check()) is .Err(e) { return refuse(e.why, EXIT_BAD_ARGUMENTS) }
+    if o.level is .Some(name) && vmm.log.Level.read(name) is .None { return refuse("Invalid LevelFilter: $name", EXIT_BAD_CONFIG) }
+    let filters = try { o.filters()? } catch {
+        BootError.BadConfig { why } => return refuse(why, EXIT_FAILED)
+        std.sys.IoError { path, kind, .. } => return refuse("$path: ${kind.message()}", EXIT_FAILED)
+        std.os.Errno { code } => return refuse("the host refused the system call filter with errno $code", EXIT_FAILED)
+    }
+    let control = try { Control.new(o)? } catch { vmm.api.Refused { why, .. } => return refuse(why, EXIT_FAILED) }
+    defer control.close()
+    let code = serve(mut control, filters, o)
+    control.log(if code == 0 { "BloodVM exiting successfully. exit_code=0" } else { "BloodVM exiting with error. exit_code=$code" })
+    code
+}
+
+/// Brings up one microVM, from the file or through the API, and runs it.
+priv fn serve(mut c: Control, filters: host.seccomp.Filters, o: Options) -> u8 needs { Host } {
+    if o.config_file is .Some(path) {
+        try { c.load(std.sys.Fs.read_text(path)?)? } catch {
+            vmm.api.Refused { why, .. } => return refuse(why, EXIT_FAILED)
+            std.Malformed { .. } => return refuse("the configuration isn't UTF-8", EXIT_FAILED)
+            std.sys.IoError { path, kind, .. } => return refuse("$path: ${kind.message()}", EXIT_FAILED)
+        }
+    }
+    loop {
+        if o.config_file is .None { c.await_start() }
+        try {
+            let stop = start(mut c, filters, o.nested)?
+            c.log("Vmm is stopping.")
+            c.flush_metrics()
+            return if stop is .Failed { .. } { EXIT_FAILED } else { 0 }
+        } catch {
+            vmm.api.Refused { why, .. } => if !c.start_failed(why) { return refuse(why, EXIT_FAILED) }
+        }
     }
 }
 
-priv fn refuse(why: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bloodvm: $why")
-    1
+/// Runs the microVM, and says in words why it couldn't.
+priv fn start(mut c: Control, filters: host.seccomp.Filters, nested: bool) -> Stop needs { Host } fails { vmm.api.Refused } {
+    let why = try { return run_vm(mut c, filters, nested)? } catch {
+        std.sys.IoError { path, kind, .. } => "$path: ${kind.message()}"
+        std.os.Errno { code } => "the host refused with errno $code"
+        host.Error { op, code } => "the hypervisor refused $op with $code"
+        vmm.BadAddress { at, len } => "guest memory has no $len bytes at $at"
+        vmm.image.Error.NotAnImage => "System configuration error: Cannot load kernel due to invalid memory configuration or invalid kernel image: Kernel Loader: failed to load PE kernel image: PE Kernel Loader: invalid Image magic number"
+        vmm.image.Error.TooLarge { need, have } => "the kernel needs $need bytes of memory, the guest has $have"
+        BootError.BadConfig { why } => why
+        vmm.config.NetworkError.BadMac { mac } => "$mac is not a MAC address"
+        vmm.config.NetworkError.MacInUse { mac } => "The MAC address is already in use: $mac"
+        vmm.config.NetworkError.BadMtu { mtu } => "the MTU $mtu is not 68 to 65535"
+        vmm.config.DriveError.SecondRoot => "A root block device already exists!"
+        host.TapOpenError.Unsupported => "network interfaces need a Linux host"
+        host.TapOpenError.BadName { name } => "$name is too long for an interface name"
+        host.TapOpenError.Refused { name, errno } => "the host refused tap interface $name with errno $errno"
+    }
+    fail vmm.api.Refused { why }
+}
+
+priv fn refuse(why: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Error: $why")
+    code
 }

@@ -15,7 +15,7 @@ fail=0
 for cpus in 1 4; do
   python3 -I tests/config.py "$work" "$PWD/.assets/guest/vmlinux-6.1.188" "$work/initrd" $cpus > "$work/vm.json"
   rm -f "$work/v.sock"
-  ( .build/bloodvm --config-file "$work/vm.json" < /dev/null > "$work/log" 2>&1 & vm=$!
+  ( .build/bloodvm --no-api --config-file "$work/vm.json" < /dev/null > "$work/log" 2>&1 & vm=$!
     ( sleep 15; kill $vm ) > /dev/null 2>&1 & timer=$!
     .build/vsock-host call "$work/v.sock" 1000000 8 70 > "$work/host" 2>&1 && echo "ok vsock-host-side" >> "$work/host" || echo "not ok vsock-host-side" >> "$work/host"
     wait $vm || true; kill $timer 2>/dev/null ) 2>/dev/null || true

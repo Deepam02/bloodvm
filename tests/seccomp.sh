@@ -23,7 +23,7 @@ cat > "$work/no-fsync.json" <<'J'
 J
 cat > "$work/script" <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
-run() { (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm --config-file /guest/vm.json "$@" > /tmp/log 2>&1; echo $? > /tmp/code; }
+run() { (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm --no-api --config-file /guest/vm.json "$@" > /tmp/log 2>&1; echo $? > /tmp/code; }
 threads() { cat /proc/$(pidof bloodvm)/task/*/status | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
 
 run & sleep 2
