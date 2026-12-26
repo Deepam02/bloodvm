@@ -26,6 +26,10 @@ BloodVM is one process per microVM. Three packages keep what can be proven pure 
 
 **One hypervisor interface.** `host.Hypervisor` has a KVM layer and a Hypervisor.framework layer. The latter exists so the monitor can be developed on a Mac. It also boots a Linux/KVM guest hypervisor, in which the KVM backend and stock Firecracker are tested.
 
+**A snapshot is a state file and the guest's memory.** The state file starts with a magic number, version, platform and checksum. Restoring builds the board from the saved configuration, the way a start does, and then puts each model's saved state into it; a state that doesn't fit is refused. A new device must be added to `Board.save_devices` and `Board.restore`, or it would come back empty. Memory is mapped from its file, so loading doesn't depend on its size. A `Diff` writes only changed pages: KVM logs what the guest wrote, and `Region.noting` what the monitor wrote. Vsock connections end at a snapshot, as in Firecracker.
+
+**An empty VM is ready while the API waits.** The first VM on a host makes KVM take over every CPU, which takes time. `create_blank` does that before a start or load asks for it. The price: every waiting monitor holds one empty VM.
+
 **Orders, then a kick.** Each vCPU thread has an inbox. To interrupt a vCPU, put an order there and kick it. An order is never missed and a stray kick does nothing.
 
 ## Threads

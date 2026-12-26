@@ -2,6 +2,7 @@
 /// power button.
 namespace bloodvm
 
+@derive(std.Json)
 pub struct Platform {
     rtc: vmm.rtc.Rtc
     gpio: vmm.gpio.Gpio

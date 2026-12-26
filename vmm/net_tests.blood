@@ -258,3 +258,22 @@ test "a driver that never stops sending yields to other devices" {
         assert n.moved == BURST && d.used_count()?.to_u64() == BURST
     }
 }
+
+test "a frame the limiter holds back survives a snapshot" {
+    provide { vmm.Ram.Memory(BASE, SIZE), vmm.testing.Tap.Wire, vmm.testing.Clock.Manual } {
+        let (d, n) = (driver(), nic())
+        let q = d.queue()
+        n.rx_limiter = ops(1, 1000)
+        stock_up(mut d, 6)?
+        vmm.testing.Wire.deliver(frame(100))
+        vmm.testing.Wire.deliver(frame(200))
+        assert poll(mut n, mut q, F_MRG_RXBUF) is .Ok(_)
+        assert d.used_count()? == 1
+        let copy = nic()
+        copy.restore(std.json.decode<Saved>(std.json.encode(n.save(vmm.Clock.now())))?, vmm.Clock.now())
+        assert copy.room == n.room && copy.buffers.len() == n.buffers.len()
+        vmm.testing.Time.advance(1_000_000_000)
+        assert poll(mut copy, mut q, F_MRG_RXBUF) is .Ok(_)
+        assert d.used_count()? == 2 && d.used(1)?.1 == 200
+    }
+}

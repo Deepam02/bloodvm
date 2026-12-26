@@ -1,0 +1,30 @@
+/// Sets of guest pages, one bit each.
+namespace vmm.pages
+
+/// Splits the marked pages among the first `count` into runs of neighbours:
+/// first page and length.
+pub fn runs(bits: [u64], count: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at = next(bits, count, 0, true)
+    while at < count {
+        let end = next(bits, count, at, false)
+        out.push((at, end - at))
+        at = next(bits, count, end, true)
+    }
+    out
+}
+
+/// Marks page `i`.
+pub fn mark(mut bits: [u64], i: u64) { bits[i / 64] |= 1 << (i % 64) }
+
+/// The first page from `from` on that is `marked` or not, or `count`.
+priv fn next(bits: [u64], count: u64, from: u64, marked: bool) -> u64 {
+    let page = from
+    while page < count {
+        let word = if marked { bits[page / 64] } else { ~bits[page / 64] }
+        let left = word >> (page % 64)
+        if left != 0 { return std.num.min(page + left.trailing_zeros(), count) }
+        page = (page / 64 + 1) * 64
+    }
+    count
+}

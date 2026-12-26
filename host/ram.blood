@@ -15,7 +15,9 @@ pub shareable extern service RamSys {
     fn madvise(at: u64, len: u64, advice: i32) -> i32 fails { std.os.Errno } = "madvise";
     /// See `clean.c`.
     fn clean(at: u64) = "host_clean";
+    fn mincore(at: u64, len: u64, @ptr mut pages: [u8]) -> i32 fails { std.os.Errno } = "mincore";
     fn getpagesize() -> i32 = "getpagesize";
+    fn fill(at: u64, byte: i32, len: u64) -> u64 = "memset";
     fn copy_in(dst: u64, src: [u8]) -> u64 = "memcpy";
     fn copy_out(src: u64, mut dst: [u8]) = "bcopy";
     fn load16(at: u64) -> u16 = "host_load16";
@@ -27,6 +29,7 @@ pub shareable extern service RamSys {
     /// The address of `words`, for kernel structures that point at others. The
     /// caller keeps `words` alive with `defer keep(words)`.
     fn address(@ptr words: [u64]) -> u64 = "host_identity";
+    fn address_of(@ptr bytes: [u8]) -> u64 = "host_identity";
     @c_symbol("host_load16") priv fn at_load16() -> std.ffi.CFn<fn(u64) -> u16>;
     @c_symbol("host_load32") priv fn at_load32() -> std.ffi.CFn<fn(u64) -> u32>;
     @c_symbol("host_load64") priv fn at_load64() -> std.ffi.CFn<fn(u64) -> u64>;
@@ -93,6 +96,8 @@ pub struct Region {
     priv attached: u64 = 0
     /// The size of its pages, or zero for the host's usual ones.
     priv page: u64 = 0
+    /// Where this process notes which pages it touched, one byte each, or zero.
+    priv notes: u64 = 0
 }
 
 /// Maps `size` bytes of zeroed memory for guest address `guest`. Pages cost
@@ -135,8 +140,31 @@ pub fn Region.map_pages(guest: u64, size: u64, pages: vmm.config.HugePages, late
     }
 }
 
+/// The same memory, with a note kept of each page this process touches. The
+/// hypervisor's log has only what the guest itself writes.
+pub fn Region.noting(r: Region) -> Region needs { RamSys } fails { std.os.Errno } {
+    Region { notes: Region.map(0, r.size / page_size() + 1)?.base, ..r }
+}
+
+pub fn page_size() -> u64 needs { RamSys } { RamSys.getpagesize().to_u64() }
+
+/// Notes that this process touches `len` bytes at guest address `at`, which
+/// must be in `r`.
+fn Region.note(r: Region, at: u64, len: u64) needs { RamSys } {
+    if r.notes == 0 || len == 0 { return }
+    let page = page_size()
+    let first = (at - r.guest) / page
+    let last = (at - r.guest + len - 1) / page
+    let _ = RamSys.fill(r.notes + first, 1, last - first + 1)
+}
+
 /// Gives the memory back. The guest must be gone.
-pub fn Region.unmap(r: Region) needs { RamSys } { if r.size != 0 { let _ = try RamSys.munmap(r.base, r.size) } }
+pub fn Region.unmap(r: Region) needs { RamSys } {
+    if r.size == 0 { return }
+    let _ = try RamSys.munmap(r.base, r.size)
+    if r.notes != 0 { let _ = try RamSys.munmap(r.notes, r.size / page_size() + 1) }
+    if r.slot != 0 { let _ = try RamSys.munmap(r.attached, r.size / r.slot * 2) }
+}
 
 pub fn Memory.unmap(m: Memory) needs { RamSys } { for r in m.regions { r.unmap() } }
 
@@ -151,6 +179,7 @@ pub fn Region.host(r: Region, at: u64, len: u64) -> u64 fails { vmm.BadAddress }
 /// slower on nested KVM, and truncating the file would have killed the VM.
 pub fn Region.fill(r: Region, at: u64, fd: i32, len: u64) needs { RamSys } fails { vmm.BadAddress, std.os.Errno } {
     let to = r.host(at, len)?
+    r.note(at, len)
     let done: u64 = 0
     while done < len {
         match try RamSys.pread(fd, to + done, len - done, done.to_i64()) {
@@ -187,10 +216,13 @@ pub fn Memory.with(m: Memory, more: Region) -> Memory {
 }
 
 /// Where `len` bytes at guest address `at` live in this process. They must lie
-/// in one region.
+/// in one region. The caller may write them: they count as dirty from now on.
 pub fn Memory.host(m: Memory, at: u64, len: u64) -> u64 needs { RamSys } fails { vmm.BadAddress } {
     for r in m.regions {
-        if at >= r.guest && len <= r.size && at - r.guest <= r.size - len && r.size != 0 && r.is_attached(at, len) { return r.base + (at - r.guest) }
+        if at >= r.guest && len <= r.size && at - r.guest <= r.size - len && r.size != 0 && r.is_attached(at, len) {
+            r.note(at, len)
+            return r.base + (at - r.guest)
+        }
     }
     fail vmm.BadAddress { at, len }
 }

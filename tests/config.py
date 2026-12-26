@@ -1,6 +1,6 @@
 """Prints a VM configuration for the integration tests and creates its files.
 
-Usage: config.py DIR KERNEL INITRD CPUS [GUEST_DIR]
+Usage: config.py DIR KERNEL INITRD CPUS [GUEST_DIR [MORE_BOOT_ARGS]]
 """
 import json
 import os
@@ -8,6 +8,7 @@ import sys
 
 work, kernel, initrd, cpus = sys.argv[1:5]
 seen_as = sys.argv[5] if len(sys.argv) > 5 else work
+more = " " + sys.argv[6] if len(sys.argv) > 6 else ""
 disk = bytearray(4 << 20)
 disk[:16] = b"BLOODVM-DISK-OK\n"
 with open(f"{work}/disk.img", "wb") as out:
@@ -22,7 +23,7 @@ serial = f"{stat.st_dev}{stat.st_rdev}{stat.st_ino}"[:20] if seen_as == work els
 json.dump({
     "boot-source": {
         "kernel_image_path": kernel, "initrd_path": initrd,
-        "boot_args": f"console=ttyS0 reboot=k panic=1 quiet t.cpus={cpus} t.disk={len(disk) // 512} t.serial={serial} t.memory=1",
+        "boot_args": f"console=ttyS0 reboot=k panic=1 quiet t.cpus={cpus} t.disk={len(disk) // 512} t.serial={serial} t.memory=1{more}",
     },
     "drives": [{"drive_id": "data", "is_root_device": False, "is_read_only": False,
                 "path_on_host": f"{seen_as}/disk.img"}],

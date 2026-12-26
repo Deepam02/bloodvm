@@ -1,7 +1,7 @@
 /// What the API can do to a running microVM.
 namespace bloodvm
 
-pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Crew) -> str needs { ControlHost, host.Hypervisor, DeviceHost } fails { vmm.api.Refused } {
+pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Crew) -> str needs { ControlHost, host.Hypervisor, DeviceHost, host.IoSys, host.RamSys, std.os.Libc } fails { vmm.api.Refused } {
     if c.tell(a) is .Some(json) { return json.clone() }
     match a {
         .Pause => {
@@ -16,10 +16,19 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
         .Resume => {
             let start = std.perf.now_ns()
             if c.state == .Paused {
-                lost(try crew.resume())?
+                if (try crew.resume()) is .Err(e) { fail vmm.api.Refused { why: "Internal VMM error: the hypervisor refused ${e.op} with ${e.code}" } }
                 c.state = .Running
             }
             c.report_latency("resume", start)
+        }
+        .CreateSnapshot { create } => {
+            let start = std.perf.now_ns()
+            if c.state != .Paused { fail vmm.api.Refused { why: "Create snapshot error: Cannot save the microVM state: Operation not allowed: snapshot requires a paused microVM" } }
+            create_snapshot(create, c.config, board, crew)?
+            let us = (std.perf.now_ns() - start) / 1000
+            let kind = if create.snapshot_type == .Diff { "diff" } else { "full" }
+            for prefix in ["", "vmm_"] { c.meters.set(vmm.metrics.slot("latencies_us.$prefix${kind}_create_snapshot"), us) }
+            c.log("'create $kind snapshot' VMM action took $us us.")
         }
         .FlushMetrics => c.flush_metrics()
         .SendCtrlAltDel => if (try board.press_power()) is .Err(_) {

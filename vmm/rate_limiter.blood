@@ -13,7 +13,7 @@ const RETRY: u64 = 100 * MS
 
 /// Holds `size` tokens and refills from empty in `refill` nanoseconds. A `size`
 /// of zero means no limit.
-@derive(Copy)
+@derive(std.Json, Copy)
 priv struct Bucket {
     size: u64 = 0
     refill: u64 = 0
@@ -96,7 +96,7 @@ priv fn Bucket.give_back(mut b: Bucket, tokens: u64) {
 }
 
 /// Limits one queue. Every time is one of `vmm.Clock`'s.
-@derive(Copy)
+@derive(std.Json, Copy)
 pub struct RateLimiter {
     priv bandwidth: Bucket = Bucket {}
     priv ops: Bucket = Bucket {}
@@ -109,6 +109,29 @@ pub fn RateLimiter.none() -> RateLimiter { RateLimiter {} }
 pub fn RateLimiter.new(from: Option<vmm.config.RateLimiter>, now: u64) -> RateLimiter {
     let .Some(c) = from else { return RateLimiter.none() }
     RateLimiter { bandwidth: bucket(c.bandwidth, now), ops: bucket(c.ops, now) }
+}
+
+/// The limiter for a snapshot. Hosts' clocks differ, so it says how long ago
+/// tokens were counted and how long the wait still is.
+pub fn RateLimiter.save(l: RateLimiter, now: u64) -> RateLimiter {
+    let out = l.shifted(now)
+    if l.blocked_until != 0 { out.blocked_until = std.num.max(l.blocked_until.saturating_sub(now), 1) }
+    out
+}
+
+/// Turns what `save` returned back into a limiter.
+pub fn RateLimiter.restore(saved: RateLimiter, now: u64) -> RateLimiter {
+    let out = saved.shifted(now)
+    if saved.blocked_until != 0 { out.blocked_until = now.saturating_add(saved.blocked_until) }
+    out
+}
+
+/// Turns points in time into how long ago they were, and back.
+priv fn RateLimiter.shifted(l: RateLimiter, now: u64) -> RateLimiter {
+    let out = l
+    out.bandwidth.counted = now.saturating_sub(l.bandwidth.counted)
+    out.ops.counted = now.saturating_sub(l.ops.counted)
+    out
 }
 
 /// Replaces the buckets `from` names, which start full. A bucket of size zero

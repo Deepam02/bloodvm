@@ -11,6 +11,10 @@ pub shareable extern service KvmSys {
     @c_symbol("host_on_kick") fn kick_handler() -> std.ffi.CFn<fn(i32) -> ()>;
     fn eventfd(count: u32, flags: i32) -> i32 fails { std.os.Errno } = "eventfd";
     fn close(fd: i32) -> i32 = "close";
+    fn syscall(number: i64, ...arg: u64) -> i64 fails { std.os.Errno } = "syscall";
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket";
+    fn connect(fd: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "connect";
+    fn sendmsg(fd: i32, @ptr message: [u64], flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
     fn pthread_self() -> u64 = "pthread_self";
     fn pthread_kill(thread: u64, signal: i32) -> i32 = "pthread_kill";
 }
@@ -32,6 +36,7 @@ const KVM_CREATE_VM: u64 = 0xae01
 const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xae04
 const KVM_CREATE_VCPU: u64 = 0xae41
 const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020_ae46
+const KVM_MEM_LOG_DIRTY_PAGES: u64 = 1 << 0
 const KVM_MEM_READONLY: u64 = 1 << 1
 const KVM_IRQ_LINE: u64 = 0x4008_ae61
 const KVM_IOEVENTFD: u64 = 0x4040_ae79
@@ -75,12 +80,18 @@ const EVENT_SHUTDOWN: u32 = 1
 const EVENT_RESET: u32 = 2
 
 pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
-    fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } { create_vm(config)? }
+    // The first VM on a host also makes KVM take over every CPU.
+    fn create_blank() -> Option<host.Blank> { (try open_blank()).ok() }
+    fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
+        let vm = create_vm(config)?
+        vm.gic = open_gic(vm.fd)?
+        vm
+    }
     fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu fails { host.Error } { create_cpu(vm, index)? }
     fn close_cpu(cpu: host.Cpu) -> () { let _ = KvmSys.close(cpu.id.to_i32()) }
     fn forget(vm: host.Vm, who: host.Kick) -> () { let _ = try host.RamSys.munmap(who.b, vm.page_size) }
     fn close_vm(vm: host.Vm) -> () { close_vm(vm) }
-    fn finish_vm(vm: host.Vm, cpus: u64) -> () fails { host.Error } { create_gic(vm, cpus)? }
+    fn finish_vm(vm: host.Vm, _cpus: u64) -> () fails { host.Error } { init_gic(vm.gic)? }
     fn start(vm: host.Vm, cpu: host.Cpu, entry: u64, context: u64) -> () fails { host.Error } {
         set_reg(cpu, REG_PSTATE, BOOT_PSTATE)?
         set_reg(cpu, REG_PC, entry)?
@@ -107,15 +118,24 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     fn map_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, slot.size)? }
     // KVM drops a slot that is given size zero.
     fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
+    fn serve_faults(ram: host.Memory, handler: str) -> () fails { host.Error, vmm.BadAddress } { serve_faults(ram, handler)? }
+    fn save_cpu(cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_cpu(cpu)? }
+    fn restore_cpu(cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_cpu(cpu, saved)? }
+    fn restore_clock(cpu: host.Cpu, saved: [u8], _elapsed: u64) -> () fails { host.Error } { restore_clock(cpu, saved)? }
+    fn host_clock() -> u64 { 0 }
+    fn save_gic(vm: host.Vm, cpus: u64) -> Vec<u8> fails { host.Error } { save_gic(vm, cpus)? }
+    fn restore_gic(vm: host.Vm, cpus: u64, saved: [u8]) -> () fails { host.Error } { restore_gic(vm, cpus, saved)? }
+    fn take_dirty(vm: host.Vm, slot: u64, pages: u64) -> Option<Vec<u64>> fails { host.Error } { take_dirty(vm, slot, pages)? }
 }
 
 /// `struct kvm_userspace_memory_region`: slot and flags, guest address, size, host address.
 priv fn set_slot(vm: host.Vm, slot: host.Slot, size: u64) needs { KvmSys } fails { host.Error } {
-    let flags = if slot.read_only { KVM_MEM_READONLY } else { 0 }
+    let flags = if slot.read_only { KVM_MEM_READONLY } else if slot.is_ram && vm.track_dirty { KVM_MEM_LOG_DIRTY_PAGES } else { 0 }
     let _ = on(.MapMemory, try KvmSys.ioctl_in(vm.fd, KVM_SET_USER_MEMORY_REGION, [slot.id | flags << 32, slot.guest, size, slot.host]))?
 }
 
 priv fn close_vm(vm: host.Vm) needs { KvmSys } {
+    if vm.gic >= 0 { let _ = KvmSys.close(vm.gic) }
     let _ = KvmSys.close(vm.fd)
     let _ = KvmSys.close(vm.kvm)
 }
@@ -143,19 +163,24 @@ priv fn pulse(vm: host.Vm, irq: u64) needs { KvmSys } {
     let _ = try KvmSys.ioctl_in(vm.fd, KVM_IRQ_LINE, [irq])
 }
 
-priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { host.Error, vmm.BadAddress } {
+priv fn open_blank() -> host.Blank needs { KvmSys } fails { host.Error } {
     let kvm = on(.OpenHypervisor, try KvmSys.open(c"/dev/kvm", O_RDWR_CLOEXEC))?
-    let fd = on(.CreateVm, try KvmSys.ioctl(kvm, KVM_CREATE_VM, 0))?
+    host.Blank { kvm, vm: on(.CreateVm, try KvmSys.ioctl(kvm, KVM_CREATE_VM, 0))? }
+}
+
+priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { host.Error, vmm.BadAddress } {
+    let host.Blank { kvm, vm: fd } = config.blank ?? open_blank()?
+    let log = if config.track_dirty { KVM_MEM_LOG_DIRTY_PAGES << 32 } else { 0 }
     for i in 0..host.MAX_REGIONS {
         let r = config.ram.regions[i]
         if r.size == 0 { continue }
         // `struct kvm_userspace_memory_region`: slot and flags, guest address, size, host address.
-        let slot = [i, r.guest, r.size, r.host(r.guest, r.size)?]
+        let slot = [i | log, r.guest, r.size, r.host(r.guest, r.size)?]
         let _ = on(.MapMemory, try KvmSys.ioctl_in(fd, KVM_SET_USER_MEMORY_REGION, slot))?
     }
     let _ = KvmSys.signal(KICK_SIGNAL, KvmSys.kick_handler())
     let page_size = on(.CreateVm, try KvmSys.ioctl(kvm, KVM_GET_VCPU_MMAP_SIZE, 0))?.to_u64()
-    host.Vm { fd, kvm, nested: false, cpus: config.cpus, smt: config.smt, page_size }
+    host.Vm { fd, kvm, nested: false, cpus: config.cpus, smt: config.smt, page_size, track_dirty: config.track_dirty }
 }
 
 priv fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error } {
@@ -176,14 +201,15 @@ priv fn open_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSy
     host.Cpu { index, id: fd.to_u64(), page: page.to_u64() }
 }
 
-/// KVM sizes the GIC by the vCPUs that exist, so this comes after them.
-priv fn create_gic(vm: host.Vm, _cpus: u64) needs { KvmSys, host.RamSys } fails { host.Error } {
+priv fn open_gic(vm: i32) -> i32 needs { KvmSys } fails { host.Error } {
     // `struct kvm_create_device`: type, then the returned descriptor, then flags.
     let device: [u64; 2] = [DEVICE_VGIC_V3, 0]
-    let _ = on(.CreateGic, try KvmSys.ioctl_out(vm.fd, KVM_CREATE_DEVICE, mut device))?
-    let gic = (device[0] >> 32).to_i32()
-    // The device itself lives as long as the VM.
-    defer { let _ = KvmSys.close(gic) }
+    let _ = on(.CreateGic, try KvmSys.ioctl_out(vm, KVM_CREATE_DEVICE, mut device))?
+    (device[0] >> 32).to_i32()
+}
+
+/// KVM sizes the GIC by the vCPUs that exist, so this comes after them.
+priv fn init_gic(gic: i32) needs { KvmSys, host.RamSys } fails { host.Error } {
     gic_attr(gic, VGIC_ADDR, VGIC_ADDR_DIST, vmm.layout.GIC_DIST)?
     gic_attr(gic, VGIC_ADDR, VGIC_ADDR_REDIST, vmm.layout.GIC_REDIST)?
     gic_attr(gic, VGIC_NR_IRQS, 0, 128)?

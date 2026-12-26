@@ -1,0 +1,15 @@
+namespace vmm.pages
+
+test "runs join neighbours, across words too" {
+    let bits: [u64; 3] = [0; 3]
+    for i in [0u64, 1, 5, 62, 63, 64, 65, 130] { mark(mut bits, i) }
+    assert runs(bits, 192) == [(0, 2), (5, 1), (62, 4), (130, 1)]
+    // Bits past the count don't exist.
+    assert runs(bits, 64) == [(0, 2), (5, 1), (62, 2)]
+    assert runs(bits, 0).is_empty()
+}
+
+test "a full or empty set is one run or none" {
+    assert runs([u64.MAX, u64.MAX], 100) == [(0, 100)]
+    assert runs([0, 0], 100).is_empty()
+}

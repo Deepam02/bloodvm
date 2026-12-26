@@ -4,6 +4,8 @@
 //   vsock serve WHERE [COUNT]           echoes, for COUNT connections if given
 //   vsock call WHERE BYTES COUNT [PORT] checks an echo of BYTES over COUNT
 //                                       connections at once
+//   vsock wait WHERE                    connects and lasts until the other end
+//                                       closes or loses the connection
 //
 // WHERE is a vsock port, or the path of a Unix socket. With PORT, call first
 // sends "CONNECT PORT" and tries again until the guest accepts.
@@ -121,9 +123,19 @@ static int call(const char *where, long bytes, int count, const char *port) {
   return failed != 0;
 }
 
+static int wait_for_end(const char *where) {
+  int fd = open_socket(where, connect);
+  if (fd < 0) return fail(where);
+  puts("connected");
+  fflush(stdout);
+  ssize_t n = read(fd, buffer, sizeof buffer);
+  return !(n == 0 || (n < 0 && errno == ECONNRESET));
+}
+
 int main(int argc, char **argv) {
   signal(SIGPIPE, SIG_IGN);
   if (argc >= 3 && !strcmp(argv[1], "serve")) return serve(argv[2], argc > 3 ? atoi(argv[3]) : 0);
+  if (argc == 3 && !strcmp(argv[1], "wait")) return wait_for_end(argv[2]);
   if (argc >= 5 && !strcmp(argv[1], "call")) return call(argv[2], atol(argv[3]), atoi(argv[4]), argc > 5 ? argv[5] : 0);
   return 2;
 }

@@ -43,6 +43,7 @@ pub shareable extern service ArchSys {
 }
 
 pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.RamSys } {
+    fn create_blank() -> Option<host.Blank> { (try open_blank()).ok() }
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
         allow_tile_data()?
         let vm = create_vm(config)?
@@ -90,7 +91,18 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
     /// The guest starts the others through their local APICs.
     fn starts_cpus() -> bool { true }
     fn raise(vm: host.Vm, line: u32) -> () { pulse(vm, line.to_u64()) }
+    // The monitor refuses snapshots on x86-64 before it gets here.
+    fn serve_faults(_ram: host.Memory, _handler: str) -> () fails { host.Error, vmm.BadAddress } { fail no_snapshots() }
+    fn save_cpu(_cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { fail no_snapshots() }
+    fn restore_cpu(_cpu: host.Cpu, _saved: [u8]) -> () fails { host.Error } { fail no_snapshots() }
+    fn restore_clock(_cpu: host.Cpu, _saved: [u8], _elapsed: u64) -> () fails { host.Error } { fail no_snapshots() }
+    fn host_clock() -> u64 { 0 }
+    fn save_gic(_vm: host.Vm, _cpus: u64) -> Vec<u8> fails { host.Error } { fail no_snapshots() }
+    fn restore_gic(_vm: host.Vm, _cpus: u64, _saved: [u8]) -> () fails { host.Error } { fail no_snapshots() }
+    fn take_dirty(vm: host.Vm, slot: u64, pages: u64) -> Option<Vec<u64>> fails { host.Error } { take_dirty(vm, slot, pages)? }
 }
+
+priv fn no_snapshots() -> host.Error { host.Error { op: .RestoreState, code: std.os.ENOSYS.to_i64() } }
 
 /// Everything KVM must have before the first vCPU: interrupt controllers, a
 /// timer, room for its own pages, and no performance counters for the guest.

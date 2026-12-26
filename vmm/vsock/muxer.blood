@@ -116,7 +116,7 @@ pub fn Vsock.on_host(mut v: Vsock, mut d: vmm.virtio.Device, now: u64) needs { v
 
 /// Tells the guest that all its connections are gone, for a VM that resumes in
 /// a new process. Nothing else is delivered until the guest confirms. Returns
-/// false if the guest left no room for the message.
+/// false if the guest left no room for the message. The guest must be paused.
 pub fn Vsock.announce_reset(mut v: Vsock, mut d: vmm.virtio.Device) -> bool needs { vmm.Ram, vmm.Irq } {
     let _ = d.enable_notify(EVENTS)
     d.serve(EVENTS) { mut q => try {
@@ -127,6 +127,7 @@ pub fn Vsock.announce_reset(mut v: Vsock, mut d: vmm.virtio.Device) -> bool need
         }
         false
     } }
+    if v.resetting && (try d.queues[EVENTS].notify_of_more()) is .Err(_) { d.stop() }
     v.resetting
 }
 

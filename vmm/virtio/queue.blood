@@ -23,10 +23,11 @@ pub enum Broken {
 }
 
 /// Guest memory one descriptor names.
-@derive(Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
 pub struct Segment { pub at: u64, pub len: u32 }
 
 /// One request: what the device reads, then what it writes.
+@derive(std.Json)
 pub struct Chain {
     pub head: u16
     pub readable: Vec<Segment>
@@ -147,6 +148,16 @@ pub fn Queue.enable_notify(q: Queue) -> bool needs { vmm.Ram } fails { Broken } 
         std.sync.fence(.SeqCst)
         vmm.Ram.load16(at(q.avail, 2)?)? != q.next_avail
     } catch {
+        vmm.BadAddress { at, len } => fail Broken.Address { at, len }
+        e => fail e
+    }
+}
+
+/// Asks the driver to notify on the next buffer it adds, although buffers it
+/// added before are still there. It must not be running.
+pub fn Queue.notify_of_more(q: Queue) needs { vmm.Ram } fails { Broken } {
+    if !q.event_index { return }
+    try { vmm.Ram.store16(at(q.used, 4 + q.size.to_u64() * 8)?, vmm.Ram.load16(at(q.avail, 2)?)?)? } catch {
         vmm.BadAddress { at, len } => fail Broken.Address { at, len }
         e => fail e
     }

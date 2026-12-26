@@ -99,7 +99,7 @@ pub struct Hotplug {
 }
 
 /// Blocks `first` up to but not including `end`.
-@derive(Copy)
+@derive(std.Json, Copy)
 priv struct Range { first: u64, end: u64 }
 
 /// Builds the device for a valid configuration, with nothing plugged.
@@ -215,7 +215,7 @@ priv fn Hotplug.count(h: Hotplug, r: Range) -> u64 {
 
 /// Plugs or unplugs `r`, one slot at a time. Returns whether the host agreed.
 /// The model never records a block the host refused.
-priv fn Hotplug.change(mut h: Hotplug, r: Range, plug: bool) -> bool needs { vmm.Reclaim, vmm.Slots } {
+fn Hotplug.change(mut h: Hotplug, r: Range, plug: bool) -> bool needs { vmm.Reclaim, vmm.Slots } {
     let per_slot = h.slot / h.block
     let first = r.first
     while first < r.end {

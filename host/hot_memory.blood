@@ -70,15 +70,15 @@ pub layer vmm.Slots.Vm(vm: Vm, m: Memory): vmm.Slots needs { Hypervisor, RamSys 
     fn attach(at: u64) -> () fails { vmm.SlotRefused } {
         let (r, slot) = m.slot_at(at)?
         if (try Hypervisor.map_slot(vm, slot)) is .Err(_) { fail vmm.SlotRefused { at } }
-        r.mark(slot, 1)
+        r.set_attached(slot, 1)
     }
     fn detach(at: u64) -> () fails { vmm.SlotRefused } {
         let (r, slot) = m.slot_at(at)?
         // Devices lose the slot first, so that none can fill it again after it
         // was freed. One already past the check can, which costs only memory.
-        r.mark(slot, 0)
+        r.set_attached(slot, 0)
         if (try Hypervisor.unmap_slot(vm, slot)) is .Err(_) {
-            r.mark(slot, 1)
+            r.set_attached(slot, 1)
             fail vmm.SlotRefused { at }
         }
         free_pages(slot.host, slot.size, r.page)
@@ -95,11 +95,11 @@ priv fn Memory.slot_at(m: Memory, at: u64) -> (Region, Slot) fails { vmm.SlotRef
     for r in m.regions {
         if r.slot == 0 || at < r.guest || at - r.guest >= r.size { continue }
         let index = (at - r.guest) / r.slot
-        return (r, Slot { id: HOTPLUG_SLOTS + index, guest: at, size: r.slot, host: r.base + index * r.slot })
+        return (r, Slot { id: HOTPLUG_SLOTS + index, guest: at, size: r.slot, host: r.base + index * r.slot, is_ram: true })
     }
     fail vmm.SlotRefused { at }
 }
 
-priv fn Region.mark(r: Region, slot: Slot, value: u16) needs { RamSys } {
+priv fn Region.set_attached(r: Region, slot: Slot, value: u16) needs { RamSys } {
     RamSys.store16(r.attached + (slot.guest - r.guest) / r.slot * 2, value)
 }

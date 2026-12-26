@@ -1,0 +1,150 @@
+# The snapshot checks, for tests/snapshot.sh on a Mac and in the nested host.
+# Needs: BLOODVM and VSOCK, the programs; `request SOCKET METHOD PATH [BODY]`,
+# which prints the answer with its headers; `use_tap N`; and in the current
+# directory vm1.json, vm2.json and what they name.
+
+fail() { echo "not ok $1"; shift; for f; do echo "== $f"; tail -n 40 "$f"; done; }
+check() { name=$1; shift; if "$@" > check.out 2>&1; then echo "ok $name"; else fail "$name" check.out $logs; fi; }
+wait_for() { n=0; until grep -aq "$1" "$2"; do sleep 0.1; n=$((n + 1)); [ $n -lt 250 ] || return 1; done; }
+# is STATUS SOCKET METHOD PATH [BODY]
+is() { want=$1; shift; request "$@" > answer; cat answer; grep -q "^HTTP/1.1 $want" answer; }
+# run NAME [ARGUMENTS]: starts a monitor with the socket NAME.sock. The guest
+# writes to NAME.log, the monitor to NAME.vmm.
+run() {
+  name=$1; shift; rm -f $name.sock
+  "$BLOODVM" --api-sock $name.sock --log-path $name.vmm "$@" < /dev/null > $name.log 2> $name.err &
+  eval "pid_$name=$!"; logs="$name.log $name.err $name.vmm"
+  n=0; until [ -S $name.sock ]; do sleep 0.02; n=$((n + 1)); [ $n -lt 250 ] || return 1; done
+  # A snapshot has the metadata service, but not its contents.
+  request $name PUT /mmds "{\"name\": \"$name\"}" > /dev/null
+}
+# Presses the button once the guest waits for it; the monitor must then end well.
+finish() {
+  eval "pid=\$pid_$1"; logs="$1.log $1.err $1.vmm"
+  check "$1-guest-got-far" wait_for 'guest waits for the button' $1.log
+  check "$1-button" is 204 $1 PUT /actions '{"action_type": "SendCtrlAltDel"}'
+  ( sleep 20; kill -9 $pid ) > /dev/null 2>&1 & timer=$!
+  code=0; wait $pid || code=$?
+  kill $timer 2> /dev/null; wait $timer 2> /dev/null
+  check "$1-exit" test $code = 0
+  check "$1-guest-content" sh -c "tr -d '\r' < $1.log | grep -a 'not ok' && exit 1; [ $1 = original$cpus ] || ! grep -a time-jump $1.log || exit 1; grep -aq 'guest done' $1.log"
+}
+# The last number CPU $2 had printed whole in the first $3 bytes of log $1.
+count_at() { head -c "$3" $1.log | tr -d '\r' | awk -v cpu="$2" '{ line = last; last = $0; split(line, f, " "); if (f[1] == "count" && f[2] == cpu) at = f[3] } END { print at + 0 }'; }
+# Log $1 goes on from the first $3 bytes of log $2 on every CPU, without a gap.
+goes_on() {
+  for cpu in $(seq 0 $((cpus - 1))); do
+    tr -d '\r' < $1.log | awk -v cpu=$cpu -v from="$(count_at $2 $cpu $3)" '
+      $1 == "count" && $2 == cpu && NF == 3 { if (!first) first = $3; else if ($3 != last + 1) bad = 1; last = $3 }
+      # Two numbers after `from` may have been on their way out already.
+      END { print "cpu " cpu " at " from ", restored " first ".." last; exit !(from > 1 && first > from && first <= from + 2 && last == 120 && !bad) }' || return 1
+  done
+}
+pause() { check "$1-pause" is 204 $1 PATCH /vm '{"state": "Paused"}'; sleep 0.1; bytes=$(($(wc -c < $1.log))); }
+resume() { check "$1-resume" is 204 $1 PATCH /vm '{"state": "Resumed"}'; }
+# create SOCKET TYPE STATE
+create() { check "$1-create-$2" is 204 $1 PUT /snapshot/create "{\"snapshot_type\": \"$2\", \"snapshot_path\": \"$3\", \"mem_file_path\": \"memory\"}"; }
+# load SOCKET STATE RESUME [MORE]
+load() { is 204 $1 PUT /snapshot/load "{\"snapshot_path\": \"$2\", \"mem_backend\": {\"backend_path\": \"memory\", \"backend_type\": \"File\"}, \"resume_vm\": $3, \"track_dirty_pages\": $track${4:-}}"; }
+answers() { want=$1; shift; request "$@" > answer; cat answer; grep -q "$want" answer; }
+refused() { why=$1; shift; is 400 "$@" && grep -qF "$why" answer; }
+
+$VSOCK serve ./v.sock_52 & echo1=$!
+$VSOCK serve ./w.sock_52 & echo2=$!
+until [ -S v.sock_52 ] && [ -S w.sock_52 ]; do sleep 0.02; done
+for cpus in 1 2; do
+  track=$([ $cpus = 1 ] && echo false || echo true)
+  a=original$cpus b=copy$cpus c=diff$cpus d=again$cpus
+  rm -f v.sock w.sock memory state*
+  use_tap 0
+  run $a --config-file vm$cpus.json
+  $VSOCK call ./v.sock 1000000 8 70 & call=$!
+  check $a-waits wait_for 'guest waits for memory' $a.log
+  wait $call
+  check $a-create-running refused 'Create snapshot error: Cannot save the microVM state: Operation not allowed: snapshot requires a paused microVM' \
+    $a PUT /snapshot/create '{"snapshot_path": "state1", "mem_file_path": "memory"}'
+  check $a-hotplug is 204 $a PATCH /hotplug/memory '{"requested_size_mib": 200}'
+  check $a-counts wait_for 'count 0 5' $a.log
+  pause $a; before=$bytes
+  check $a-create-nowhere refused 'Create snapshot error: Cannot perform open on the snapshot backing file: No such file or directory (os error 2)' \
+    $a PUT /snapshot/create '{"snapshot_path": "no/state", "mem_file_path": "memory"}'
+  create $a Full state1
+
+  # Two copies of one VM: the second needs its own disk, network and socket.
+  use_tap 1
+  cp disk.img disk2.img; cp pmem.img pmem2.img
+  run $b
+  net=; ! grep -q tap0 vm$cpus.json || net=', "network_overrides": [{"iface_id": "eth0", "host_dev_name": "tap1"}]'
+  check $b-load load $b state1 true ", \"vsock_override\": {\"uds_path\": \"./w.sock\"}, \"drive_overrides\": [{\"drive_id\": \"data\", \"path_on_host\": \"./disk2.img\"}], \"pmem_overrides\": [{\"id\": \"pmem\", \"path_on_host\": \"./pmem2.img\"}]$net"
+  check $b-runs answers '"state":"Running"' $b GET /
+  check $b-machine answers '"mem_backend":{"backend_path":"memory","backend_type":"File"}' $b GET /machine-config
+  check $b-balloon answers '"actual_mib":32' $b GET /balloon/statistics
+  check $b-plugged answers '"plugged_size_mib":200' $b GET /hotplug/memory
+  finish $b
+  check $b-goes-on goes_on $b $a $before
+  ! grep -q tap0 vm$cpus.json || check $b-metadata grep -aq "metadata $b" $b.log
+  check $b-knows grep -aq 'guest knows it was restored' $b.log
+
+  use_tap 0
+  resume $a; sleep 0.3; pause $a; before=$bytes
+  # This brings the memory file up to date with the second state.
+  create $a Diff state2
+  resume $a
+  finish $a
+  check $a-unaware sh -c "! grep -aq 'guest knows' $a.log"
+
+  # Loaded without resuming, then stopped again for a third snapshot.
+  rm -f v.sock; run $c
+  check $c-load load $c state2 false
+  check $c-paused answers '"state":"Paused"' $c GET /
+  sleep 1
+  check $c-silent test ! -s $c.log
+  resume $c; sleep 0.2; pause $c; second=$bytes
+  create $c Diff state3
+  resume $c
+  finish $c
+  check $c-goes-on goes_on $c $a $before
+
+  rm -f v.sock; run $d
+  check $d-load load $d state3 true
+  finish $d
+  # What the third VM wrote before its snapshot decides, unless that was nothing.
+  if [ "$(count_at $c 0 $second)" -gt 1 ]; then check $d-goes-on goes_on $d $c $second; fi
+
+  # The nested host's kernel has no userfaultfd, so this waits for one that has.
+  if [ -e /proc/sys/vm/unprivileged_userfaultfd ]; then
+    rm -f v.sock uffd.sock; $UFFD uffd.sock memory & handler=$!
+    until [ -S uffd.sock ]; do sleep 0.02; done
+    e=uffd$cpus; run $e
+    check $e-load is 204 $e PUT /snapshot/load '{"snapshot_path": "state3", "mem_backend": {"backend_path": "uffd.sock", "backend_type": "Uffd"}, "resume_vm": true}'
+    finish $e
+    kill $handler
+  fi
+done
+kill $echo1 $echo2
+
+# reject NAME ERROR STATE MEMORY [MORE]: the load fails, and so does the process.
+reject() {
+  run rejected
+  check $1 refused "Load snapshot error: Failed to restore from snapshot: $2" rejected PUT /snapshot/load \
+    "{\"snapshot_path\": \"$3\", \"mem_backend\": {\"backend_path\": \"$4\", \"backend_type\": \"File\"}${5:-}}"
+  code=0; wait $pid_rejected || code=$?
+  check $1-ends test $code = 1
+}
+rm -f v.sock
+{ head -c 1000 state3; printf 'XX'; tail -c +1003 state3; } > state.bad
+reject corrupted-state 'Failed to get snapshot state from file: Failed to load snapshot state from file: CRC validation failed' state.bad memory
+head -c 1000 state3 > state.bad
+reject truncated-state 'Failed to get snapshot state from file: Failed to load snapshot state from file' state.bad memory
+reject missing-state 'Failed to get snapshot state from file: Failed to open snapshot file: No such file or directory (os error 2)' nothing memory
+reject state-is-not-memory 'Failed to get snapshot state from file: Failed to load snapshot state from file' disk.img memory
+head -c 65536 memory > memory.bad
+reject short-memory 'Failed to load guest memory: Error creating guest memory from file' state3 memory.bad
+reject missing-memory 'Failed to load guest memory: Error creating guest memory from file: Failed to load guest memory: No such file or directory (os error 2)' state3 nothing
+reject unknown-drive 'Failed to get snapshot state from file: Unknown Block Device.' state3 memory ', "drive_overrides": [{"drive_id": "x", "path_on_host": "y"}]'
+run late
+check configured is 204 late PUT /machine-config '{"vcpu_count": 1, "mem_size_mib": 128}'
+check load-after-configuring refused 'Load snapshot error: Loading a microVM snapshot not allowed after configuring boot-specific resources.' late PUT /snapshot/load '{"snapshot_path": "state3", "mem_file_path": "memory"}'
+kill $pid_late
+check version sh -c "[ \"\$($BLOODVM --snapshot-version)\" = \"\$($BLOODVM --describe-snapshot state3)\" ]"
+echo finished

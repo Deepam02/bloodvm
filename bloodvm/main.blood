@@ -29,6 +29,11 @@ priv fn app() -> u8 needs { Host, std.sys.Env } {
         let _ = try std.sys.Stdio.write_out("BloodVM v$VERSION (Firecracker API v$API_VERSION)\n\n")
         return 0
     }
+    if o.snapshot_version {
+        let _ = try std.sys.Stdio.write_out("${data_format()}\n")
+        return 0
+    }
+    if o.describe_snapshot is .Some(path) { return describe_snapshot(path) }
     if (try o.check()) is .Err(e) { return refuse(e.why, EXIT_BAD_ARGUMENTS) }
     if o.level is .Some(name) && vmm.log.Level.read(name) is .None { return refuse("Invalid LevelFilter: $name", EXIT_BAD_CONFIG) }
     let filters = try { o.filters()? } catch {
@@ -53,6 +58,7 @@ priv fn serve(mut c: Control, filters: host.seccomp.Filters, o: Options) -> u8 n
             std.sys.IoError { path, kind, .. } => return refuse("$path: ${kind.message()}", EXIT_FAILED)
         }
     }
+    if !c.from_file { c.blank = host.Hypervisor.create_blank() }
     loop {
         // Without a client waiting, this builds the VM ahead of the start.
         if !c.is_wanted() {
@@ -66,9 +72,11 @@ priv fn serve(mut c: Control, filters: host.seccomp.Filters, o: Options) -> u8 n
         } catch {
             vmm.api.Refused { why, .. } => {
                 if c.from_file { return refuse(why, EXIT_FAILED) }
+                c.start_failed(why)
+                // The client learns why, but like Firecracker this process is spent.
+                if c.loading is .Some(_) { return refuse(why, EXIT_FAILED) }
                 // The start tries again and reports what is wrong.
                 c.hopeless = true
-                c.start_failed(why)
             }
         }
     }
@@ -77,7 +85,14 @@ priv fn serve(mut c: Control, filters: host.seccomp.Filters, o: Options) -> u8 n
 /// Runs the microVM, or returns `.None` if its configuration changed before it
 /// started. Says in words why it couldn't.
 priv fn start(mut c: Control, filters: host.seccomp.Filters, nested: bool) -> Option<Stop> needs { Host } fails { vmm.api.Refused } {
-    let why = try { return run_vm(mut c, filters, nested)? } catch {
+    let snapshot = c.loading.clone()
+    let why = try {
+        return match snapshot {
+            .Some(load) => .Some(run_snapshot(mut c, load, filters)?)
+            .None => run_vm(mut c, filters, nested)?
+        }
+    } catch {
+        vmm.api.Refused { status, why } => fail vmm.api.Refused { status, why }
         std.sys.IoError { path, kind, .. } => "$path: ${kind.message()}"
         std.os.Errno { code } if code == std.os.ENOMEM && c.config.machine.huge_pages == .Huge2M => "the host has too few free huge pages for the guest's memory"
         std.os.Errno { code } => "the host refused with errno $code"
@@ -94,7 +109,22 @@ priv fn start(mut c: Control, filters: host.seccomp.Filters, nested: bool) -> Op
         host.TapOpenError.BadName { name } => "$name is too long for an interface name"
         host.TapOpenError.Refused { name, errno } => "the host refused tap interface $name with errno $errno"
     }
-    fail vmm.api.Refused { why }
+    fail vmm.api.Refused { why: if snapshot is .Some(_) { "Failed to build microVM from snapshot: $why" } else { why } }
+}
+
+/// Prints which data format the state file at `path` has.
+priv fn describe_snapshot(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    try {
+        let file = std.os.open(path, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move file)
+        let header = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(file, 0, vmm.snapshot.HEADER_SIZE, mut header)?
+        std.sys.Stdio.write_out("v${vmm.snapshot.version_of(header.view_of())?}.0.0\n")?
+        0
+    } catch {
+        std.os.Errno { code } => refuse("Unable to open snapshot state file: ${os_error(std.os.Errno { code })}", EXIT_FAILED)
+        _ => refuse("Invalid data format version of snapshot file: it is not a BloodVM snapshot", EXIT_FAILED)
+    }
 }
 
 priv fn refuse(why: str, code: u8) -> u8 needs { std.sys.Stdio } {

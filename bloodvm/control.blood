@@ -40,12 +40,18 @@ pub linear struct Control {
     /// Where the guest's serial output goes.
     pub console: i32 = 1
     pub boot_timer: bool
-    /// The client that asked for the start, while it is under way.
+    /// The client that asked for the start, or a snapshot, while that is under way.
     starting: Option<u64> = .None
+    /// The snapshot to start from.
+    pub loading: Option<vmm.api.LoadSnapshot> = .None
+    /// The configuration has begun, so no snapshot can take its place.
+    shaped: bool = false
     /// A configuration file describes the VM, which starts at once.
     pub from_file: bool = false
     /// Building the VM failed, and nothing has changed since.
     pub hopeless: bool = false
+    /// What the next VM is made from, if it exists already.
+    pub blank: Option<host.Blank> = .None
     /// When the start was asked for, and the CPU time used by then.
     start_ns: u64 = 0
     start_cpu_ns: u64 = 0
@@ -264,6 +270,8 @@ priv fn status_name(status: u16) -> str {
 pub enum Wish {
     /// A client asked for the start.
     Start
+    /// A client asked for a snapshot, which `Control.loading` names.
+    Load
     /// The configuration is no longer the one the staged VM was built from.
     Changed
     /// Nothing was asked for a while, so there is time to build the VM.
@@ -285,6 +293,18 @@ pub fn Control.await_start(mut c: Control, staged: bool) -> Wish needs { Control
                 c.begin()
                 return if stale { .Changed } else { .Start }
             }
+            if action is .LoadSnapshot { load } {
+                if c.shaped {
+                    c.answer(i, .Err(vmm.api.Refused { why: "Load snapshot error: Loading a microVM snapshot not allowed after configuring boot-specific resources." }))
+                    continue
+                }
+                c.starting = .Some(i)
+                c.loading = .Some(load.clone())
+                c.begin()
+                return .Load
+            }
+            // As in Firecracker, these two leave room for a snapshot.
+            if action.shapes_vm() && !(action is .SetSerial { .. } | .SetCpuConfig { .. }) { c.shaped = true }
             let result = try c.configure(action)
             if result is .Ok(_) && action.shapes_vm() {
                 stale = staged
@@ -321,11 +341,21 @@ pub fn Control.started(mut c: Control) needs { ControlHost } {
     c.flush_metrics()
 }
 
+/// The snapshot is loaded, and runs unless it stays paused.
+pub fn Control.loaded(mut c: Control, move config: vmm.config.Config, running: bool) needs { ControlHost } {
+    c.config = config
+    c.started()
+    if !running { c.state = .Paused }
+    let us = (std.perf.now_ns() - c.start_ns) / 1000
+    for slot in ["latencies_us.load_snapshot", "latencies_us.vmm_load_snapshot"] { c.meters.set(vmm.metrics.slot(slot), us) }
+    c.log("'load snapshot' VMM action took $us us.")
+}
+
 /// The start failed: tells whoever asked for it.
 pub fn Control.start_failed(mut c: Control, why: str) needs { ControlHost } {
     let .Some(i) = c.starting else { return }
     c.starting = .None
-    c.answer(i, .Err(vmm.api.Refused { why: "Start microvm error: $why" }))
+    c.answer(i, .Err(vmm.api.Refused { why: if c.loading is .Some(_) { "Load snapshot error: Failed to restore from snapshot: $why" } else { "Start microvm error: $why" } }))
 }
 
 pub fn Control.booted(c: Control, at: u64) needs { ControlHost } {
@@ -350,10 +380,17 @@ pub fn Control.tell(c: Control, a: vmm.api.Action) -> Option<str> {
             app_name: "BloodVM"
         }))
         .GetVersion => .Some("{\"firecracker_version\":\"$API_VERSION\"}")
-        .GetMachine => .Some(std.json.encode(c.config.machine))
-        .GetConfig => .Some(c.config.describe())
+        .GetMachine => .Some(c.describe_machine())
+        .GetConfig => .Some(c.config.describe().replace(std.json.encode(c.config.machine), c.describe_machine()))
         _ => .None
     }
+}
+
+/// The machine and, if it came from a snapshot, where its memory is.
+priv fn Control.describe_machine(c: Control) -> str {
+    let machine = std.json.encode(c.config.machine)
+    let load = c.loading
+    if load is .Some(p) { "${machine[0..machine.len() - 1]},\"mem_backend\":${std.json.encode(p.backend())}}" } else { machine }
 }
 
 @derive(std.Json)

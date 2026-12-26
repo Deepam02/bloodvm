@@ -61,12 +61,15 @@ priv bundle NetHost = { vmm.Ram, vmm.Irq, vmm.Tap, vmm.Clock }
 
 priv fn store_net(mut p: NetPart, reg: u64, size: u8, value: u64) needs { NetHost } {
     match p.device.store(reg, size, value) {
-        .Activate => {
-            if (try vmm.Tap.set_offloads(p.model.tap, vmm.net.offloads(p.device.acked))) is .Err(_) { p.device.stop() }
-        }
+        .Activate => set_offloads(mut p)
         .Reset => p.model.reset()
         _ => {}
     }
+}
+
+/// Lets the host send frames as unfinished as the driver takes them.
+priv fn set_offloads(mut p: NetPart) needs { vmm.Irq, vmm.Tap } {
+    if (try vmm.Tap.set_offloads(p.model.tap, vmm.net.offloads(p.device.acked))) is .Err(_) { p.device.stop() }
 }
 
 /// How long to look for more frames before sleeping until the next one. To be

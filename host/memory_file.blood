@@ -1,0 +1,114 @@
+/// Guest memory in files: the regions back to back, at the offsets
+/// `vmm.snapshot.State.memory` implies.
+namespace host
+
+/// The most one write takes. macOS refuses 2 GiB and more.
+const WRITE_MAX: u64 = 1 << 30
+
+const SEEK_END: i32 = 2
+
+/// Memory the hypervisor tracks as one: `size` bytes, `at` into `memory`
+/// and `offset` into the file.
+@derive(Copy)
+priv struct Piece { id: u64, memory: Region, at: u64, size: u64, offset: u64 }
+
+/// Pages of a piece to write, as runs of neighbours: first page and length.
+priv struct Changed { piece: Piece, runs: Vec<(u64, u64)> }
+
+/// Writes guest memory to `fd`, all of it or only the pages changed since the
+/// last call, and waits for the disk if `sync` says so. Changed pages count as
+/// clean afterwards, unless this fails. No vCPU may be running.
+pub fn Memory.save(m: Memory, vm: Vm, fd: i32, changed_only: bool, sync: bool) needs { RamSys, IoSys, Hypervisor } fails { Error, std.os.Errno } {
+    let page = page_size()
+    let all: Vec<Changed> = []
+    for piece in m.pieces() {
+        // Without tracking, nothing is ever clean.
+        if changed_only || vm.track_dirty { all.push(Changed { piece, runs: piece.take_changed(vm)? }) } else { all.push(Changed { piece, runs: [] }) }
+    }
+    try {
+        for c in all {
+            let p = c.piece
+            let runs: Vec<(u64, u64)> = if changed_only { c.runs.clone() } else { [(0, p.size / page)] }
+            for (first, count) in runs { write_out(fd, p.memory.base + p.at + first * page, count * page, p.offset + first * page)? }
+        }
+        if sync { let _ = IoSys.fsync(fd)? }
+    } catch {
+        std.os.Errno { code } => {
+            for c in all { for (first, count) in c.runs { c.piece.memory.note(c.piece.memory.guest + c.piece.at + first * page, count * page) } }
+            fail std.os.Errno { code }
+        }
+    }
+}
+
+/// Everything that holds something. A hotpluggable slot that isn't attached
+/// leaves a hole in the file, so the file's layout never changes.
+priv fn Memory.pieces(m: Memory) -> Vec<Piece> needs { RamSys } {
+    let out: Vec<Piece> = []
+    let offset: u64 = 0
+    for i in 0..MAX_REGIONS {
+        let r = m.regions[i]
+        if r.slot == 0 {
+            if r.size != 0 { out.push(Piece { id: i, memory: r, at: 0, size: r.size, offset }) }
+        } else {
+            for s in 0..r.size / r.slot {
+                let at = s * r.slot
+                if r.is_attached(r.guest + at, r.slot) { out.push(Piece { id: HOTPLUG_SLOTS + s, memory: r, at, size: r.slot, offset: offset + at }) }
+            }
+        }
+        offset += r.size
+    }
+    out
+}
+
+/// The pages changed since the last call. Without the hypervisor's help that is
+/// every page in memory, which holds as long as the host doesn't swap.
+priv fn Piece.take_changed(p: Piece, vm: Vm) -> Vec<(u64, u64)> needs { RamSys, Hypervisor } fails { Error, std.os.Errno } {
+    let pages = p.size / page_size()
+    let own = std.bytes.Bytes.zeroed(pages)
+    let bits = match Hypervisor.take_dirty(vm, p.id, pages)? {
+        .Some(log) => {
+            if p.memory.notes != 0 {
+                let notes = p.memory.notes + p.at / page_size()
+                RamSys.copy_out(notes, mut own.slice_mut(0, pages))
+                let _ = RamSys.fill(notes, 0, pages)
+            }
+            log
+        }
+        .None => {
+            let _ = RamSys.mincore(p.memory.base + p.at, p.size, mut own.slice_mut(0, pages))?
+            [0 for _ in 0..pages / 64 + 1]
+        }
+    }
+    let noted = own.view_of()
+    for i in 0..pages { if noted[i] != 0 { vmm.pages.mark(mut bits, i) } }
+    vmm.pages.runs(bits, pages)
+}
+
+/// The size of the file open as `fd`.
+pub fn file_size(fd: i32) -> u64 needs { IoSys } fails { std.os.Errno } { IoSys.lseek(fd, 0, SEEK_END)?.to_u64() }
+
+pub fn resize(fd: i32, size: u64) needs { IoSys } fails { std.os.Errno } { let _ = IoSys.ftruncate(fd, size.to_i64())? }
+
+priv fn write_out(fd: i32, from: u64, len: u64, offset: u64) needs { IoSys } fails { std.os.Errno } {
+    let done: u64 = 0
+    while done < len {
+        match try IoSys.pwritev(fd, [from + done, std.num.min(len - done, WRITE_MAX)], 1, (offset + done).to_i64()) {
+            .Ok(n) => { done += n.to_u64() }
+            .Err(e) if e.code == std.os.EINTR => {}
+            .Err(e) => fail e
+        }
+    }
+}
+
+/// Puts the file open as `fd` behind memory nobody has touched yet. The file is
+/// never written: the guest's changes stay private. Nothing is read until it is
+/// touched, so the cost doesn't depend on the size.
+pub fn Memory.map_file(m: Memory, fd: i32) needs { RamSys } fails { std.os.Errno } {
+    let no_reserve: i32 = if std.os.target() is .MacOs { 0x40 } else { 0x4000 }
+    let offset: i64 = 0
+    for r in m.regions {
+        if r.size == 0 { continue }
+        let _ = RamSys.mmap(r.base, r.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED | no_reserve, fd, offset)?
+        offset += r.size.to_i64()
+    }
+}

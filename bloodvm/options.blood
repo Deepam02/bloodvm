@@ -83,7 +83,5 @@ pub fn Options.check(o: Options) fails { vmm.api.Refused } {
     let valid = o.id.len() > 0 && o.id.len() <= 64
     for c in o.id.chars() { if c != '-' && !std.text.is_alphanumeric(c) { valid = false } }
     if !valid { fail vmm.api.Refused { why: "Invalid instance ID: 1 to 64 alphanumeric characters or hyphens" } }
-    if o.describe_snapshot is .Some(_) { fail vmm.api.not_built("--describe-snapshot") }
-    if o.snapshot_version { fail vmm.api.not_built("--snapshot-version") }
     if o.enable_pci { fail vmm.api.not_built("--enable-pci") }
 }

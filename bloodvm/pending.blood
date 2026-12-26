@@ -8,7 +8,6 @@ pub fn pending(a: vmm.api.Action) -> str fails { vmm.api.Refused } {
     let what = match a {
         .Unplug { .. } | .SetDrive { .. } | .SetNetwork { .. } | .SetPmem { .. } => fail vmm.api.Refused { why: "PCI is not enabled" }
         .PatchPmem { .. } => "pmem rate limiters"
-        .CreateSnapshot { .. } | .LoadSnapshot { .. } => "snapshots"
         .SetCpuConfig { .. } => "custom CPU templates"
         _ => "this request"
     }

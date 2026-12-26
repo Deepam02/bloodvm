@@ -50,8 +50,8 @@ pub fn Control.forget_service(mut c: Control, id: str) {
 }
 
 /// The address where the service answers on interface `id`, if it does.
-pub fn Control.service_address(c: Control, id: str) -> Option<u32> {
-    let config = c.config.mmds?
+pub fn service_address(c: vmm.config.Config, id: str) -> Option<u32> {
+    let config = c.mmds?
     if !config.network_interfaces.any({ one => one == id }) { return .None }
     (try config.address(config.network_interfaces)).ok()
 }

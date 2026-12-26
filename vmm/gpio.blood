@@ -11,6 +11,7 @@ const ID_START: u64 = 0xfd0
 const ID: [u8; 12] = [0, 0, 0, 0, 0x61, 0x10, 0x04, 0, 0x0d, 0xf0, 0x05, 0xb1]
 
 /// Every register has one bit per pin.
+@derive(std.Json)
 pub struct Gpio {
     priv levels: u8 = 0
     /// Pins the guest drives itself.

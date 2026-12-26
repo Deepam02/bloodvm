@@ -6,12 +6,14 @@ pub struct Extras {
     next: u64
     hotplug: Option<host.Region>
     files: Vec<FileRegion>
+    /// Hotplugged memory must be ready for `Diff` snapshots.
+    track_dirty: bool
 }
 
 @derive(Copy)
 priv struct FileRegion { memory: host.Region, read_only: bool }
 
-pub fn Extras.new() -> Extras { Extras { next: vmm.layout.EXTRA_START, hotplug: .None, files: [] } }
+pub fn Extras.new(track_dirty: bool) -> Extras { Extras { next: vmm.layout.EXTRA_START, hotplug: .None, files: [], track_dirty } }
 
 /// Takes the next `size` bytes of guest addresses.
 priv fn Extras.take(mut x: Extras, size: u64) -> u64 fails { BootError } {
@@ -27,7 +29,8 @@ pub fn Extras.reserve(mut x: Extras, c: vmm.hotplug.Config, pages: vmm.config.Hu
     if (try c.validate()) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
     let size = c.total_size_mib.to_u64() << 20
     let at = x.take(size)?
-    x.hotplug = .Some(host.Region.reserve(at, size, c.slot_size_mib.to_u64() << 20, pages)?)
+    let range = host.Region.reserve(at, size, c.slot_size_mib.to_u64() << 20, pages)?
+    x.hotplug = .Some(if x.track_dirty { range.noting()? } else { range })
     at
 }
 
@@ -50,10 +53,13 @@ pub fn Extras.unmap(x: Extras) needs { host.RamSys } {
     if x.hotplug is .Some(r) { r.unmap() }
 }
 
-/// Shows the guest its persistent memory and returns `ram` with the memory
-/// devices may use added.
-pub fn Extras.show(x: Extras, vm: host.Vm, ram: host.Memory) -> host.Memory needs { host.Hypervisor } fails { host.Error } {
+/// Shows the guest its persistent memory.
+pub fn Extras.show(x: Extras, vm: host.Vm) needs { host.Hypervisor } fails { host.Error } {
     for i in 0..x.files.len() { x.files[i].memory.show(vm, i, x.files[i].read_only)? }
+}
+
+/// All memory devices may use: `ram` and what is hotplugged.
+pub fn Extras.with(x: Extras, ram: host.Memory) -> host.Memory {
     let all = ram
     if x.hotplug is .Some(r) { all.add(r) }
     all

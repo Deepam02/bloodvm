@@ -110,9 +110,10 @@ pub struct HintingStatus {
 }
 
 /// What each queue carries. Queues of features that are off don't exist.
-@derive(Copy, Eq, Show)
+@derive(std.Json, Copy, Eq, Show)
 priv enum Job { Inflate, Deflate, Stats, Hint, Report }
 
+@derive(std.Json)
 pub struct Balloon {
     priv options: Config
     priv jobs: Vec<Job>

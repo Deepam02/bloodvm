@@ -6,6 +6,7 @@ const ID_START: u64 = 0xfe0
 /// The PL031's peripheral and PrimeCell identification registers.
 const ID: [u8; 8] = [0x31, 0x10, 0x14, 0x00, 0x0d, 0xf0, 0x05, 0xb1]
 
+@derive(std.Json)
 pub struct Rtc {
     /// What the guest's clock is ahead of the host's, modulo 2^32.
     priv ahead: u32 = 0

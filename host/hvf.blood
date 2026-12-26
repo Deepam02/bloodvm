@@ -24,6 +24,18 @@ pub shareable extern service HvfSys {
     fn hv_vcpu_set_reg(cpu: u64, reg: u32, value: u64) -> i32 = "hv_vcpu_set_reg";
     fn hv_vcpu_get_sys_reg(cpu: u64, reg: u16, mut value: u64) -> i32 = "hv_vcpu_get_sys_reg";
     fn hv_vcpu_set_sys_reg(cpu: u64, reg: u16, value: u64) -> i32 = "hv_vcpu_set_sys_reg";
+    fn hv_vcpu_get_simd_fp_reg(cpu: u64, reg: u32, @ptr mut value: [u8]) -> i32 = "hv_vcpu_get_simd_fp_reg";
+    fn hv_vcpu_set_simd_fp_reg(cpu: u64, reg: u32, move value: Vector) -> i32 = "hv_vcpu_set_simd_fp_reg";
+    fn hv_vcpu_get_vtimer_offset(cpu: u64, mut offset: u64) -> i32 = "hv_vcpu_get_vtimer_offset";
+    fn hv_vcpu_set_vtimer_offset(cpu: u64, offset: u64) -> i32 = "hv_vcpu_set_vtimer_offset";
+    fn mach_absolute_time() -> u64 = "mach_absolute_time";
+    fn hv_gic_get_icc_reg(cpu: u64, reg: u16, mut value: u64) -> i32 = "hv_gic_get_icc_reg";
+    fn hv_gic_set_icc_reg(cpu: u64, reg: u16, value: u64) -> i32 = "hv_gic_set_icc_reg";
+    fn hv_gic_state_create() -> u64 = "hv_gic_state_create";
+    fn hv_gic_state_get_size(state: u64, mut size: u64) -> i32 = "hv_gic_state_get_size";
+    fn hv_gic_state_get_data(state: u64, @ptr mut data: [u8]) -> i32 = "hv_gic_state_get_data";
+    fn hv_gic_set_state(data: [u8]) -> i32 = "hv_gic_set_state";
+    fn os_release(object: u64) = "os_release";
     fn hv_vcpus_exit(cpus: [u64]) -> i32 = "hv_vcpus_exit";
 }
 
@@ -78,6 +90,7 @@ priv fn create(ram: host.Memory, nested: bool) needs { HvfSys } fails { host.Err
 }
 
 pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
+    fn create_blank() -> Option<host.Blank> { .None }
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
         create(config.ram, config.nested)?
         host.Vm { nested: config.nested }
@@ -93,7 +106,7 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
         cpu.set(0, context)?
     }
     fn run(mut cpu: host.Cpu) -> vmm.Exit fails { host.Error } { cpu.run()? }
-    fn kick_handle(cpu: host.Cpu) -> host.Kick { host.Kick { a: cpu.id, b: 0 } }
+    fn kick_handle(cpu: host.Cpu) -> host.Kick { host.Kick { a: cpu.id, b: cpu.page } }
     fn kick(who: host.Kick) -> () { let _ = HvfSys.hv_vcpus_exit([who.a]) }
     fn complete_read(cpu: host.Cpu, value: u64) -> () fails { host.Error } { cpu.finish_load(value)? }
     fn starts_cpus() -> bool { false }
@@ -110,6 +123,16 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
     fn unmap_slot(_vm: host.Vm, slot: host.Slot) -> () fails { host.Error } {
         check(.MapMemory, HvfSys.hv_vm_unmap(slot.guest, slot.size))?
     }
+    fn serve_faults(_ram: host.Memory, _handler: str) -> () fails { host.Error, vmm.BadAddress } { fail host.Error { op: .UserFaults, code: 0 } }
+    fn save_cpu(cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_cpu(cpu)? }
+    fn restore_cpu(cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_cpu(cpu, saved)? }
+    fn restore_clock(cpu: host.Cpu, saved: [u8], elapsed: u64) -> () fails { host.Error } { restore_clock(cpu, saved, elapsed)? }
+    fn host_clock() -> u64 { HvfSys.mach_absolute_time() }
+    fn save_gic(_vm: host.Vm, _cpus: u64) -> Vec<u8> fails { host.Error } {
+        save_gic()?
+    }
+    fn restore_gic(_vm: host.Vm, _cpus: u64, saved: [u8]) -> () fails { host.Error } { check(.RestoreState, HvfSys.hv_gic_set_state(saved))? }
+    fn take_dirty(_vm: host.Vm, _slot: u64, _pages: u64) -> Option<Vec<u64>> fails { host.Error } { .None }
 }
 
 /// Opens a vCPU. The framework ties it to the calling thread.

@@ -597,3 +597,29 @@ test "after a transport reset nothing arrives until the guest confirms" {
         assert r.ops()? == [OP_RST]
     }
 }
+
+test "the guest confirms a transport reset even if it had room for more events" {
+    provide { vmm.Ram.Memory(BASE, SIZE), vmm.testing.Irq.Count, Streams.Fake } {
+        let r = rig(4, 300)?
+        r.d.queues[EVENTS].event_index = true
+        for i in 0..3u16 { offer_at(EVENTS, i, BUFFERS + 0xf000 + i.to_u64() * 4, 4, true)? }
+        assert r.v.announce_reset(mut r.d)
+        let q = r.d.queues[EVENTS]
+        assert vmm.Ram.load16(q.used + 4 + q.size.to_u64() * 8)? == 3
+    }
+}
+
+test "a restored device has no connections and waits for the guest to know" {
+    provide { vmm.Ram.Memory(BASE, SIZE), vmm.testing.Irq.Count, Streams.Fake } {
+        let r = rig(4, 300)?
+        let _ = r.open()?
+        offer_at(EVENTS, 0, BUFFERS + 0xf000, 4, true)?
+        let saved = r.v.save(mut r.d)
+        assert Programs.count_open() == 0
+        r.v.restore(saved)
+        r.send(packet(OP_REQUEST, 53))?
+        assert r.ops()? == []
+        r.v.on_store(mut r.d, .Notify { queue: EVENTS }, r.now)
+        assert r.ops()? == [OP_RST]
+    }
+}

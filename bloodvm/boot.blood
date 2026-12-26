@@ -25,6 +25,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     if pages != .None && std.os.target() is .MacOs { fail BootError.BadConfig { why: "huge_pages need a Linux host" } }
     // On x86-64 this is only the RAM below the first hole.
     let ram = if x86 { host.Region.map_pages(0, vmm.x86.ram(ram_size)[0].len, pages, false)? } else { host.Region.map_pages(vmm.layout.DRAM_START, ram_size, pages, false)? }
+    if c.machine.track_dirty_pages { ram = ram.noting()? }
     let mapped = host.Memory.new(ram)
     defer mapped.unmap()
 
@@ -60,55 +61,24 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     defer board.release()
     defer board.close_files()
     let args = (boot.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
-    if c.balloon is .Some(b) {
-        if (try board.add_balloon(b, c.machine.mem_size_mib)) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
-    }
-    let extras = Extras.new()
+    let extras = Extras.new(c.machine.track_dirty_pages)
     defer extras.unmap()
-    let hotplug_at = if c.memory_hotplug is .Some(h) { extras.reserve(h, pages)? } else { 0 }
-    for d in c.drives {
-        let path = d.path_on_host ?? ""
-        let read_only = d.is_read_only ?? false
-        let file = std.sys.Fs.open(path, if read_only { .Read } else { .ReadWrite })?
-        let size = try std.sys.Fs.size(file)
-        let id = host.disk_serial(file)
-        let fd = std.os.into_raw(move file)
-        let model = vmm.block.Block {
-            disk: vmm.DiskId { id: fd.to_u32() }
-            size: size?
-            read_only
-            writeback: d.cache_type == .Writeback
-            id
-        }
-        if d.is_root_device { args.push(d.root_args()) }
-        board.add_block(model, vmm.RateLimiter.new(d.rate_limiter, std.perf.now_ns()))
-    }
-    let interfaces: Vec<vmm.config.NetworkInterface> = []
-    for n in c.network { vmm.config.add_interface(mut interfaces, n.clone())? }
-    for n in interfaces { board.add_net(open_net(n)?, control.service_address(n.iface_id)) }
     let ran = false
     // Firecracker leaves the socket of a VM that ran, too.
     defer { if !ran && c.vsock is .Some(v) { let _ = try std.sys.Fs.remove(v.uds_path) } }
-    if c.vsock is .Some(v) { board.add_vsock(vmm.vsock.Vsock.new(v.guest_cid, v.uds_path.clone(), host.open_hub(v.uds_path)?)) }
-    if (try vmm.pmem.check_root(c.pmem, c.drives.any { d => d.is_root_device })) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
-    for i in 0..c.pmem.len() {
-        let p = c.pmem[i]
-        if p.root_device { args.push(" root=/dev/pmem$i${if p.read_only { " ro" } else { " rw" }}") }
-        board.add_pmem(extras.open(p)?)
-    }
-    if c.entropy is .Some(e) { board.add_rng(vmm.RateLimiter.new(e.rate_limiter, std.perf.now_ns())) }
-    if c.memory_hotplug is .Some(h) { board.add_hotplug(h, hotplug_at) }
+    args.push(board.attach(c, mut extras)?)
 
     let seed: [u8; 64] = [0; 64]
     let random = std.sys.Random.bytes(64)?
     for i in 0..64 { seed[i] = random[i] }
     let ram_only = if x86 { with_x86_high_memory(host.Memory.new(ram), ram_size, pages)? } else { host.Memory.new(ram) }
     mapped = ram_only
-    let vm = host.Hypervisor.create_vm(host.VmConfig { ram: ram_only, cpus, nested })?
+    let vm = host.Hypervisor.create_vm(host.VmConfig { blank: std.mem.replace(mut control.blank, .None), ram: ram_only, cpus, nested, track_dirty: c.machine.track_dirty_pages })?
     let panel = host.Panel.none()
     defer panel.close()
     defer host.Hypervisor.close_vm(vm)
-    let memory = extras.show(vm, ram_only)?
+    extras.show(vm)?
+    let memory = extras.with(ram_only)
     board.connect_doorbells(vm)?
     panel = host.Panel.open(vm, board.places, board.slots.len())?
     let generation = std.sys.Random.bytes(vmm.generation.ID_SIZE)?
@@ -143,8 +113,48 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     }
 }
 
+/// Adds the devices `c` asks for, in the order that decides their slots, and
+/// opens what is behind them. Returns what the kernel must be told about them.
+pub fn Board.attach(mut b: Board, c: vmm.config.Config, mut extras: Extras) -> str needs { std.sys.Fs, host.RamSys, host.TapSys, host.SocketHost } fails { BootError, std.sys.IoError, std.os.Errno, vmm.config.NetworkError, host.TapOpenError } {
+    let args = ""
+    if c.balloon is .Some(options) {
+        if (try b.add_balloon(options, c.machine.mem_size_mib)) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
+    }
+    let hotplug_at = if c.memory_hotplug is .Some(h) { extras.reserve(h, c.machine.huge_pages)? } else { 0 }
+    for d in c.drives {
+        let path = d.path_on_host ?? ""
+        let read_only = d.is_read_only ?? false
+        let file = std.sys.Fs.open(path, if read_only { .Read } else { .ReadWrite })?
+        let size = try std.sys.Fs.size(file)
+        let id = host.disk_serial(file)
+        let fd = std.os.into_raw(move file)
+        let model = vmm.block.Block {
+            disk: vmm.DiskId { id: fd.to_u32() }
+            size: size?
+            read_only
+            writeback: d.cache_type == .Writeback
+            id
+        }
+        if d.is_root_device { args.push(d.root_args()) }
+        b.add_block(model, vmm.RateLimiter.new(d.rate_limiter, std.perf.now_ns()))
+    }
+    let interfaces: Vec<vmm.config.NetworkInterface> = []
+    for n in c.network { vmm.config.add_interface(mut interfaces, n.clone())? }
+    for n in interfaces { b.add_net(open_net(n)?, service_address(c, n.iface_id)) }
+    if c.vsock is .Some(v) { b.add_vsock(vmm.vsock.Vsock.new(v.guest_cid, v.uds_path.clone(), host.open_hub(v.uds_path)?)) }
+    if (try vmm.pmem.check_root(c.pmem, c.drives.any { d => d.is_root_device })) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
+    for i in 0..c.pmem.len() {
+        let p = c.pmem[i]
+        if p.root_device { args.push(" root=/dev/pmem$i${if p.read_only { " ro" } else { " rw" }}") }
+        b.add_pmem(extras.open(p)?)
+    }
+    if c.entropy is .Some(e) { b.add_rng(vmm.RateLimiter.new(e.rate_limiter, std.perf.now_ns())) }
+    if c.memory_hotplug is .Some(h) { b.add_hotplug(h, hotplug_at) }
+    args
+}
+
 /// Serves everything that happens outside the guest until the VM stops.
-priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { DeviceHost, ControlHost, host.Hypervisor } fails { std.os.Errno } {
+priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { DeviceHost, ControlHost, host.Hypervisor, host.IoSys, host.RamSys } fails { std.os.Errno } {
     let vsock = board.vsock_fd()
     let typing = true
     loop {

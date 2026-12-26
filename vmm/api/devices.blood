@@ -85,6 +85,14 @@ pub struct LoadSnapshot {
     pub huge_pages: SnapshotPages = .Snapshot
 }
 
+/// Where the memory is, whichever field said so.
+pub fn LoadSnapshot.backend(p: LoadSnapshot) -> MemoryBackend {
+    match p.mem_backend {
+        .Some(b) => b.clone()
+        .None => MemoryBackend { backend_path: (p.mem_file_path ?? "").clone(), backend_type: .File }
+    }
+}
+
 @derive(Copy, Eq, Show)
 pub enum Hotpluggable { Drive, Pmem, Network }
 

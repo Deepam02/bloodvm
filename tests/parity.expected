@@ -32,9 +32,6 @@ firecracker {"fault_message":"An error occurred when deserializing the json body
 >>> PUT /network-interfaces/eth0 {"iface_id": "eth0", "host_dev_name": "tap0", "guest_mac": "zz"}
 bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: The provided MAC address is invalid."}
 firecracker {"fault_message":"An error occurred when deserializing the json body of a request: The provided MAC address is invalid. at line 1 column 64."}
->>> PUT /snapshot/load {"snapshot_path": "/tmp/s", "mem_file_path": "/tmp/m"}
-bloodvm     {"fault_message":"BloodVM does not support snapshots yet."}
-firecracker {"fault_message":"Load snapshot error: Loading a microVM snapshot not allowed after configuring boot-specific resources."}
 >>> PATCH /vm {"state": "x"}
 bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: unknown variant `x` at line 1 column 13."}
 firecracker {"fault_message":"An error occurred when deserializing the json body of a request: unknown variant `x`, expected `Paused` or `Resumed` at line 1 column 13."}
