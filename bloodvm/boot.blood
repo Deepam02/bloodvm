@@ -13,33 +13,44 @@ pub fn run_vm(c: vmm.config.Config, nested: bool) -> Stop needs { Host } fails {
     let started = std.perf.now_ns()
     let cpus = c.machine.vcpu_count
     if cpus == 0 || cpus > 32 { fail BootError.BadConfig { why: "vcpu_count must be 1 to 32" } }
+    if c.machine.mem_size_mib == 0 { fail BootError.BadConfig { why: "mem_size_mib must not be zero" } }
     let ram_size = c.machine.mem_size_mib << 20
-    let ram = host.Region.map(vmm.layout.DRAM_START, ram_size)?
+    let x86 = std.os.host_cpu() is .X86_64
+    // On x86-64 this is only the RAM below the first hole.
+    let ram = if x86 { host.Region.map(0, vmm.x86.ram(ram_size)[0].len)? } else { host.Region.map(vmm.layout.DRAM_START, ram_size)? }
 
     let kernel = std.sys.Fs.open(c.boot_source.kernel_image_path, .Read)?
     defer std.sys.Fs.close_quiet(move kernel)
-    let kernel_size = std.sys.Fs.size(kernel)?
-    let header = std.bytes.Bytes.new()
-    let _ = std.sys.Fs.read_at(kernel, 0, vmm.image.HEADER_SIZE, mut header)?
-    let place = vmm.image.place(header.view_of(), kernel_size, vmm.layout.DRAM_START, ram_size)?
-    ram.overlay(place.load, kernel.borrow().raw_fd(), kernel_size)?
-
-    let fdt_at = vmm.layout.DRAM_START + ram_size - vmm.layout.FDT_MAX_SIZE
+    let x86_kernel: Option<vmm.x86.Kernel> = .None
+    let entry: u64 = 0
+    // The device tree goes here, and the initrd right below.
+    let fdt_at: u64 = ram.size
+    if x86 {
+        x86_kernel = .Some(load_x86_kernel(kernel, host.Memory.new(ram))?)
+    } else {
+        let kernel_size = std.sys.Fs.size(kernel)?
+        let header = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(kernel, 0, vmm.image.HEADER_SIZE, mut header)?
+        let place = vmm.image.place(header.view_of(), kernel_size, vmm.layout.DRAM_START, ram_size)?
+        ram.overlay(place.load, kernel.borrow().raw_fd(), kernel_size)?
+        entry = place.load
+        fdt_at = vmm.layout.DRAM_START + ram_size - vmm.layout.FDT_MAX_SIZE
+    }
     let initrd: Option<(u64, u64)> = .None
     if c.boot_source.initrd_path is .Some(path) {
         let file = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move file)
         let size = std.sys.Fs.size(file)?
-        if size > ram_size / 2 { fail BootError.BadConfig { why: "the initrd doesn't fit in guest memory" } }
+        if size > ram.size / 2 { fail BootError.BadConfig { why: "the initrd doesn't fit in guest memory" } }
         // Aligned for the largest page size arm64 has, so it can be mapped too.
         let at = (fdt_at - size) & ~0xffff
         ram.overlay(at, file.borrow().raw_fd(), size)?
         initrd = .Some((at, size))
     }
 
-    let board = Board.new()
+    let board = Board.new(if x86 { vmm.Places.x86() } else { vmm.Places.arm64() })
     defer board.release()
-    let args = (c.boot_source.boot_args ?? DEFAULT_BOOT_ARGS).clone()
+    let args = (c.boot_source.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
     for d in c.drives {
         let path = d.path_on_host ?? ""
         let read_only = d.is_read_only ?? false
@@ -62,14 +73,23 @@ pub fn run_vm(c: vmm.config.Config, nested: bool) -> Stop needs { Host } fails {
     let seed: [u8; 64] = [0; 64]
     let random = std.sys.Random.bytes(64)?
     for i in 0..64 { seed[i] = random[i] }
-    let tree = vmm.fdt.describe(vmm.fdt.Machine { cpus, ram_size, bootargs: args, initrd, virtio: board.slots.len().to_u32(), seed, nested })
-    let memory = host.Memory.new(ram)
+    let memory = if x86 { with_x86_high_memory(host.Memory.new(ram), ram_size)? } else { host.Memory.new(ram) }
     let vm = host.Hypervisor.create_vm(host.VmConfig { ram: memory, cpus, nested })?
     provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm) } {
-        vmm.Ram.write(fdt_at, tree)?
+        let context = match x86_kernel {
+            .Some(k) => {
+                entry = k.entry
+                let devices = vmm.x86.AcpiDevices { virtio: board.slots.len() }
+                describe_x86(vmm.x86.Machine { cpus, ram_size, command_line: args, initrd, devices }, k)?
+            }
+            .None => {
+                vmm.Ram.write(fdt_at, vmm.fdt.describe(vmm.fdt.Machine { cpus, ram_size, bootargs: args, initrd, virtio: board.slots.len().to_u32(), seed, nested }))?
+                fdt_at
+            }
+        }
         let crew = Crew.assemble(vm, memory, cpus, board)?
         defer crew.dismiss()
-        crew.start(place.load, fdt_at)
+        crew.start(entry, context)
         std.sys.Stdio.eprintln("bloodvm: guest started after ${(std.perf.now_ns() - started) / 1000} us")
         let why = attend(board, crew)
         std.sys.Stdio.eprintln("bloodvm: guest stopped ($why) after ${(std.perf.now_ns() - started) / 1000000} ms")

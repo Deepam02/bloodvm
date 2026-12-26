@@ -103,8 +103,12 @@ pub fn Region.host(r: Region, at: u64, len: u64) -> u64 fails { vmm.BadAddress }
 /// copy-on-write. The page cache backs every page the guest only reads, so
 /// loading costs no copy and VMs booted from one file share its memory.
 pub fn Region.overlay(r: Region, at: u64, fd: i32, len: u64) needs { RamSys } fails { vmm.BadAddress, std.os.Errno } {
-    let to = r.host(at, len)?
-    let _ = RamSys.mmap(to, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, 0)?
+    show_file(r.host(at, len)?, fd, 0, len)?
+}
+
+/// Maps `len` bytes of a file over this process's memory at `to`, copy-on-write.
+priv fn show_file(to: u64, fd: i32, from: u64, len: u64) needs { RamSys } fails { std.os.Errno } {
+    let _ = RamSys.mmap(to, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, from.to_i64())?
 }
 
 /// All memory a device may reach: up to `MAX_REGIONS` ranges, unused ones empty.
@@ -116,6 +120,19 @@ pub const MAX_REGIONS: u64 = 4
 pub fn Memory.new(first: Region) -> Memory {
     let none = Region { guest: 0, size: 0, base: 0 }
     Memory { regions: [first, none, none, none] }
+}
+
+/// The same memory and `more`. At most `MAX_REGIONS` fit.
+pub fn Memory.with(m: Memory, more: Region) -> Memory {
+    let out = m
+    for i in 0..MAX_REGIONS {
+        if out.regions[i].size == 0 {
+            out.regions[i] = more
+            return out
+        }
+    }
+    assert false
+    out
 }
 
 /// Where `len` bytes at guest address `at` live in this process. They must lie

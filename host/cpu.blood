@@ -8,7 +8,7 @@ namespace host
 pub struct Error { pub op: Op, pub code: i64 }
 
 @derive(Copy, Eq, Show)
-pub enum Op { OpenHypervisor, CreateVm, MapMemory, CreateGic, CreateCpu, SetRegister, GetRegister, Run, UnhandledExit }
+pub enum Op { OpenHypervisor, CreateVm, MapMemory, CreateGic, CreateIrqChip, CreateCpu, SetCpuid, SetRegister, GetRegister, Run, UnhandledExit }
 
 /// One vCPU, used only by the thread that created it.
 pub struct Cpu {
@@ -31,11 +31,13 @@ pub struct VmConfig {
     pub cpus: u64
     /// Lets the guest run its own hypervisor. Only `host.hvf` supports it.
     pub nested: bool = false
+    /// Makes pairs of vCPUs threads of one core. Only x86-64 guests can tell.
+    pub smt: bool = false
 }
 
 /// A created VM. Linux names it by descriptors; the framework has one VM per process.
 @derive(Copy)
-pub struct Vm { pub fd: i32 = -1, pub kvm: i32 = -1, pub nested: bool = false }
+pub struct Vm { pub fd: i32 = -1, pub kvm: i32 = -1, pub nested: bool = false, pub cpus: u64 = 1, pub smt: bool = false }
 
 /// What another thread needs to interrupt a running vCPU.
 @derive(Copy)

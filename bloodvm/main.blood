@@ -4,7 +4,11 @@ namespace bloodvm
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random } {
     provide { host.RamSys, host.IoSys, host.PipeSys } {
         if std.os.target() is .Linux {
-            provide { host.kvm.KvmSys, host.Hypervisor.Kvm } { app() }
+            if std.os.host_cpu() is .X86_64 {
+                provide { host.kvm.KvmSys, host.kvm.ArchSys, host.Hypervisor.KvmX86 } { app() }
+            } else {
+                provide { host.kvm.KvmSys, host.Hypervisor.Kvm } { app() }
+            }
         } else {
             provide { host.hvf.HvfSys, host.Hypervisor.Hvf } { app() }
         }

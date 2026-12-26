@@ -1,4 +1,4 @@
-/// The Linux backend for arm64 hosts: KVM.
+/// The Linux backend for arm64 hosts: KVM. The x86-64 one is `kvm_x86.blood`.
 namespace host.kvm
 
 pub shareable extern service KvmSys {
@@ -80,11 +80,7 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     }
     fn run(mut cpu: host.Cpu) -> vmm.Exit fails { host.Error } { run(cpu)? }
     fn kick_handle(cpu: host.Cpu) -> host.Kick { host.Kick { a: KvmSys.pthread_self(), b: cpu.page } }
-    fn kick(who: host.Kick) -> () {
-        // The flag covers a vCPU about to enter KVM_RUN, the signal one inside it.
-        let _ = host.RamSys.copy_in(who.b + RUN_IMMEDIATE_EXIT, [1])
-        let _ = KvmSys.pthread_kill(who.a, KICK_SIGNAL)
-    }
+    fn kick(who: host.Kick) -> () { kick(who) }
     fn complete_read(cpu: host.Cpu, value: u64) -> () fails { host.Error } {
         // KVM_RUN moves this into the guest register when it re-enters.
         host.RamSys.store64(cpu.page + RUN_MMIO_DATA, value)
@@ -92,10 +88,20 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     fn starts_cpus() -> bool { true }
     fn raise(vm: host.Vm, line: u32) -> () {
         // Type 1 (SPI) in bits 24 to 27, then the interrupt ID.
-        let irq = (1u64 << 24) | (vmm.layout.SPI_BASE + line).to_u64()
-        let _ = try KvmSys.ioctl_in(vm.fd, KVM_IRQ_LINE, [irq | 1 << 32])
-        let _ = try KvmSys.ioctl_in(vm.fd, KVM_IRQ_LINE, [irq])
+        pulse(vm, (1u64 << 24) | (vmm.layout.SPI_BASE + line).to_u64())
     }
+}
+
+priv fn kick(who: host.Kick) needs { KvmSys, host.RamSys } {
+    // The flag covers a vCPU about to enter KVM_RUN, the signal one inside it.
+    let _ = host.RamSys.copy_in(who.b + RUN_IMMEDIATE_EXIT, [1])
+    let _ = KvmSys.pthread_kill(who.a, KICK_SIGNAL)
+}
+
+/// Raises and lowers interrupt `irq`, in the architecture's numbering.
+priv fn pulse(vm: host.Vm, irq: u64) needs { KvmSys } {
+    let _ = try KvmSys.ioctl_in(vm.fd, KVM_IRQ_LINE, [irq | 1 << 32])
+    let _ = try KvmSys.ioctl_in(vm.fd, KVM_IRQ_LINE, [irq])
 }
 
 priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { host.Error, vmm.BadAddress } {
@@ -109,17 +115,23 @@ priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { hos
         let _ = on(.MapMemory, try KvmSys.ioctl_in(fd, KVM_SET_USER_MEMORY_REGION, slot))?
     }
     let _ = KvmSys.signal(KICK_SIGNAL, KvmSys.kick_handler())
-    host.Vm { fd, kvm, nested: false }
+    host.Vm { fd, kvm, nested: false, cpus: config.cpus, smt: config.smt }
 }
 
 priv fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error } {
-    let fd = on(.CreateCpu, try KvmSys.ioctl(vm.fd, KVM_CREATE_VCPU, index))?
+    let cpu = open_cpu(vm, index)?
     let init: [u64; 4] = [0; 4]
     let _ = on(.CreateCpu, try KvmSys.ioctl_out(vm.fd, KVM_ARM_PREFERRED_TARGET, mut init))?
     // `struct kvm_vcpu_init` is the target, then seven 32-bit feature words.
     let features = if index == 0 { FEATURE_PSCI_0_2 } else { FEATURE_PSCI_0_2 | FEATURE_POWER_OFF }
     init[0] |= features << 32
-    let _ = on(.CreateCpu, try KvmSys.ioctl_in(fd, KVM_ARM_VCPU_INIT, init))?
+    let _ = on(.CreateCpu, try KvmSys.ioctl_in(cpu.id.to_i32(), KVM_ARM_VCPU_INIT, init))?
+    cpu
+}
+
+/// Creates a vCPU and maps the page on which KVM describes its exits.
+priv fn open_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error } {
+    let fd = on(.CreateCpu, try KvmSys.ioctl(vm.fd, KVM_CREATE_VCPU, index))?
     let size = on(.CreateCpu, try KvmSys.ioctl(vm.kvm, KVM_GET_VCPU_MMAP_SIZE, 0))?
     let page = on(.CreateCpu, try host.RamSys.mmap(0, size.to_u64(), 3, 1, fd, 0))?
     host.Cpu { index, id: fd.to_u64(), page: page.to_u64() }
@@ -169,6 +181,7 @@ priv fn run(cpu: host.Cpu) -> vmm.Exit needs { KvmSys, host.RamSys } fails { hos
             if size < 8 { value &= (1 << (size.to_u64() * 8)) - 1 }
             .Write { at, size, value }
         }
+        EXIT_IO => port_exit(cpu)
         EXIT_INTR => .Kicked
         EXIT_SYSTEM_EVENT => match host.RamSys.load32(cpu.page + RUN_EVENT_TYPE) {
             EVENT_SHUTDOWN => .Shutdown

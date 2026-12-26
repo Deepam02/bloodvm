@@ -11,23 +11,29 @@ pub enum Slot { Block { index: u64 }, Rng }
 /// A handle to the devices. Each thread owns one, made by `share`. Every device
 /// has its own lock, so a vCPU doing disk I/O never holds up another device.
 pub linear struct Board {
+    /// Where the devices are.
+    pub places: vmm.Places
     pub slots: Vec<Slot>
     pub uart: std.sync.Shared<std.sync.Mutex<vmm.serial.Uart>>
     pub blocks: Vec<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>
     pub rng: std.sync.Shared<std.sync.Mutex<vmm.virtio.Device>>
+    /// Only x86 guests can reach this one.
+    pub keyboard: std.sync.Shared<std.sync.Mutex<vmm.x86.Keyboard>>
 }
 
-pub fn Board.new() -> Board {
+pub fn Board.new(places: vmm.Places) -> Board {
     Board {
+        places
         slots: []
         uart: std.sync.Shared.new_mutex(vmm.serial.Uart.new())
         blocks: Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>()
         rng: std.sync.Shared.new_mutex(vmm.virtio.Device.new(vmm.virtio.ID_RNG, 0, 0, [], [256]))
+        keyboard: std.sync.Shared.new_mutex(vmm.x86.Keyboard.new())
     }
 }
 
 /// The interrupt line for the next device added.
-priv fn Board.next_line(b: Board) -> u32 { vmm.layout.VIRTIO_IRQ + b.slots.len().to_u32() }
+priv fn Board.next_line(b: Board) -> u32 { b.places.virtio_irq + b.slots.len().to_u32() }
 
 pub fn Board.add_block(mut b: Board, move model: vmm.block.Block) {
     let device = vmm.virtio.Device.new(vmm.virtio.ID_BLOCK, b.next_line(), model.features(), model.config(), [256])
@@ -44,23 +50,30 @@ pub fn Board.add_rng(mut b: Board) {
 pub fn Board.share(b: Board) -> Board {
     let blocks = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>()
     for i in 0..b.blocks.len() { blocks.push_linear(b.blocks[i].share()) }
-    Board { slots: b.slots.clone(), uart: b.uart.share(), blocks, rng: b.rng.share() }
+    Board { slots: b.slots.clone(), uart: b.uart.share(), blocks, rng: b.rng.share(), places: b.places, keyboard: b.keyboard.share() }
 }
 
 pub fn Board.release(move b: Board) {
-    let Board { uart, blocks, rng, .. } = move b
+    let Board { uart, blocks, rng, keyboard, .. } = move b
     std.sync.Shared.release_mutex(move uart)
     std.sync.Shared.release_mutex(move rng)
+    std.sync.Shared.release_mutex(move keyboard)
     Vec.drain_with(move blocks) { move one => std.sync.Shared.release_mutex(move one) }
 }
+
+/// The keyboard controller's data port, as x86 guests' port accesses are reported.
+const KEYBOARD: u64 = vmm.x86.PORTS + vmm.x86.KEYBOARD
 
 /// Every service the devices need.
 pub bundle DeviceHost = { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Random, std.sys.Stdio }
 
 /// Answers a guest load. An address nothing claims reads as zero.
 pub fn Board.load(b: Board, at: u64, size: u8) -> u64 needs { DeviceHost } {
-    if at >= vmm.layout.SERIAL && at < vmm.layout.SERIAL + 8 {
-        return std.sync.Shared.with_mutex(b.uart) { mut u => u.read(at - vmm.layout.SERIAL, vmm.layout.SERIAL_IRQ).to_u64() }
+    if at >= b.places.serial && at < b.places.serial + 8 {
+        return std.sync.Shared.with_mutex(b.uart) { mut u => u.read(at - b.places.serial, b.places.serial_irq).to_u64() }
+    }
+    if at >= KEYBOARD && at < KEYBOARD + vmm.x86.KEYBOARD_PORTS {
+        return std.sync.Shared.with_mutex(b.keyboard) { mut k => k.read(at - KEYBOARD, size).to_u64() }
     }
     let .Some((slot, reg)) = b.find(at) else { return 0 }
     match slot {
@@ -71,9 +84,13 @@ pub fn Board.load(b: Board, at: u64, size: u8) -> u64 needs { DeviceHost } {
 
 /// Carries out a guest store, including any device work it sets off.
 pub fn Board.store(b: Board, at: u64, size: u8, value: u64) needs { DeviceHost } {
-    if at >= vmm.layout.SERIAL && at < vmm.layout.SERIAL + 8 {
-        let sent = std.sync.Shared.with_mutex(b.uart) { mut u => u.write(at - vmm.layout.SERIAL, (value & 0xff).to_u8(), vmm.layout.SERIAL_IRQ) }
+    if at >= b.places.serial && at < b.places.serial + 8 {
+        let sent = std.sync.Shared.with_mutex(b.uart) { mut u => u.write(at - b.places.serial, (value & 0xff).to_u8(), b.places.serial_irq) }
         if sent is .Some(byte) { let _ = try std.sys.Stdio.write_out([byte]) }
+        return
+    }
+    if at >= KEYBOARD && at < KEYBOARD + vmm.x86.KEYBOARD_PORTS {
+        std.sync.Shared.with_mutex(b.keyboard) { mut k => k.write(at - KEYBOARD, size, (value & 0xff).to_u8()) }
         return
     }
     let .Some((slot, reg)) = b.find(at) else { return }
@@ -85,12 +102,12 @@ pub fn Board.store(b: Board, at: u64, size: u8, value: u64) needs { DeviceHost }
 
 /// Types `data` on the serial console and returns how much fitted.
 pub fn Board.type_in(b: Board, data: [u8]) -> u64 needs { vmm.Irq } {
-    std.sync.Shared.with_mutex(b.uart) { mut u => u.type_in(data, vmm.layout.SERIAL_IRQ) }
+    std.sync.Shared.with_mutex(b.uart) { mut u => u.type_in(data, b.places.serial_irq) }
 }
 
 priv fn Board.find(b: Board, at: u64) -> Option<(Slot, u64)> {
-    if at < vmm.layout.VIRTIO_START { return .None }
-    let offset = at - vmm.layout.VIRTIO_START
+    if at < b.places.virtio { return .None }
+    let offset = at - b.places.virtio
     let i = offset / vmm.layout.MMIO_SLOT
     if i < b.slots.len() { .Some((b.slots[i], offset % vmm.layout.MMIO_SLOT)) } else { .None }
 }
