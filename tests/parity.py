@@ -10,10 +10,11 @@ def load(path):
     answers, logs, vmm, current = {"bloodvm": [], "firecracker": []}, [], "bloodvm", None
     for line in open(path, errors="replace").read().split("\n"):
         name = line.split(" ", 1)[0]
-        if name in answers:
+        if name == "===":
+            vmm, current = line[4:].strip(), None
+        elif name in answers:
             logs.append(line)
-            if "exit status" in line:
-                vmm, current = "firecracker", None
+            current = None
         elif line.startswith(">>> "):
             current = [line[4:].rstrip(), []]
             answers[vmm].append(current)
@@ -49,6 +50,6 @@ lines = {vmm: [json.loads(l.split("| ", 1)[1]) for l in logs if l.startswith(f"{
 shape = lambda line: {g: list(v) if isinstance(v, dict) else None for g, v in line.items()}
 same = lines["bloodvm"] and [shape(l) for l in lines["bloodvm"]] == [shape(l) for l in lines["firecracker"]]
 print("metrics lines have", "the same" if same else "DIFFERENT", "groups and fields:", *(len(l) for l in lines.values()), "lines")
-good = not problems and len(ours) == len(theirs) > 100 and same and not any("not ok" in l for l in guest) and "status 0" in status[0]
+good = not problems and len(ours) == len(theirs) > 100 and same and not any("not ok" in l for l in guest) and all("status 0" in s for s in status)
 print("PASS" if good else "FAIL")
 sys.exit(not good)

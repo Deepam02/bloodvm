@@ -62,3 +62,12 @@ test "interfaces and limits parse from Firecracker's JSON" {
     assert rx.bandwidth is .Some(b) && b.size == 1000 && b.one_time_burst == .Some(20) && b.refill_time == 100
     assert (try std.json.decode<NetworkInterface>(r#"{"iface_id": "a", "host_dev_name": "b", "speed": 1}"#)) is .Err(_)
 }
+
+test "a change of rate limits keeps what it leaves out and lifts what can't limit" {
+    let b = TokenBucket { size: 10, refill_time: 100 }
+    let none = TokenBucket { size: 0, refill_time: 0 }
+    assert updated(.None, .None) is .None
+    assert updated(.Some(RateLimiter { ops: .Some(b) }), .None) is .Some(l) && l.ops is .Some(_) && l.bandwidth is .None
+    assert updated(.Some(RateLimiter { ops: .Some(b) }), .Some(RateLimiter { bandwidth: .Some(b) })) is .Some(l) && l.ops is .Some(_) && l.bandwidth is .Some(_)
+    assert updated(.Some(RateLimiter { ops: .Some(b) }), .Some(RateLimiter { ops: .Some(none) })) is .None
+}

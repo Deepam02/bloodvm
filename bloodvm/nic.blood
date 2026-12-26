@@ -64,12 +64,19 @@ priv fn store_net(mut p: NetPart, reg: u64, size: u8, value: u64) needs { NetHos
     }
 }
 
-priv fn tend_net(m: vmm.metrics.Meters, mut p: NetPart, bell: i32, mut mmds: vmm.mmds.Mmds) needs { NetHost, host.PipeSys } {
+priv fn tend_net(m: vmm.metrics.Meters, index: u64, mut p: NetPart, bell: i32, mut mmds: vmm.mmds.Mmds) needs { NetHost, host.PipeSys } {
     // Emptied before the queues are looked at, so no later ring is lost.
     let rings: [u8; 8] = [0; 8]
     let _ = try host.PipeSys.read(bell, mut rings)
-    if !p.model.tx_limiter.is_blocked() { transmit(mut p.device, mut p.model, mut p.service, mut mmds) }
-    receive(mut p.device, mut p.model, mut p.service)
+    let could_send = !p.model.tx_limiter.is_blocked()
+    let could_receive = !p.model.rx_limiter.is_blocked()
+    provide { vmm.Tap.Counted() } {
+        if could_send { transmit(mut p.device, mut p.model, mut p.service, mut mmds) }
+        receive(mut p.device, mut p.model, mut p.service)
+        m.count_net(index, vmm.TapCount.tally())
+    }
+    if could_send && p.model.tx_limiter.blocked_until != 0 { m.add(vmm.metrics.net_slot(index, vmm.metrics.NET_TX_THROTTLED), 1) }
+    if could_receive && p.model.rx_limiter.blocked_until != 0 { m.add(vmm.metrics.net_slot(index, vmm.metrics.NET_RX_THROTTLED), 1) }
     for stack in mut p.service {
         m.count_mmds(std.mem.take(mut stack.counts), std.mem.take(mut mmds.rx_invalid_token), std.mem.take(mut mmds.rx_no_token))
     }

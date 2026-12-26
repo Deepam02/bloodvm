@@ -61,14 +61,16 @@ pub fn Journal.write(j: Journal, level: vmm.log.Level, origin: str, message: str
 }
 
 /// Writes one line of metrics, if anyone wants them.
-pub fn Journal.flush(mut j: Journal, meters: vmm.metrics.Meters, drives: [vmm.config.Drive]) needs { JournalHost } {
+pub fn Journal.flush(mut j: Journal, meters: vmm.metrics.Meters, c: vmm.config.Config) needs { JournalHost } {
     if j.metrics < 0 { return }
     j.due = std.perf.now_ns() + METRICS_PERIOD_NS
     let now = meters.read()
-    let ids: Vec<str> = []
-    for d in drives { ids.push(d.drive_id.clone()) }
+    let drives: Vec<str> = []
+    for d in c.drives { drives.push(d.drive_id.clone()) }
+    let nets: Vec<str> = []
+    for n in c.network { nets.push(n.iface_id.clone()) }
     let ms = std.sys.Clock.wall().ns / 1_000_000
-    let line = vmm.metrics.line(now, j.last, ids, "\"utc_timestamp_ms\":$ms${j.head}")
+    let line = vmm.metrics.line(now, j.last, drives, nets, "\"utc_timestamp_ms\":$ms${j.head}")
     if !host.write_all(j.metrics, std.bytes.of_str(line)) { meters.add(vmm.metrics.slot("logger.metrics_fails"), 1) }
     j.last = now
 }

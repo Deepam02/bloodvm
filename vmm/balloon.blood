@@ -37,7 +37,7 @@ pub struct Config {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Error { NotFound, NotActive, HintingDisabled, StatsDisabled, StatsStateChange, TooLarge { limit_mib: u64 } }
+pub enum Error { NotFound, NotActive, HintingDisabled, StatsDisabled, StatsStateChange, TooLarge { amount_mib: u32 } }
 
 pub fn Error.message(e: Error) -> str {
     match e {
@@ -46,7 +46,8 @@ pub fn Error.message(e: Error) -> str {
         .HintingDisabled => "Attempting to use hinting when not enabled"
         .StatsDisabled => "Received stats query when stats are disabled."
         .StatsStateChange => "Statistics cannot be enabled/disabled after activation."
-        .TooLarge { limit_mib } => "Requested memory should be less than ${limit_mib}MiB"
+        // Firecracker names the refused size here, not the limit.
+        .TooLarge { amount_mib } => "Requested memory should be less than ${amount_mib}MiB"
     }
 }
 
@@ -128,7 +129,7 @@ pub struct Balloon {
 
 /// Builds the balloon for a guest with `memory_mib` of memory, and its device.
 pub fn Balloon.new(options: Config, memory_mib: u64, line: u32) -> (vmm.virtio.Device, Balloon) fails { Error } {
-    if options.amount_mib.to_u64() > memory_mib { fail Error.TooLarge { limit_mib: memory_mib } }
+    if options.amount_mib.to_u64() > memory_mib { fail Error.TooLarge { amount_mib: options.amount_mib } }
     let jobs: Vec<Job> = [.Inflate, .Deflate]
     let features: u64 = if options.deflate_on_oom { F_DEFLATE_ON_OOM } else { 0 }
     if options.stats_polling_interval_s > 0 { jobs.push(.Stats); features |= F_STATS }
@@ -285,7 +286,7 @@ pub fn Balloon.config(b: Balloon) -> Config { Config { amount_mib: b.target / MI
 /// Asks the guest to grow or shrink the balloon to `amount_mib`.
 pub fn Balloon.resize(mut b: Balloon, mut d: vmm.virtio.Device, amount_mib: u32, memory_mib: u64) needs { vmm.Irq } fails { Error } {
     if !d.is_active() { fail Error.NotActive }
-    if amount_mib.to_u64() > memory_mib { fail Error.TooLarge { limit_mib: memory_mib } }
+    if amount_mib.to_u64() > memory_mib { fail Error.TooLarge { amount_mib } }
     b.target = amount_mib * MIB_TO_PAGES
     d.set_config(b.space())
 }

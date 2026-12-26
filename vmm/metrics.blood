@@ -34,12 +34,17 @@ const GROUPS: [(str, str); 24] = [
     ("memory_hotplug", "activate_fails queue_event_fails queue_event_count ~plug_agg plug_count plug_bytes plug_fails ~unplug_agg unplug_count unplug_bytes unplug_fails unplug_discard_fails ~unplug_all_agg unplug_all_count unplug_all_fails ~state_agg state_count state_fails"),
 ]
 
-/// The slots of all groups, and of one more copy of `block` per drive.
+/// The slots of all groups. After them come one more copy of `block` per drive,
+/// then one of `net` per interface.
 const GROUP_SLOTS: u64 = count_slots("")
 const DRIVE_SLOTS: u64 = count_slots("block")
 const BLOCK_START: u64 = slot("block.activate_fails")
-/// How many drives get numbers of their own.
+/// How many drives get numbers of their own, and how many interfaces.
 const DRIVES: u64 = 64
+const NETS: u64 = 32
+const NET_COPIES: u64 = GROUP_SLOTS + DRIVES * DRIVE_SLOTS
+const NET_SLOTS: u64 = count_slots("net")
+const NET_START: u64 = slot("net.activate_fails")
 
 // The numbers that vCPU threads touch.
 pub const MMIO_READ: u64 = slot("vcpu.exit_mmio_read")
@@ -52,6 +57,16 @@ pub const UART_ERROR: u64 = slot("uart.error_count")
 pub const GPIO_IRQS: u64 = slot("gpio_pl061.interrupt_count")
 pub const ENTROPY_EVENTS: u64 = slot("entropy.entropy_event_count")
 pub const ENTROPY_BYTES: u64 = slot("entropy.entropy_bytes")
+const NET_SENDS: u64 = slot("net.tx_count")
+const NET_SENT_FRAMES: u64 = slot("net.tx_packets_count")
+const NET_SENT_BYTES: u64 = slot("net.tx_bytes_count")
+const NET_SEND_FAILS: u64 = slot("net.tap_write_fails")
+const NET_RECEIVES: u64 = slot("net.rx_count")
+const NET_RECEIVED_FRAMES: u64 = slot("net.rx_packets_count")
+const NET_RECEIVED_BYTES: u64 = slot("net.rx_bytes_count")
+const NET_RECEIVE_FAILS: u64 = slot("net.tap_read_fails")
+pub const NET_RX_THROTTLED: u64 = slot("net.rx_rate_limiter_throttled")
+pub const NET_TX_THROTTLED: u64 = slot("net.tx_rate_limiter_throttled")
 const MMDS: u64 = slot("mmds.rx_accepted")
 const BLOCK_EVENTS: u64 = slot("block.queue_event_count")
 const BLOCK_FAILS: u64 = slot("block.execute_fails")
@@ -95,7 +110,7 @@ priv fn width(field: str) -> u64 { if field.starts_with("~") { 3 } else { 1 } }
 pub linear struct Meters { priv cells: std.sync.Shared<Vec<std.sync.Atomic<u64>>> }
 
 pub fn Meters.new() -> Meters {
-    Meters { cells: std.sync.Shared.new(Vec.zeroed_atomic_u64(GROUP_SLOTS + DRIVES * DRIVE_SLOTS)) }
+    Meters { cells: std.sync.Shared.new(Vec.zeroed_atomic_u64(NET_COPIES + NETS * NET_SLOTS)) }
 }
 
 pub fn Meters.share(m: Meters) -> Meters { Meters { cells: m.cells.share() } }
@@ -154,6 +169,25 @@ pub fn Meters.count_disk(m: Meters, index: u64, t: vmm.DiskTally) {
     }
 }
 
+/// Where interface number `index` keeps its copy of a `net` slot.
+pub fn net_slot(index: u64, slot: u64) -> u64 { std.num.min(index, NETS - 1) * NET_SLOTS + NET_COPIES + slot - NET_START }
+
+/// Adds one round of frames of interface number `index`.
+pub fn Meters.count_net(m: Meters, index: u64, t: vmm.NetTally) {
+    if t.sent != 0 {
+        m.add(net_slot(index, NET_SENDS), t.sent)
+        m.add(net_slot(index, NET_SENT_FRAMES), t.sent)
+        m.add(net_slot(index, NET_SENT_BYTES), t.sent_bytes)
+    }
+    if t.received != 0 {
+        m.add(net_slot(index, NET_RECEIVES), t.received)
+        m.add(net_slot(index, NET_RECEIVED_FRAMES), t.received)
+        m.add(net_slot(index, NET_RECEIVED_BYTES), t.received_bytes)
+    }
+    m.add(net_slot(index, NET_SEND_FAILS), t.send_fails)
+    m.add(net_slot(index, NET_RECEIVE_FAILS), t.receive_fails)
+}
+
 /// Adds what the metadata service did on one interface, and the reads it
 /// answered or refused because of their tokens.
 pub fn Meters.count_mmds(m: Meters, c: vmm.mmds.Counts, invalid_token: u64, no_token: u64) {
@@ -176,23 +210,19 @@ pub fn Meters.read(m: Meters) -> Vec<u64> {
     }
 }
 
-/// One report: `head`, then what changed from `last` to `now`. `drives` are the
-/// IDs of the drives by number.
-pub fn line(now: [u64], last: [u64], drives: [str], head: str) -> str {
+/// One report: `head`, then what changed from `last` to `now`. `drives` and
+/// `nets` are the IDs of the drives and interfaces by number.
+pub fn line(now: [u64], last: [u64], drives: [str], nets: [str], head: str) -> str {
     let out = "{$head"
     let at: u64 = 0
     for (group, fields) in GROUPS {
-        if group == "block" {
-            for i in 0..std.num.min(drives.len(), DRIVES) {
-                out.push(",${std.json.encode("block_${drives[i]}")}:")
-                push_group(mut out, fields, now, last, GROUP_SLOTS + i * DRIVE_SLOTS, 1)
+        match group {
+            "block" => push_copies(mut out, group, fields, now, last, drives, GROUP_SLOTS, DRIVES)
+            "net" => push_copies(mut out, group, fields, now, last, nets, NET_COPIES, NETS)
+            _ => {
+                out.push(",\"$group\":")
+                push_group(mut out, fields, now, last, at, 1)
             }
-            // The plain group adds up all drives.
-            out.push(",\"block\":")
-            push_group(mut out, fields, now, last, GROUP_SLOTS, DRIVES)
-        } else {
-            out.push(",\"$group\":")
-            push_group(mut out, fields, now, last, at, 1)
         }
         at += count_slots(group)
     }
@@ -200,19 +230,31 @@ pub fn line(now: [u64], last: [u64], drives: [str], head: str) -> str {
     out
 }
 
+/// Writes a group for each of `ids`, then one that adds up all copies.
+priv fn push_copies(mut out: str, group: str, fields: str, now: [u64], last: [u64], ids: [str], at: u64, copies: u64) {
+    for i in 0..std.num.min(ids.len(), copies) {
+        out.push(",${std.json.encode("${group}_${ids[i]}")}:")
+        push_group(mut out, fields, now, last, at + i * count_slots(group), 1)
+    }
+    out.push(",\"$group\":")
+    push_group(mut out, fields, now, last, at, copies)
+}
+
 /// Writes one group whose numbers start at `at`, summed over `copies` of them.
 /// Extremes don't add up, so sums leave them zero.
 priv fn push_group(mut out: str, fields: str, now: [u64], last: [u64], at: u64, copies: u64) {
     let first = true
     let i = at
+    let stride: u64 = 0
+    for field in fields.split(" ") { stride += width(field) }
     for field in fields.split(" ") {
         let sum: u64 = 0
         let before: u64 = 0
         // The sum of a duration field comes after its extremes.
         let inner = i + width(field) - 1
         for c in 0..copies {
-            sum = sum.wrapping_add(now[inner + c * DRIVE_SLOTS])
-            before = before.wrapping_add(last[inner + c * DRIVE_SLOTS])
+            sum = sum.wrapping_add(now[inner + c * stride])
+            before = before.wrapping_add(last[inner + c * stride])
         }
         out.push(if first { "{" } else { "," })
         first = false

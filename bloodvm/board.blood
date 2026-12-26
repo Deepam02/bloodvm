@@ -182,7 +182,7 @@ pub fn Board.tend(b: Board, slot: u64, mut mmds: vmm.mmds.Mmds) needs { DeviceHo
             b.agenda.post(p.device.line, limiter_errand(p))
         }
         .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
-            tend_net(b.meters, mut p, b.doorbells[index], mut mmds)
+            tend_net(b.meters, index, mut p, b.doorbells[index], mut mmds)
             b.agenda.post(p.device.line, net_errand(p, b.doorbells[index]))
         }
         .Rng => std.sync.Shared.with_mutex(b.rng) { mut p =>

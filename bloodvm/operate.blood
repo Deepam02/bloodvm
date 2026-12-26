@@ -35,6 +35,10 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             let index = c.config.network.find_index { n => n.iface_id == update.iface_id }
             let .Some(i) = index else { fail vmm.api.Refused { why: "Network config error: Unable to update the net device: $ABSENT" } }
             board.limit_net(i, update.rx_rate_limiter, update.tx_rate_limiter)
+            let n = c.config.network[i].clone()
+            n.rx_rate_limiter = vmm.config.updated(n.rx_rate_limiter, update.rx_rate_limiter)
+            n.tx_rate_limiter = vmm.config.updated(n.tx_rate_limiter, update.tx_rate_limiter)
+            c.config.network[i] = move n
         }
         .GetBalloon | .GetBalloonStatistics | .GetHinting | .StartHinting { .. } | .StopHinting => {
             match move (try balloon_call(a, board)) {
@@ -44,7 +48,7 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
         }
         .ResizeBalloon { .. } | .SetBalloonInterval { .. } => {
             match move (try balloon_call(a, board)) {
-                .Ok(json) => return json
+                .Ok(_) => { c.config.balloon = (try board.balloon_config()).ok() }
                 .Err(e) => fail vmm.api.Refused { why: "Balloon update error: ${balloon_error(e)}" }
             }
         }
@@ -81,8 +85,8 @@ priv fn balloon_call(a: vmm.api.Action, board: Board) -> str needs { vmm.Ram, vm
     ""
 }
 
-priv fn balloon_error(e: vmm.balloon.Error) -> str { if e is .NotFound { ABSENT } else { "Failed perform action on device: ${e.message()}" } }
-priv fn memory_error(e: vmm.hotplug.Error) -> str { if e is .NotFound { ABSENT } else { "Failed perform action on device: ${e.message()}" } }
+priv fn balloon_error(e: vmm.balloon.Error) -> str { if e is .NotFound { ABSENT } else { "Balloon: ${e.message()}" } }
+priv fn memory_error(e: vmm.hotplug.Error) -> str { if e is .NotFound { ABSENT } else { "Failed to create memory hotplug device: ${e.message()}" } }
 
 /// Both of Firecracker's threads time the action; here they are one.
 priv fn Control.report_latency(c: Control, verb: str, start: u64) needs { ControlHost } {

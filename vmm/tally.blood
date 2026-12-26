@@ -67,3 +67,49 @@ pub layer Random.Counted(): Random, RandomCount needs { Random } {
 }
 
 priv fn no_bytes() -> std.sync.Mutex<u64> { std.sync.Mutex.new(0u64) }
+
+/// What passed between one network device and its tap interface.
+@derive(Copy, Eq, Show, Default)
+pub struct NetTally {
+    pub sent: u64 = 0
+    pub sent_bytes: u64 = 0
+    pub send_fails: u64 = 0
+    pub received: u64 = 0
+    pub received_bytes: u64 = 0
+    pub receive_fails: u64 = 0
+}
+
+pub shareable service TapCount { fn tally() -> NetTally }
+
+/// Bytes include virtio's header.
+pub layer Tap.Counted(): Tap, TapCount needs { Tap } {
+    let count: std.sync.Mutex<NetTally> = no_net_work()
+    fn send(tap: TapId, frame: [virtio.Segment]) -> () fails { TapError } {
+        let result = try Tap.send(tap, frame)
+        count.with { mut c =>
+            if result is .Ok(_) {
+                c.sent += 1
+                c.sent_bytes += virtio.total(frame)
+            } else { c.send_fails += 1 }
+        }
+        result?
+    }
+    fn receive(tap: TapId, into: [virtio.Segment]) -> u64 fails { TapError } {
+        let result = try Tap.receive(tap, into)
+        count.with { mut c =>
+            match result {
+                .Ok(len) => {
+                    c.received += 1
+                    c.received_bytes += len
+                }
+                .Err(.Empty) => {}
+                .Err(_) => { c.receive_fails += 1 }
+            }
+        }
+        result?
+    }
+    fn set_offloads(tap: TapId, offloads: u32) -> () fails { TapError } { Tap.set_offloads(tap, offloads)? }
+    fn tally() -> NetTally { count.with { mut c => c } }
+}
+
+priv fn no_net_work() -> std.sync.Mutex<NetTally> { std.sync.Mutex.new(NetTally {}) }

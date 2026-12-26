@@ -47,3 +47,6 @@ firecracker {"fault_message":"An error occurred when deserializing the json body
 >>> GET /vm/config
 bloodvm     {"balloon":null,"drives":[{"drive_id":"root","partuuid":null,"is_root_device":false,"cache_type":"Unsafe","is_read_only":true,"discard":false,"num_queues":null,"path_on_host":"/guest/disk.img","rate_limiter":null,"io_engine":"Sync","blk_size":512,"topology":{"physical_block_exp":0,"alignment_offset"
 firecracker {"balloon":null,"drives":[{"drive_id":"data","partuuid":null,"is_root_device":false,"cache_type":"Writeback","is_read_only":false,"discard":false,"num_queues":null,"path_on_host":"/guest/disk.img","rate_limiter":null,"io_engine":"Sync","blk_size":512,"topology":{"physical_block_exp":0,"alignment_off
+>>> PATCH /network-interfaces/eth0 {"iface_id": "eth0", "host_dev_name": "tap0"}
+bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: unknown field `host_dev_name` at line 1 column 36."}
+firecracker {"fault_message":"An error occurred when deserializing the json body of a request: unknown field `host_dev_name`, expected one of `iface_id`, `rx_rate_limiter`, `tx_rate_limiter` at line 1 column 36."}

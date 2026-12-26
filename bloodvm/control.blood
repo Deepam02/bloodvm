@@ -97,7 +97,7 @@ pub fn Control.close(move c: Control) needs { host.PipeSys } {
 
 pub fn Control.log(c: Control, message: str) needs { JournalHost } { c.journal.info(HERE, message) }
 
-pub fn Control.flush_metrics(mut c: Control) needs { JournalHost } { c.journal.flush(c.meters, c.config.drives) }
+pub fn Control.flush_metrics(mut c: Control) needs { JournalHost } { c.journal.flush(c.meters, c.config) }
 
 /// What to wait for: the listening socket, then the clients.
 pub fn Control.watches(c: Control) -> Vec<host.Watch> {

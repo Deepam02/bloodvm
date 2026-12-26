@@ -27,6 +27,20 @@ pub struct TokenBucket {
     pub refill_time: u64
 }
 
+/// The limits in force after `change` to `old`. A bucket that can't limit
+/// anything lifts the limit.
+pub fn updated(old: Option<RateLimiter>, change: Option<RateLimiter>) -> Option<RateLimiter> {
+    let was = old ?? RateLimiter {}
+    let new = change ?? RateLimiter {}
+    let l = RateLimiter { bandwidth: bucket(was.bandwidth, new.bandwidth), ops: bucket(was.ops, new.ops) }
+    if l.bandwidth is .None && l.ops is .None { .None } else { .Some(l) }
+}
+
+priv fn bucket(old: Option<TokenBucket>, change: Option<TokenBucket>) -> Option<TokenBucket> {
+    let b = change ?? old?
+    if b.size == 0 || b.refill_time == 0 { .None } else { .Some(b) }
+}
+
 @derive(Eq, Show)
 pub enum NetworkError { BadMac { mac: str }, MacInUse { mac: str }, BadMtu { mtu: u64 } }
 
