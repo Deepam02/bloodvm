@@ -18,12 +18,13 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Block (virtio-mmio, Sync engine), entropy, serial, RTC, power button | verified |
 | Network and rate limiters | verified on Linux |
 | Vsock | verified |
-| Balloon, pmem, memory hotplug | verified, except that no test resizes them through the API |
-| API, logger, metrics | verified: 18 of 182 test requests are answered differently, see `tests/parity.expected` |
+| Balloon, pmem, memory hotplug | verified, with resizing, statistics and hinting through the API |
+| API, logger, metrics | verified: 17 of 312 test requests are answered differently, see `tests/parity.expected` |
 | Jailer, seccomp filters | verified. A filter file is JSON from our `seccompiler`, not Firecracker's format |
-| Metadata service (MMDS) | built and unit tested, not connected |
+| Metadata service (MMDS) | verified on Linux: V1 and V2 answer a guest as Firecracker does. The Mac has no network to reach it by |
+| Huge pages (`2M`, `Transparent`) | verified on Linux |
 | Snapshots | verified on a branch, not merged |
-| PCI, CPU templates, huge pages, vhost-user, Async I/O engine, GDB | missing |
+| PCI, CPU templates, vhost-user, Async I/O engine, GDB | missing |
 
 ## Benchmarks
 
@@ -44,14 +45,15 @@ A bare C program that makes only the KVM calls every monitor needs takes 0.9 ms 
 
 | Check | Command |
 | --- | --- |
-| Unit tests | `blood test vmm` |
+| Unit tests | `blood test vmm`, `blood test host` |
 | Guest on this Mac | `tests/boot.sh` |
 | API and staging on this Mac | `tests/api.sh`, `tests/staging.sh` |
-| On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
+| On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
 ## Outstanding
 
-- Merge snapshots, connect the metadata service, then the missing rows above.
-- Serial output is unlimited and synchronous: a stalled reader stalls the vCPU.
-- `Pipe.send` and `Pipe.receive` retry forever on a persistent error.
+- Merge snapshots, then the missing rows above. Snapshots must also save the metadata service's version, address and interfaces.
+- Metrics count frames and bytes per interface, but not queue events, missing buffers or the latency of tap writes.
+- A configuration file is refused in the words of a bad request, not in Firecracker's.
+- Serial output has no rate limit. What a stalled reader leaves no room for is lost, as in Firecracker.
 - One run on bare-metal Linux before any published claim.

@@ -120,7 +120,10 @@ pub fn Control.exchange(mut c: Control, ready: [bool]) needs { ControlHost } {
     if ready[0] {
         while host.accept(c.listener) is .Some(fd) {
             c.clients.push(Client { fd })
-            if c.clients.len() > CLIENTS_MAX {
+            // One that just hung up leaves room, though `sweep` hasn't seen it yet.
+            let open: u64 = 0
+            for one in c.clients { if !one.done { open += 1 } }
+            if open > CLIENTS_MAX {
                 let i = c.clients.len() - 1
                 c.clients[i].done = true
                 c.respond(i, (vmm.api.NotHttp { why: "Too many open connections." }).response(503))

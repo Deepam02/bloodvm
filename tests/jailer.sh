@@ -101,13 +101,17 @@ finished() { grep -q 'guest done' $1 && ! grep -q 'not ok' $1; }
 prepare vm-1
 jailer --id vm-1 --exec-file /bin/bloodvm --uid 123 --gid 456 --new-pid-ns --netns /tmp/netns --cgroup-version 2 --cgroup pids.max=20 \
   --resource-limit no-file=64 -- --no-api --config-file /guest/vm.json < /dev/null > /tmp/log 2>&1
-sleep 0.4
+for _ in $(seq 400); do [ -s $jail/bloodvm.pid ] && break; usleep 5000; done
 pid=$(cat $jail/bloodvm.pid)
+# Holds the monitor still as soon as its filter is on: the guest may finish quickly.
+for _ in $(seq 400); do grep -q '^Seccomp:.2' /proc/$pid/status && break; usleep 5000; done
+kill -STOP $pid
 grep -E '^(Uid|Gid|NSpid|Seccomp|NoNewPrivs|CapEff):' /proc/$pid/status
 expect monitor-unprivileged sh -c "grep -q '^Uid:.123.123.123.123' /proc/$pid/status && grep -q '^CapEff:.0*$' /proc/$pid/status"
 expect monitor-filtered grep -q '^Seccomp:.2' /proc/$pid/status
 expect monitor-in-cgroup grep -q '0::/bloodvm/vm-1' /proc/$pid/cgroup
 expect monitor-root test "$(ls /proc/$pid/root/ | tr '\n' ' ')" = "bloodvm bloodvm.pid dev guest run sys "
+kill -CONT $pid
 sleep 7
 expect jailed-guest-passes finished /tmp/log
 finished /tmp/log || tail -20 /tmp/log

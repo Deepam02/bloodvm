@@ -30,6 +30,11 @@ done
 python3 -I tests/config.py "$work" "$PWD/.assets/guest/vmlinux-6.1.188" "$work/lonely-initrd" 1 > "$work/vm.json"
 rm -f "$work/v.sock"
 if python3 -I tests/stalled-reader.py 15 "$work/errors" .build/bloodvm --no-api --config-file "$work/vm.json"; then echo "ok stalled-console"; else echo "not ok stalled-console"; cat "$work/errors"; fail=1; fi
-echo '{"boot-source": {"kernel_image_path": "x"}}' > "$work/no-drives.json"
-if .build/bloodvm --no-api --config-file "$work/no-drives.json" < /dev/null 2>&1 | grep -q 'missing field `drives`'; then echo "ok drives-required"; else echo "not ok drives-required"; fail=1; fi
+# lacks FIELD PLACE JSON: checks that a configuration without FIELD is refused.
+lacks() {
+  echo "$3" > "$work/lacking.json"
+  if .build/bloodvm --no-api --config-file "$work/lacking.json" < /dev/null 2>&1 | grep -q "missing field \`$1\` at $2"; then echo "ok $1-required"; else echo "not ok $1-required"; fail=1; fi
+}
+lacks drives "line 1 column 43" '{"boot-source": {"kernel_image_path": "x"}}'
+lacks boot-source "line 1 column 14" '{"drives": []}'
 [ $fail = 0 ] && echo PASS || { echo FAIL; exit 1; }

@@ -14,10 +14,19 @@ INFO = b"GET / HTTP/1.1\r\n\r\n"
 
 
 def client():
-    s = socket.socket(socket.AF_UNIX)
-    s.settimeout(5)
-    s.connect(sys.argv[1])
-    return s
+    deadline = time.monotonic() + 5
+    while True:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(5)
+        try:
+            s.connect(sys.argv[1])
+            return s
+        except ConnectionRefusedError:
+            # macOS refuses while the queue is full, where Linux waits.
+            s.close()
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.01)
 
 
 def everything(s):
@@ -85,6 +94,14 @@ with client() as s:
     before = cpu_time()
     time.sleep(1)
     check("waits-quietly", cpu_time() - before < 0.1)
+rounds = 0
+for _ in range(20):
+    crowd = [client() for _ in range(10)]
+    crowd[9].sendall(INFO)
+    rounds += crowd[9].recv(4096).startswith(b"HTTP/1.1 200")
+    for s in crowd:
+        s.close()
+check("room-after-hanging-up", rounds == 20)
 for _ in range(300):
     with client() as s:
         push(s, INFO[: random.randrange(len(INFO) + 1)])
