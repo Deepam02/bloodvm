@@ -48,7 +48,7 @@ pub fn open_tap(name: str) -> vmm.TapId needs { TapSys } fails { TapOpenError } 
 }
 
 /// Tap interfaces as open descriptors; a `TapId` is the descriptor.
-pub layer vmm.Tap.Host(m: Memory): vmm.Tap needs { TapSys } {
+pub layer vmm.Tap.Host(m: Memory): vmm.Tap needs { RamSys, TapSys } {
     fn send(tap: vmm.TapId, frame: [vmm.virtio.Segment]) -> () fails { vmm.TapError } {
         let iov = frame_vectors(m, frame)?
         let _ = moved(try TapSys.writev(tap.id.to_i32(), iov, (iov.len() / 2).to_i32()))?
@@ -63,7 +63,7 @@ pub layer vmm.Tap.Host(m: Memory): vmm.Tap needs { TapSys } {
 }
 
 /// One call moves one frame, so buffers past the most a call takes stay unused.
-priv fn frame_vectors(m: Memory, segments: [vmm.virtio.Segment]) -> Vec<u64> fails { vmm.TapError } {
+priv fn frame_vectors(m: Memory, segments: [vmm.virtio.Segment]) -> Vec<u64> needs { RamSys } fails { vmm.TapError } {
     try { vectors(m, segments[0..std.num.min(segments.len(), IOV_MAX)])? } catch {
         vmm.DiskError.Address { bad } => fail vmm.TapError.Address { bad }
         vmm.DiskError.Failed => fail vmm.TapError.Failed

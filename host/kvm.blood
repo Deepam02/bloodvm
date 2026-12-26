@@ -31,6 +31,7 @@ const KVM_CREATE_VM: u64 = 0xae01
 const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xae04
 const KVM_CREATE_VCPU: u64 = 0xae41
 const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020_ae46
+const KVM_MEM_READONLY: u64 = 1 << 1
 const KVM_IRQ_LINE: u64 = 0x4008_ae61
 const KVM_IOEVENTFD: u64 = 0x4040_ae79
 const KVM_RUN: u64 = 0xae80
@@ -94,6 +95,15 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
         // Type 1 (SPI) in bits 24 to 27, then the interrupt ID.
         pulse(vm, (1u64 << 24) | (vmm.layout.SPI_BASE + line).to_u64())
     }
+    fn map_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, slot.size)? }
+    // KVM drops a slot that is given size zero.
+    fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
+}
+
+/// `struct kvm_userspace_memory_region`: slot and flags, guest address, size, host address.
+priv fn set_slot(vm: host.Vm, slot: host.Slot, size: u64) needs { KvmSys } fails { host.Error } {
+    let flags = if slot.read_only { KVM_MEM_READONLY } else { 0 }
+    let _ = on(.MapMemory, try KvmSys.ioctl_in(vm.fd, KVM_SET_USER_MEMORY_REGION, [slot.id | flags << 32, slot.guest, size, slot.host]))?
 }
 
 /// A descriptor that becomes readable when the guest stores a word at `at`.

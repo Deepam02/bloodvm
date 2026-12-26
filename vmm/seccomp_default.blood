@@ -27,6 +27,8 @@ const AF_UNIX: u64 = 1
 const TUNSETOFFLOAD: u64 = 0x4004_54d0
 
 const KVM_RUN: u64 = 0xae80
+/// For memory hotplug.
+const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020_ae46
 const KVM_IRQ_LINE: u64 = 0x4008_ae61
 const KVM_SET_ONE_REG: u64 = 0x4010_aeac
 const KVM_SET_REGS: u64 = 0x4090_ae82
@@ -36,7 +38,7 @@ const KVM_SET_SREGS: u64 = 0x4138_ae84
 /// The main thread waits for events and types on the guest's console.
 pub fn vmm_filter(arch: Arch) -> Filter {
     let f = allowing(arch)
-    f.allow_values("ioctl", 1, [KVM_IRQ_LINE, TUNSETOFFLOAD])
+    f.allow_values("ioctl", 1, [KVM_IRQ_LINE, TUNSETOFFLOAD, KVM_SET_USER_MEMORY_REGION])
     for name in DEVICE_IO { f.allow(name) }
     f.allow_sockets(arch)
     // Interrupts a vCPU; at shutdown the vCPU threads are joined.
@@ -51,7 +53,7 @@ pub fn vcpu_filter(arch: Arch) -> Filter {
     f.allow_values("ioctl", 1, [KVM_RUN, KVM_IRQ_LINE])
     let start: Vec<u64> = if arch == .X86_64 { [KVM_SET_REGS, KVM_GET_SREGS, KVM_SET_SREGS] } else { [KVM_SET_ONE_REG] }
     f.allow_values("ioctl", 1, start)
-    f.allow_values("ioctl", 1, [TUNSETOFFLOAD])
+    f.allow_values("ioctl", 1, [TUNSETOFFLOAD, KVM_SET_USER_MEMORY_REGION])
     for name in DEVICE_IO { f.allow(name) }
     f.filter.append_move(move allowing(arch).filter)
     f.allow_sockets(arch)

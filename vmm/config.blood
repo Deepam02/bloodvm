@@ -10,6 +10,9 @@ pub struct Config {
     @std.Json(rename: "machine-config") pub machine: Machine = Machine {}
     pub entropy: Option<Entropy> = .None
     pub vsock: Option<Vsock> = .None
+    pub balloon: Option<vmm.balloon.Config> = .None
+    pub pmem: Vec<vmm.pmem.Config> = []
+    @std.Json(rename: "memory-hotplug") pub memory_hotplug: Option<vmm.hotplug.Config> = .None
 }
 
 @derive(std.Json)

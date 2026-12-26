@@ -90,6 +90,7 @@ pub fn describe(m: Machine) -> Vec<u8> {
                 w.cells("interrupts", [SPI, vmm.layout.SERIAL_IRQ, EDGE])
             }
         }
+        platform(mut w)
         for i in 0..m.virtio {
             let at = vmm.layout.VIRTIO_START + i.to_u64() * vmm.layout.MMIO_SLOT
             w.node("virtio_mmio@${hex(at)}") { mut w =>

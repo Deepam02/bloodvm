@@ -4,6 +4,7 @@ namespace host
 pub const PROT_READ: i32 = 1
 pub const PROT_WRITE: i32 = 2
 const MAP_PRIVATE: i32 = 0x02
+const MAP_FIXED: i32 = 0x10
 
 /// Bulk copies reuse libc: with Blood's slice ABI, `memcpy(dst, src[])` and
 /// `bcopy(src, dst[])` have exactly C's argument order.
@@ -11,6 +12,8 @@ pub shareable extern service RamSys {
     fn mmap(at: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 fails { std.os.Errno } = "mmap";
     fn munmap(at: u64, len: u64) -> i32 fails { std.os.Errno } = "munmap";
     fn pread(fd: i32, at: u64, len: u64, off: i64) -> i64 fails { std.os.Errno } = "pread";
+    fn madvise(at: u64, len: u64, advice: i32) -> i32 fails { std.os.Errno } = "madvise";
+    fn getpagesize() -> i32 = "getpagesize";
     fn copy_in(dst: u64, src: [u8]) -> u64 = "memcpy";
     fn copy_out(src: u64, mut dst: [u8]) = "bcopy";
     fn load16(at: u64) -> u16 = "host_load16";
@@ -82,6 +85,10 @@ pub struct Region {
     pub guest: u64
     pub size: u64
     priv base: u64
+    /// Hotpluggable memory comes in slots this large; zero means all of it is there.
+    priv slot: u64 = 0
+    /// Where one 16-bit word per slot says whether it is there.
+    priv attached: u64 = 0
 }
 
 /// Maps `size` bytes of zeroed memory for guest address `guest`. Pages cost
@@ -141,9 +148,9 @@ pub fn Memory.with(m: Memory, more: Region) -> Memory {
 
 /// Where `len` bytes at guest address `at` live in this process. They must lie
 /// in one region.
-pub fn Memory.host(m: Memory, at: u64, len: u64) -> u64 fails { vmm.BadAddress } {
+pub fn Memory.host(m: Memory, at: u64, len: u64) -> u64 needs { RamSys } fails { vmm.BadAddress } {
     for r in m.regions {
-        if at >= r.guest && len <= r.size && at - r.guest <= r.size - len && r.size != 0 { return r.base + (at - r.guest) }
+        if at >= r.guest && len <= r.size && at - r.guest <= r.size - len && r.size != 0 && r.is_attached(at, len) { return r.base + (at - r.guest) }
     }
     fail vmm.BadAddress { at, len }
 }
@@ -166,7 +173,7 @@ pub layer vmm.Ram.Mapped(m: Memory): vmm.Ram needs { RamSys } {
     }
 }
 
-priv fn aligned(m: Memory, at: u64, len: u64) -> u64 fails { vmm.BadAddress } {
+priv fn aligned(m: Memory, at: u64, len: u64) -> u64 needs { RamSys } fails { vmm.BadAddress } {
     if at % len != 0 { fail vmm.BadAddress { at, len } }
     m.host(at, len)?
 }

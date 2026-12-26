@@ -1,7 +1,7 @@
 namespace bloodvm
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random } {
-    provide { host.RamSys, host.IoSys, host.PipeSys, host.TapSys, host.StreamSys, std.os.Libc, std.os.KqueueSys, std.os.EpollSys, host.seccomp.SeccompSys } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock } {
+    provide { host.RamSys, host.IoSys, host.PipeSys, host.ClockSys, host.TapSys, host.StreamSys, std.os.Libc, std.os.KqueueSys, std.os.EpollSys, host.seccomp.SeccompSys } {
         if std.os.target() is .Linux {
             if std.os.host_cpu() is .X86_64 {
                 provide { host.kvm.KvmSys, host.kvm.ArchSys, host.Hypervisor.KvmX86 } { app() }
@@ -20,7 +20,7 @@ priv fn app() -> u8 needs { Host, std.sys.Env } {
     try {
         let filters = o.filters()?
         let c = std.json.decode<vmm.config.Config>(std.sys.Fs.read_text(o.config_file)?)?
-        match run_vm(c, filters, o.nested)? { .Failed { .. } => 1, _ => 0 }
+        match run_vm(c, filters, o.nested, o.boot_timer)? { .Failed { .. } => 1, _ => 0 }
     } catch {
         std.json.Bad { .. } => refuse("the configuration isn't valid JSON of the expected shape")
         std.Malformed { .. } => refuse("the configuration isn't UTF-8")

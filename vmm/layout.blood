@@ -23,7 +23,14 @@ pub const GIC_DIST: u64 = MMIO_START - GIC_DIST_SIZE
 /// for 256 of them whatever the vCPU count, so the base is fixed.
 pub const GIC_REDIST: u64 = GIC_DIST - 256 * GIC_REDIST_SIZE
 
+/// Room for hotplugged and persistent memory, past everything else.
+pub const EXTRA_START: u64 = 0x80_0000_0000
+pub const EXTRA_END: u64 = 0x100_0000_0000
+
 /// Interrupt lines, counted from the first shared peripheral interrupt.
 pub const SPI_BASE: u32 = 32
 pub const SERIAL_IRQ: u32 = 0
+pub const GPIO_IRQ: u32 = 1
+pub const VMGENID_IRQ: u32 = 2
+pub const VMCLOCK_IRQ: u32 = 3
 pub const VIRTIO_IRQ: u32 = 4

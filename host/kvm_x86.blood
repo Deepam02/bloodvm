@@ -68,6 +68,8 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
     fn kick_handle(cpu: host.Cpu) -> host.Kick { host.Kick { a: KvmSys.pthread_self(), b: cpu.page } }
     fn kick(who: host.Kick) -> () { kick(who) }
     fn doorbell(vm: host.Vm, at: u64) -> i32 fails { host.Error } { doorbell(vm, at)? }
+    fn map_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, slot.size)? }
+    fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
     fn complete_read(cpu: host.Cpu, value: u64) -> () fails { host.Error } {
         let at = if host.RamSys.load32(cpu.page + RUN_EXIT_REASON) == EXIT_IO {
             host.RamSys.load64(cpu.page + RUN_IO_DATA_OFFSET)

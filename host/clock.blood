@@ -1,3 +1,9 @@
+/// Time and processor time.
 namespace host
 
 pub layer vmm.Clock.Monotonic: vmm.Clock { fn now() -> u64 { std.perf.now_ns() } }
+
+pub shareable extern service ClockSys {
+    /// Microseconds of processor time this process has used.
+    fn cpu_us() -> i64 = "clock";
+}

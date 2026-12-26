@@ -70,3 +70,6 @@ pub fn wait_time(errands: [Errand]) -> i32 {
     // Rounded up, or the last wait would spin.
     std.num.min((first - now) / 1_000_000 + 1, 60_000).to_i32()
 }
+
+/// The shorter of two `poll` timeouts, where a negative one never ends.
+pub fn sooner(a: i32, b: i32) -> i32 { if a < 0 { b } else if b < 0 { a } else { std.num.min(a, b) } }

@@ -95,7 +95,7 @@ same bad-cgroup j --cgroup pids.max
 # A guest without root. Everything the monitor opens lies in the jail.
 prepare() {
   jail=/srv/jailer/bloodvm/$1/root
-  mkdir -p $jail/guest; cp /guest/Image /guest/test-initrd /guest/vm.json /guest/disk.img $jail/guest/; chown -R 123:456 $jail/guest
+  mkdir -p $jail/guest; cp /guest/Image /guest/test-initrd /guest/vm.json /guest/disk.img /guest/pmem.img $jail/guest/; chown -R 123:456 $jail/guest
 }
 finished() { grep -q 'guest done' $1 && ! grep -q 'not ok' $1; }
 prepare vm-1
@@ -126,6 +126,6 @@ poweroff -f
 S
 L1_MIB=2048 tools/nested/run.sh "$work/script" 90 inside.sh="$work/inside.sh" guest/show="$work/show" bin/jailer=.build/jailer-aarch64 \
   bin/fc-jailer=.assets/firecracker/jailer-v1.19.0-aarch64 guest/test-initrd="$work/initrd" guest/vm.json="$work/vm.json" \
-  guest/disk.img="$work/disk.img" > "$work/out"
+  guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" > "$work/out"
 cat "$work/out"
 grep -q '^finished' "$work/out" && ! grep -q '^not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }

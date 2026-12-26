@@ -39,6 +39,10 @@ pub struct VmConfig {
 @derive(Copy)
 pub struct Vm { pub fd: i32 = -1, pub kvm: i32 = -1, pub nested: bool = false, pub cpus: u64 = 1, pub smt: bool = false }
 
+/// Memory the guest reaches at `guest`. Linux knows each piece by its `id`.
+@derive(Copy)
+pub struct Slot { pub id: u64, pub guest: u64, pub size: u64, pub host: u64, pub read_only: bool = false }
+
 /// What another thread needs to interrupt a running vCPU.
 @derive(Copy)
 pub struct Kick { pub a: u64, pub b: u64 }
@@ -57,6 +61,9 @@ pub shareable service Hypervisor {
     fn kick(who: Kick) -> ()
     fn complete_read(cpu: Cpu, value: u64) -> () fails { Error }
     fn raise(vm: Vm, line: u32) -> ()
+    /// Adds memory to a running VM.
+    fn map_slot(vm: Vm, slot: Slot) -> () fails { Error }
+    fn unmap_slot(vm: Vm, slot: Slot) -> () fails { Error }
     /// Whether the hypervisor itself starts vCPUs the guest turns on. If not,
     /// `run` returns `StartCpu`.
     fn starts_cpus() -> bool

@@ -135,7 +135,7 @@ priv fn spawn_cpu(seat: Seat, move siblings: Vec<host.Pipe>, move board: Board) 
 /// Provides the guest-facing services afresh: a thread can't reach layers that
 /// live on another thread's stack.
 priv fn cpu_thread(s: Seat, siblings: [host.Pipe], move devices: Board) needs { Host } {
-    provide { vmm.Ram.Mapped(s.ram), vmm.Irq.Vm(s.vm), vmm.Disk.Files(s.ram), vmm.Random.Host(s.ram), vmm.Tap.Host(s.ram), vmm.Streams.Sockets(s.ram), vmm.Clock.Monotonic } {
+    provide { vmm.Ram.Mapped(s.ram), vmm.Irq.Vm(s.vm), vmm.Disk.Files(s.ram), vmm.Random.Host(s.ram), vmm.Tap.Host(s.ram), vmm.Streams.Sockets(s.ram), vmm.Clock.Monotonic, vmm.Reclaim.Pages(s.ram), vmm.Slots.Vm(s.vm, s.ram) } {
         let stop: Option<Stop> = try { run_cpu(s, siblings, devices)? } catch {
             host.Error { op, code } => .Some(.Failed { error: host.Error { op, code } })
         }

@@ -62,6 +62,6 @@ done
 echo finished
 S
 tools/nested/run.sh "$work/script" 60 bin/seccompiler=.build/seccompiler-aarch64 bin/probe=.build/probe-aarch64 \
-  guest/test-initrd="$work/initrd" guest/vm.json="$work/vm.json" guest/disk.img="$work/disk.img" guest/no-fsync.json="$work/no-fsync.json" > "$work/out"
+  guest/test-initrd="$work/initrd" guest/vm.json="$work/vm.json" guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" guest/no-fsync.json="$work/no-fsync.json" > "$work/out"
 grep -aE '^(ok|not ok|finished)|forbidden' "$work/out" || true
 grep -q '^finished' "$work/out" && ! grep -q '^not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }

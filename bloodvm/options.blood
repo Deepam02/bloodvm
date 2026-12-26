@@ -18,6 +18,8 @@ pub struct Options {
     pub start_time_cpu_us: Option<u64>
     /// CPU time the parent process spent, in microseconds
     pub parent_cpu_time_us: Option<u64>
+    /// Log how long the guest took to boot, when it says that it has
+    pub boot_timer: bool
     /// Let the guest run its own hypervisor (macOS only)
     pub nested: bool
 }

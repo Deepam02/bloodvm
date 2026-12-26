@@ -14,7 +14,7 @@ const IOV_MAX: u64 = 1024
 const ENTROPY_MAX: u64 = 256
 
 /// Disk images as open file descriptors; a `DiskId` is the descriptor.
-pub layer vmm.Disk.Files(m: Memory): vmm.Disk needs { IoSys } {
+pub layer vmm.Disk.Files(m: Memory): vmm.Disk needs { IoSys, RamSys } {
     fn read(disk: vmm.DiskId, offset: u64, into: [vmm.virtio.Segment]) -> () fails { vmm.DiskError } {
         move_all(m, disk.id.to_i32(), offset, into, false)?
     }
@@ -26,7 +26,7 @@ pub layer vmm.Disk.Files(m: Memory): vmm.Disk needs { IoSys } {
     }
 }
 
-pub layer vmm.Random.Host(m: Memory): vmm.Random needs { IoSys } {
+pub layer vmm.Random.Host(m: Memory): vmm.Random needs { IoSys, RamSys } {
     fn fill(into: [vmm.virtio.Segment]) -> () fails { vmm.BadAddress } {
         for s in into {
             let at = m.host(s.at, s.len.to_u64())?
@@ -43,7 +43,7 @@ pub layer vmm.Random.Host(m: Memory): vmm.Random needs { IoSys } {
 }
 
 /// Moves every byte of `segments`, resuming after short transfers.
-priv fn move_all(m: Memory, fd: i32, offset: u64, segments: [vmm.virtio.Segment], out: bool) needs { IoSys } fails { vmm.DiskError } {
+priv fn move_all(m: Memory, fd: i32, offset: u64, segments: [vmm.virtio.Segment], out: bool) needs { IoSys, RamSys } fails { vmm.DiskError } {
     let total = vmm.virtio.total(segments)
     let done: u64 = 0
     while done < total {
@@ -61,7 +61,7 @@ priv fn move_all(m: Memory, fd: i32, offset: u64, segments: [vmm.virtio.Segment]
 }
 
 /// `struct iovec` entries for `segments`: address, length, address, length...
-priv fn vectors(m: Memory, segments: [vmm.virtio.Segment]) -> Vec<u64> fails { vmm.DiskError } {
+priv fn vectors(m: Memory, segments: [vmm.virtio.Segment]) -> Vec<u64> needs { RamSys } fails { vmm.DiskError } {
     let out: Vec<u64> = []
     for s in segments {
         match try m.host(s.at, s.len.to_u64()) {

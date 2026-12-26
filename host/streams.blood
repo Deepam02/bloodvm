@@ -63,7 +63,7 @@ priv fn adopt(hub: vmm.StreamHub, move fd: std.os.Fd) -> Option<vmm.StreamId> ne
 }
 
 /// Sockets as open file descriptors; a `StreamId` is the descriptor.
-pub layer vmm.Streams.Sockets(m: Memory): vmm.Streams needs { SocketHost } {
+pub layer vmm.Streams.Sockets(m: Memory): vmm.Streams needs { RamSys, SocketHost } {
     fn accept(hub: vmm.StreamHub) -> Option<vmm.StreamId> {
         let listener = std.os.from_raw(hub.listener.id.to_i32())
         let next = try std.os.accept_nonblocking(listener)
@@ -140,7 +140,7 @@ priv fn settle(result: Result<i64, std.os.Errno>) -> Option<u64> fails { vmm.Str
 }
 
 /// Moves what the socket has room or data for, between it and guest memory.
-priv fn move_some(m: Memory, stream: vmm.StreamId, segments: [vmm.virtio.Segment], out: bool) -> u64 needs { StreamSys } fails { vmm.StreamError } {
+priv fn move_some(m: Memory, stream: vmm.StreamId, segments: [vmm.virtio.Segment], out: bool) -> u64 needs { RamSys, StreamSys } fails { vmm.StreamError } {
     let iov = match try vectors(m, segments) {
         .Ok(v) => v
         .Err(.Address { bad }) => fail vmm.StreamError.Address { bad }

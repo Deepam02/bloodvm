@@ -7,8 +7,10 @@ namespace host.hvf
 pub shareable extern service HvfSys {
     fn hv_vm_config_create() -> u64 = "hv_vm_config_create";
     fn hv_vm_config_set_el2_enabled(config: u64, on: bool) -> i32 = "hv_vm_config_set_el2_enabled";
+    fn hv_vm_config_set_ipa_size(config: u64, bits: u32) -> i32 = "hv_vm_config_set_ipa_size";
     fn hv_vm_create(config: u64) -> i32 = "hv_vm_create";
     fn hv_vm_map(host: u64, guest: u64, size: u64, flags: u64) -> i32 = "hv_vm_map";
+    fn hv_vm_unmap(guest: u64, size: u64) -> i32 = "hv_vm_unmap";
     fn hv_gic_config_create() -> u64 = "hv_gic_config_create";
     fn hv_gic_config_set_distributor_base(config: u64, at: u64) -> i32 = "hv_gic_config_set_distributor_base";
     fn hv_gic_config_set_redistributor_base(config: u64, at: u64) -> i32 = "hv_gic_config_set_redistributor_base";
@@ -24,6 +26,9 @@ pub shareable extern service HvfSys {
 }
 
 const MEMORY_RWX: u64 = 7
+const MEMORY_RX: u64 = 5
+/// Guest physical address bits, as KVM gives a guest by default.
+const ADDRESS_BITS: u32 = 40
 const REG_PC: u32 = 31
 const REG_CPSR: u32 = 34
 const SYS_MPIDR: u16 = 0xc005
@@ -58,6 +63,8 @@ const PSCI_NOT_SUPPORTED: u64 = 0xffff_ffff_ffff_ffff
 priv fn create(ram: host.Memory, nested: bool) needs { HvfSys } fails { host.Error, vmm.BadAddress } {
     let config = HvfSys.hv_vm_config_create()
     if nested { check(.CreateVm, HvfSys.hv_vm_config_set_el2_enabled(config, true))? }
+    // An older chip refuses, and then only memory past its limit is lost.
+    let _ = HvfSys.hv_vm_config_set_ipa_size(config, ADDRESS_BITS)
     check(.CreateVm, HvfSys.hv_vm_create(config))?
     for r in ram.regions {
         if r.size != 0 { check(.MapMemory, HvfSys.hv_vm_map(r.host(r.guest, r.size)?, r.guest, r.size, MEMORY_RWX))? }
@@ -89,6 +96,12 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
     fn raise(_vm: host.Vm, line: u32) -> () {
         let _ = HvfSys.hv_gic_set_spi(vmm.layout.SPI_BASE + line, true)
         let _ = HvfSys.hv_gic_set_spi(vmm.layout.SPI_BASE + line, false)
+    }
+    fn map_slot(_vm: host.Vm, slot: host.Slot) -> () fails { host.Error } {
+        check(.MapMemory, HvfSys.hv_vm_map(slot.host, slot.guest, slot.size, if slot.read_only { MEMORY_RX } else { MEMORY_RWX }))?
+    }
+    fn unmap_slot(_vm: host.Vm, slot: host.Slot) -> () fails { host.Error } {
+        check(.MapMemory, HvfSys.hv_vm_unmap(slot.guest, slot.size))?
     }
 }
 
