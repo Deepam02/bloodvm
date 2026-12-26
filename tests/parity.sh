@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sends the requests in tests/guest/api-requests and, to another VM each, those
-# in tests/guest/api-devices to BloodVM and to Firecracker,
+# in tests/guest/api-devices, with small and with huge pages, to BloodVM and to Firecracker,
 # both on Linux/KVM inside a nested host, and shows where the answers differ.
 # Known differences are in tests/parity.expected.
 set -eu
@@ -17,7 +17,10 @@ head -c 1024 /dev/zero > "$work/small.img"
 cat > "$work/script" <<'S'
 insmod /guest/tun.ko; mkdir -p /dev/net; [ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
 tunctl -t tap0 >/dev/null; ip addr add 172.16.0.1/24 dev tap0; ip link set tap0 up
-for vmm in bloodvm firecracker; do for list in requests devices; do
+sed 's/"mem_size_mib": 256}/"mem_size_mib": 256, "huge_pages": "2M"}/' /guest/api-devices > /guest/api-huge
+for vmm in bloodvm firecracker; do for list in requests devices huge; do
+  # The guest's memory and what it plugs, but not all it could plug.
+  [ $list = huge ] && echo 270 > /proc/sys/vm/nr_hugepages || echo 0 > /proc/sys/vm/nr_hugepages
   echo "=== $vmm"; rm -rf /tmp/$vmm; mkdir /tmp/$vmm; cd /tmp/$vmm; sock=/tmp/$vmm/sock out=/tmp/$vmm/serial metrics=/tmp/$vmm/metrics
   $vmm --api-sock $sock --id my-vm --log-path /tmp/$vmm/log --show-level --boot-timer < /dev/null > stdout 2>&1 & pid=$!
   usleep 300000

@@ -35,3 +35,16 @@ test "frames are counted, but not a tap that has none" {
         assert TapCount.tally() == NetTally { sent: 1, sent_bytes: 100, send_fails: 1, received: 1, received_bytes: 60 }
     }
 }
+
+layer Random.Dry: Random {
+    fn fill(into: [virtio.Segment]) -> () fails { BadAddress, NoRandom } { if virtio.total(into) > 100 { fail NoRandom {} } }
+}
+
+test "random bytes the host doesn't have are counted as failures" {
+    provide { Random.Dry, Random.Counted() } {
+        Random.fill([virtio.Segment { at: 0, len: 100 }])?
+        let refused = try { Random.fill([virtio.Segment { at: 0, len: 101 }])?; false } catch { NoRandom {} => true, BadAddress { .. } => false }
+        assert refused
+        assert RandomCount.tally() == RandomTally { bytes: 100, fails: 1, host_fails: 1 }
+    }
+}

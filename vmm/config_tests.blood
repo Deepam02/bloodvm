@@ -4,21 +4,22 @@ priv fn drive(id: str, root: bool) -> Drive { Drive { drive_id: id.clone(), is_r
 
 priv fn refusal(m: MachineUpdate) -> str { match try (Machine {}).update(m) { .Ok(_) => "", .Err(e) => e.why.clone() } }
 
-test "an empty file is a valid configuration" {
-    let c = std.json.decode<Config>("{}")?
+test "a file needs only drives, even if none" {
+    assert (try std.json.decode<Config>("{}")) is .Err(std.json.Bad { field: .Some("drives"), found: .Missing, .. })
+    let c = std.json.decode<Config>("{\"drives\": []}")?
     assert c.boot_source is .None && c.drives.is_empty()
     assert c.machine == Machine { vcpu_count: 1, mem_size_mib: 128 }
 }
 
 test "the description matches Firecracker's" {
-    let c = std.json.decode<Config>("{\"logger\": {\"level\": \"Info\"}}")?
+    let c = std.json.decode<Config>("{\"drives\": [], \"logger\": {\"level\": \"Info\"}}")?
     assert c.describe() == "{\"balloon\":null,\"drives\":[],\"boot-source\":{\"kernel_image_path\":\"\",\"initrd_path\":null,\"boot_args\":null},\"cpu-config\":null,\"logger\":null,\"machine-config\":{\"vcpu_count\":1,\"mem_size_mib\":128,\"smt\":false,\"track_dirty_pages\":false,\"huge_pages\":\"None\",\"pcie_hotplug_ports\":0},\"metrics\":null,\"mmds-config\":null,\"network-interfaces\":[],\"vsock\":null,\"entropy\":null,\"pmem\":[],\"memory-hotplug\":null,\"device-passthrough\":[]}"
     c.set_drive(Drive { drive_id: "a", is_root_device: false, path_on_host: .Some("/x") })?
     assert std.json.encode(c.drives[0]) == "{\"drive_id\":\"a\",\"partuuid\":null,\"is_root_device\":false,\"cache_type\":\"Unsafe\",\"is_read_only\":false,\"discard\":false,\"num_queues\":null,\"path_on_host\":\"/x\",\"rate_limiter\":null,\"io_engine\":\"Sync\",\"blk_size\":512,\"topology\":{\"physical_block_exp\":0,\"alignment_offset\":0,\"min_io_size\":0,\"opt_io_size\":128},\"socket\":null}"
 }
 
 test "the root drive comes first and stays the only one" {
-    let c = std.json.decode<Config>("{}")?
+    let c = std.json.decode<Config>("{\"drives\": []}")?
     c.set_drive(drive("a", false))?
     c.set_drive(drive("root", true))?
     assert c.drives[0].drive_id == "root" && c.drives[1].drive_id == "a"
@@ -30,7 +31,7 @@ test "the root drive comes first and stays the only one" {
 }
 
 test "a drive's unsupported options are refused, not ignored" {
-    let c = std.json.decode<Config>("{}")?
+    let c = std.json.decode<Config>("{\"drives\": []}")?
     assert (try c.set_drive(Drive { drive_id: "a", is_root_device: false })) is .Err(_)
     assert (try c.set_drive(Drive { drive_id: "a", is_root_device: false, path_on_host: .Some("/x"), io_engine: .Async })) is .Err(_)
     assert (try c.set_drive(Drive { drive_id: "a", is_root_device: false, path_on_host: .Some("/x"), socket: .Some("/s") })) is .Err(_)
@@ -42,7 +43,10 @@ test "machine limits" {
     assert refusal(MachineUpdate { mem_size_mib: .Some(18446744073709551615) }).starts_with("Machine config error: The memory size")
     assert refusal(MachineUpdate { smt: .Some(true) }) == "Machine config error: Enabling simultaneous multithreading is not supported on aarch64."
     assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(1) }).starts_with("Machine config error: PCIe")
-    assert refusal(MachineUpdate { huge_pages: .Some(.Huge2M), mem_size_mib: .Some(255) }).contains("page size")
+    for pages in [HugePages.Huge2M, .Transparent] {
+        assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(255) }).contains("page size")
+        assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(256) }) == ""
+    }
     let kept = (Machine { vcpu_count: 4 }).update(MachineUpdate { mem_size_mib: .Some(256) })?
     assert kept == Machine { vcpu_count: 4, mem_size_mib: 256 }
 }

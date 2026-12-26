@@ -42,6 +42,7 @@ pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { Contr
 /// Takes over a configuration file, with the checks of the API.
 pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm.api.Refused } {
     let f = vmm.api.decode<vmm.config.Config>(std.bytes.of_str(text))?
+    if f.boot_source is .None { fail vmm.api.missing("boot-source", std.bytes.of_str(text)) }
     check_pending(f)?
     if f.logger is .Some(logger) { let _ = c.configure(.SetLogger { logger: logger.clone() })? }
     if f.metrics is .Some(metrics) { let _ = c.configure(.SetMetrics { metrics: metrics.clone() })? }

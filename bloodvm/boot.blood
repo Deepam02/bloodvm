@@ -21,8 +21,10 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     if cpus == 0 || cpus > 32 { fail BootError.BadConfig { why: "The number of vCPUs ($cpus) exceeds the maximum for a KVM microVM (32)." } }
     let ram_size = c.machine.mem_size_mib << 20
     let x86 = std.os.host_cpu() is .X86_64
+    let pages = c.machine.huge_pages
+    if pages != .None && std.os.target() is .MacOs { fail BootError.BadConfig { why: "huge_pages need a Linux host" } }
     // On x86-64 this is only the RAM below the first hole.
-    let ram = if x86 { host.Region.map(0, vmm.x86.ram(ram_size)[0].len)? } else { host.Region.map(vmm.layout.DRAM_START, ram_size)? }
+    let ram = if x86 { host.Region.map_pages(0, vmm.x86.ram(ram_size)[0].len, pages, false)? } else { host.Region.map_pages(vmm.layout.DRAM_START, ram_size, pages, false)? }
     let mapped = host.Memory.new(ram)
     defer mapped.unmap()
 
@@ -63,7 +65,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     }
     let extras = Extras.new()
     defer extras.unmap()
-    let hotplug_at = if c.memory_hotplug is .Some(h) { extras.reserve(h)? } else { 0 }
+    let hotplug_at = if c.memory_hotplug is .Some(h) { extras.reserve(h, pages)? } else { 0 }
     for d in c.drives {
         let path = d.path_on_host ?? ""
         let read_only = d.is_read_only ?? false
@@ -100,7 +102,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let seed: [u8; 64] = [0; 64]
     let random = std.sys.Random.bytes(64)?
     for i in 0..64 { seed[i] = random[i] }
-    let ram_only = if x86 { with_x86_high_memory(host.Memory.new(ram), ram_size)? } else { host.Memory.new(ram) }
+    let ram_only = if x86 { with_x86_high_memory(host.Memory.new(ram), ram_size, pages)? } else { host.Memory.new(ram) }
     mapped = ram_only
     let vm = host.Hypervisor.create_vm(host.VmConfig { ram: ram_only, cpus, nested })?
     defer host.Hypervisor.close_vm(vm)
@@ -123,22 +125,22 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
         let crew = Crew.assemble(vm, memory, cpus, board, filters.vcpu)?
         defer crew.dismiss()
         if !control.is_wanted() {
-            if control.await_start(true) is .Changed { return .None }
+            if control.await_start(true)? is .Changed { return .None }
             started = std.perf.now_ns()
         }
         ran = true
         filters.vmm.install()?
-        crew.start(entry, context)
+        crew.start(entry, context)?
         control.started()
         std.sys.Stdio.eprintln("bloodvm: guest started after ${(std.perf.now_ns() - started) / 1000} us")
-        let why = attend(mut control, board, crew)
+        let why = attend(mut control, board, crew)?
         std.sys.Stdio.eprintln("bloodvm: guest stopped ($why) after ${(std.perf.now_ns() - started) / 1000000} ms")
         .Some(why)
     }
 }
 
 /// Serves everything that happens outside the guest until the VM stops.
-priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { DeviceHost, ControlHost, host.Hypervisor } {
+priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { DeviceHost, ControlHost, host.Hypervisor } fails { std.os.Errno } {
     let vsock = board.vsock_fd()
     let typing = true
     loop {
@@ -155,9 +157,9 @@ priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { D
         for e in errands { for fd in e.fds { on.push(host.Watch { fd }) } }
         let api = on.len()
         on.append_copy(control.watches())
-        let ready = host.wait_any(on, sooner(sooner(wait_time(errands), board.tick()), control.journal.wait_ms()))
+        let ready = host.wait_any(on, sooner(sooner(wait_time(errands), board.tick()), control.journal.wait_ms()))?
         if ready[0] {
-            match crew.hear() {
+            match crew.hear()? {
                 .Ended { stop } => return stop
                 .Booted { at } => control.booted(at)
                 .Nothing => {}

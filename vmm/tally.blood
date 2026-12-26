@@ -55,18 +55,37 @@ pub layer Disk.Counted(): Disk, DiskCount needs { Disk } {
 
 priv fn no_disk_work() -> std.sync.Mutex<DiskTally> { std.sync.Mutex.new(DiskTally {}) }
 
-pub shareable service RandomCount { fn given() -> u64 }
-
-pub layer Random.Counted(): Random, RandomCount needs { Random } {
-    let bytes: std.sync.Mutex<u64> = no_bytes()
-    fn fill(into: [virtio.Segment]) -> () fails { BadAddress } {
-        Random.fill(into)?
-        bytes.with { mut b => { b += virtio.total(into) } }
-    }
-    fn given() -> u64 { bytes.with { mut b => b } }
+@derive(Copy, Eq, Show)
+pub struct RandomTally {
+    pub bytes: u64 = 0
+    pub fails: u64 = 0
+    /// Those of the failures that were the host's.
+    pub host_fails: u64 = 0
 }
 
-priv fn no_bytes() -> std.sync.Mutex<u64> { std.sync.Mutex.new(0u64) }
+pub shareable service RandomCount { fn tally() -> RandomTally }
+
+pub layer Random.Counted(): Random, RandomCount needs { Random } {
+    let count: std.sync.Mutex<RandomTally> = no_randomness()
+    fn fill(into: [virtio.Segment]) -> () fails { BadAddress, NoRandom } {
+        try {
+            Random.fill(into)?
+            count.with { mut c => { c.bytes += virtio.total(into) } }
+        } catch {
+            BadAddress { at, len } => {
+                count.with { mut c => { c.fails += 1 } }
+                fail BadAddress { at, len }
+            }
+            NoRandom {} => {
+                count.with { mut c => { c.fails += 1; c.host_fails += 1 } }
+                fail NoRandom {}
+            }
+        }
+    }
+    fn tally() -> RandomTally { count.with { mut c => c } }
+}
+
+priv fn no_randomness() -> std.sync.Mutex<RandomTally> { std.sync.Mutex.new(RandomTally {}) }
 
 /// What passed between one network device and its tap interface.
 @derive(Copy, Eq, Show, Default)

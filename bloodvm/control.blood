@@ -55,10 +55,13 @@ pub linear struct Control {
 pub bundle ControlHost = { JournalHost, std.sys.Fs, host.ClockSys }
 
 pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } fails { vmm.api.Refused } {
+    // The console and the log share standard output. A reader that falls behind
+    // loses some of it, but doesn't hold up the guest.
+    let _ = try host.dont_block(1)
     let mmds = open_mmds(o)?
     let meters = vmm.metrics.Meters.new()
     let journal = Journal.new(o.id, meters)
-    let c = Control { body_limit: o.http_api_max_payload_size, config: vmm.config.Config {}, mmds, journal, meters, boot_timer: o.boot_timer }
+    let c = Control { body_limit: o.http_api_max_payload_size, config: vmm.config.Config { drives: [] }, mmds, journal, meters, boot_timer: o.boot_timer }
     errdefer c.close()
     c.journal.set_logger(vmm.config.Logger {
         log_path: o.log_path.clone()
@@ -270,7 +273,7 @@ const QUIET_MS: i32 = 2
 
 /// Serves the API until a client asks for the start or, if a VM is `staged`,
 /// changes what it was built from.
-pub fn Control.await_start(mut c: Control, staged: bool) -> Wish needs { ControlHost } {
+pub fn Control.await_start(mut c: Control, staged: bool) -> Wish needs { ControlHost } fails { std.os.Errno } {
     let stale = false
     loop {
         while c.next() is .Some((i, action)) {
@@ -289,7 +292,7 @@ pub fn Control.await_start(mut c: Control, staged: bool) -> Wish needs { Control
         if stale { return .Changed }
         c.sweep()
         let buildable = !staged && !c.hopeless && c.config.boot_source is .Some(_)
-        let ready = host.wait_any(c.watches(), if buildable { QUIET_MS } else { c.journal.wait_ms() })
+        let ready = host.wait_any(c.watches(), if buildable { QUIET_MS } else { c.journal.wait_ms() })?
         if buildable && !ready.any({ one => one }) { return .Quiet }
         c.exchange(ready)
         if c.journal.is_due() { c.flush_metrics() }

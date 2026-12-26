@@ -8,7 +8,7 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             let start = std.perf.now_ns()
             if c.state == .Running {
                 // If the VM ends meanwhile, the main loop hears of it.
-                let _ = crew.pause()
+                let _ = lost(try crew.pause())?
                 c.state = .Paused
             }
             c.report_latency("pause", start)
@@ -16,8 +16,8 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
         .Resume => {
             let start = std.perf.now_ns()
             if c.state == .Paused {
+                lost(try crew.resume())?
                 c.state = .Running
-                crew.resume()
             }
             c.report_latency("resume", start)
         }
@@ -120,4 +120,12 @@ priv fn Control.refresh_drive(mut c: Control, index: Option<u64>, path: Option<s
 
 priv fn unpatched(why: str) -> vmm.api.Refused {
     vmm.api.Refused { why: "Drive config error: Unable to patch the block device: $why Please verify the request arguments." }
+}
+
+/// What a vCPU thread that can't be reached means to a client.
+priv fn lost<T>(move r: Result<T, std.os.Errno>) -> T fails { vmm.api.Refused } {
+    match move r {
+        .Ok(value) => value
+        .Err(e) => fail vmm.api.Refused { why: "Failed to message the vCPUs: ${os_error(e)}" }
+    }
 }

@@ -31,28 +31,29 @@ pub fn Pipe.close(p: Pipe) needs { PipeSys } {
     let _ = PipeSys.close(p.into)
 }
 
-pub fn Pipe.send(p: Pipe, m: Message) needs { PipeSys } {
+/// Sends a message. It fails only if the pipe is broken.
+pub fn Pipe.send(p: Pipe, m: Message) needs { PipeSys } fails { std.os.Errno } {
     let out = std.bytes.Bytes.zeroed(MESSAGE_SIZE)
     out.put_u64_le(0, m.tag)
     out.put_u64_le(8, m.a)
     out.put_u64_le(16, m.b)
     // Writes this small are atomic, so only a signal can get in the way.
-    while (try PipeSys.write(p.into, out.view_of())) is .Err(_) {}
+    while (try PipeSys.write(p.into, out.view_of())) is .Err(e) { if e.code != std.os.EINTR { fail e } }
 }
 
 /// Waits for a message.
-pub fn Pipe.receive(p: Pipe) -> Message needs { PipeSys } {
+pub fn Pipe.receive(p: Pipe) -> Message needs { PipeSys } fails { std.os.Errno } {
     let m: [u8; 24] = [0; 24]
-    while !((try PipeSys.read(p.out, mut m)) is .Ok(24)) {}
+    loop {
+        match try PipeSys.read(p.out, mut m) {
+            .Ok(24) => break
+            // Every sender is gone.
+            .Ok(_) => fail std.os.Errno { code: std.os.EPIPE }
+            .Err(e) => if e.code != std.os.EINTR { fail e }
+        }
+    }
     Message { tag: std.bytes.load_u64_le(m, 0), a: std.bytes.load_u64_le(m, 8), b: std.bytes.load_u64_le(m, 16) }
 }
 
 /// Whether `receive` would return at once.
-pub fn Pipe.has_message(p: Pipe) -> bool needs { PipeSys } { wait_readable([p.out], 0)[0] }
-
-/// Waits until one of `fds` is readable and returns which are.
-pub fn wait_readable(fds: [i32], timeout_ms: i32) -> Vec<bool> needs { PipeSys } {
-    let on: Vec<Watch> = []
-    for fd in fds { on.push(Watch { fd }) }
-    wait_any(on, timeout_ms)
-}
+pub fn Pipe.has_message(p: Pipe) -> bool needs { PipeSys } fails { std.os.Errno } { wait_any([Watch { fd: p.out }], 0)?[0] }

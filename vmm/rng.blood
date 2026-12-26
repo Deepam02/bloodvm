@@ -12,7 +12,7 @@ pub fn serve(mut q: vmm.virtio.Queue, mut limiter: vmm.RateLimiter) -> bool need
             return false
         }
         let into = vmm.virtio.first(chain.writable, MAX_REQUEST)
-        let written = try { vmm.Random.fill(into)?; vmm.virtio.total(into) } catch { vmm.BadAddress { .. } => 0 }
+        let written = try { vmm.Random.fill(into)?; vmm.virtio.total(into) } catch { vmm.BadAddress { .. } | vmm.NoRandom { .. } => 0 }
         q.push(chain.head, written.to_u32())?
     }
 }

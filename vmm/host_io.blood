@@ -19,7 +19,11 @@ pub shareable service Disk {
     fn flush(disk: DiskId) -> () fails { DiskError }
 }
 
+/// The host gave no random bytes.
+@derive(Copy, Eq, Show)
+pub struct NoRandom {}
+
 pub shareable service Random {
     /// Fills `into` with cryptographically secure bytes.
-    fn fill(into: [virtio.Segment]) -> () fails { BadAddress }
+    fn fill(into: [virtio.Segment]) -> () fails { BadAddress, NoRandom }
 }

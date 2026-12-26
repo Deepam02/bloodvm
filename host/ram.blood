@@ -89,6 +89,8 @@ pub struct Region {
     priv slot: u64 = 0
     /// Where one 16-bit word per slot says whether it is there.
     priv attached: u64 = 0
+    /// The size of its pages, or zero for the host's usual ones.
+    priv page: u64 = 0
 }
 
 /// Maps `size` bytes of zeroed memory for guest address `guest`. Pages cost
@@ -98,6 +100,37 @@ pub fn Region.map(guest: u64, size: u64) -> Region needs { RamSys } fails { std.
     let anonymous: i32 = if std.os.target() is .MacOs { 0x1000 } else { 0x20 | 0x4000 }
     let base = RamSys.mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | anonymous, -1, 0)?
     Region { guest, size, base: base.to_u64() }
+}
+
+const HUGE_PAGE: u64 = 2 << 20
+const MADV_HUGEPAGE: i32 = 14
+/// `MAP_HUGETLB | MAP_HUGE_2MB`.
+const MAP_HUGE_2MB: i32 = 0x5404_0000
+
+/// Maps guest memory in pages of the kind `pages`, which only Linux has. If the
+/// host has too few 2 MiB pages this fails with `ENOMEM`, or, with `later`, the
+/// guest fails when it runs out of them.
+pub fn Region.map_pages(guest: u64, size: u64, pages: vmm.config.HugePages, later: bool) -> Region needs { RamSys } fails { std.os.Errno } {
+    match pages {
+        .None => Region.map(guest, size)?
+        .Huge2M => {
+            let no_reserve: i32 = if later { 0x4000 } else { 0 }
+            let base = RamSys.mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | 0x20 | MAP_HUGE_2MB | no_reserve, -1, 0)?
+            Region { guest, size, base: base.to_u64(), page: HUGE_PAGE }
+        }
+        .Transparent => {
+            // A huge page serves the guest only if it starts at a multiple of its
+            // size on both sides, so this maps more and cuts off the ends.
+            let wide = Region.map(guest, size + HUGE_PAGE)?
+            let base = (wide.base + HUGE_PAGE - 1) & ~(HUGE_PAGE - 1)
+            let before = base - wide.base
+            if before != 0 { let _ = try RamSys.munmap(wide.base, before) }
+            let _ = try RamSys.munmap(base + size, HUGE_PAGE - before)
+            // Without them the guest is slower, but works.
+            let _ = try RamSys.madvise(base, size, MADV_HUGEPAGE)
+            Region { guest, size, base }
+        }
+    }
 }
 
 /// Gives the memory back. The guest must be gone.

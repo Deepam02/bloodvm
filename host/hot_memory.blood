@@ -9,9 +9,9 @@ const HOTPLUG_SLOTS: u64 = 1024
 
 /// Reserves `size` bytes for hotplugged memory in slots of `slot` bytes, none
 /// of them attached.
-pub fn Region.reserve(guest: u64, size: u64, slot: u64) -> Region needs { RamSys } fails { std.os.Errno } {
+pub fn Region.reserve(guest: u64, size: u64, slot: u64, pages: vmm.config.HugePages) -> Region needs { RamSys } fails { std.os.Errno } {
     let table = Region.map(0, size / slot * 2)?
-    Region { slot, attached: table.base, ..Region.map(guest, size)? }
+    Region { slot, attached: table.base, ..Region.map_pages(guest, size, pages, true)? }
 }
 
 /// Maps the file open as `fd` for guest address `guest`. The guest sees `size`
@@ -48,9 +48,10 @@ fn Region.is_attached(r: Region, at: u64, len: u64) -> bool needs { RamSys } {
     true
 }
 
-/// Frees the host pages wholly inside a range of this process's memory.
-priv fn free_pages(at: u64, len: u64) needs { RamSys } {
-    let page = RamSys.getpagesize().to_u64()
+/// Frees the pages wholly inside a range of this process's memory. `size` is
+/// that of one page, or zero for the host's usual one.
+priv fn free_pages(at: u64, len: u64, size: u64) needs { RamSys } {
+    let page = if size == 0 { RamSys.getpagesize().to_u64() } else { size }
     let first = (at + page - 1) / page * page
     let end = (at + len) / page * page
     if first >= end { return }
@@ -60,7 +61,7 @@ priv fn free_pages(at: u64, len: u64) needs { RamSys } {
 }
 
 pub layer vmm.Reclaim.Pages(m: Memory): vmm.Reclaim needs { RamSys } {
-    fn discard(at: u64, len: u64) -> () fails { vmm.BadAddress } { free_pages(m.host(at, len)?, len) }
+    fn discard(at: u64, len: u64) -> () fails { vmm.BadAddress } { free_pages(m.host(at, len)?, len, m.page_at(at)) }
 }
 
 pub layer vmm.Slots.Vm(vm: Vm, m: Memory): vmm.Slots needs { Hypervisor, RamSys } {
@@ -78,8 +79,13 @@ pub layer vmm.Slots.Vm(vm: Vm, m: Memory): vmm.Slots needs { Hypervisor, RamSys 
             r.mark(slot, 1)
             fail vmm.SlotRefused { at }
         }
-        free_pages(slot.host, slot.size)
+        free_pages(slot.host, slot.size, r.page)
     }
+}
+
+priv fn Memory.page_at(m: Memory, at: u64) -> u64 {
+    for r in m.regions { if at >= r.guest && at - r.guest < r.size { return r.page } }
+    0
 }
 
 /// The hotpluggable slot that starts at `at`, and its region.

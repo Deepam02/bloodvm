@@ -231,7 +231,10 @@ priv fn serve_rng(m: vmm.metrics.Meters, mut p: Part<()>, queue: u64) needs { vm
     provide { vmm.Random.Counted() } {
         p.device.serve(queue) { mut q => try vmm.rng.serve(mut q, mut limiter) }
         m.add(vmm.metrics.ENTROPY_EVENTS, 1)
-        m.add(vmm.metrics.ENTROPY_BYTES, vmm.RandomCount.given())
+        let t = vmm.RandomCount.tally()
+        m.add(vmm.metrics.ENTROPY_BYTES, t.bytes)
+        m.add(vmm.metrics.ENTROPY_FAILS, t.fails)
+        m.add(vmm.metrics.HOST_RNG_FAILS, t.host_fails)
     }
     p.limiter = limiter
 }

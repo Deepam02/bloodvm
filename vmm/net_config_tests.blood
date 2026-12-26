@@ -54,7 +54,7 @@ test "the root argument names a partition or the first disk" {
 }
 
 test "interfaces and limits parse from Firecracker's JSON" {
-    let c = std.json.decode<Config>(r#"{"boot-source": {"kernel_image_path": "k"},
+    let c = std.json.decode<Config>(r#"{"drives": [], "boot-source": {"kernel_image_path": "k"},
         "entropy": {"rate_limiter": {"ops": {"size": 5, "refill_time": 10}}},
         "network-interfaces": [{"iface_id": "eth0", "host_dev_name": "tap0", "mtu": 1400,
             "rx_rate_limiter": {"bandwidth": {"size": 1000, "one_time_burst": 20, "refill_time": 100}}}]}"#)?

@@ -55,7 +55,9 @@ priv fn serve(mut c: Control, filters: host.seccomp.Filters, o: Options) -> u8 n
     }
     loop {
         // Without a client waiting, this builds the VM ahead of the start.
-        if !c.is_wanted() { let _ = c.await_start(false) }
+        if !c.is_wanted() {
+            if (try c.await_start(false)) is .Err(e) { return refuse("the host refused to wait: ${os_error(e)}", EXIT_FAILED) }
+        }
         try {
             let .Some(stop) = start(mut c, filters, o.nested)? else { continue }
             c.log("Vmm is stopping.")
@@ -77,6 +79,7 @@ priv fn serve(mut c: Control, filters: host.seccomp.Filters, o: Options) -> u8 n
 priv fn start(mut c: Control, filters: host.seccomp.Filters, nested: bool) -> Option<Stop> needs { Host } fails { vmm.api.Refused } {
     let why = try { return run_vm(mut c, filters, nested)? } catch {
         std.sys.IoError { path, kind, .. } => "$path: ${kind.message()}"
+        std.os.Errno { code } if code == std.os.ENOMEM && c.config.machine.huge_pages == .Huge2M => "the host has too few free huge pages for the guest's memory"
         std.os.Errno { code } => "the host refused with errno $code"
         host.Error { op, code } => "the hypervisor refused $op with $code"
         vmm.BadAddress { at, len } => "guest memory has no $len bytes at $at"

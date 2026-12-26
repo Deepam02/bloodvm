@@ -25,6 +25,12 @@ pub fn open_output(path: str) -> i32 needs { std.os.Libc } fails { std.os.Errno 
     std.os.into_raw(std.os.open(path, std.os.O_RDWR | std.os.O_CREAT | std.os.O_NONBLOCK, 0o666)?)
 }
 
+/// Makes reads and writes of `fd` fail when they would have to wait.
+pub fn dont_block(fd: i32) needs { PipeSys } fails { std.os.Errno } {
+    let flags = PipeSys.fcntl(fd, std.os.F_GETFL, 0)?
+    let _ = PipeSys.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK)?
+}
+
 /// Writes all of `data`, or returns false if the reader has no room.
 pub fn write_all(fd: i32, data: [u8]) -> bool needs { PipeSys } {
     let done: u64 = 0
@@ -43,14 +49,15 @@ pub fn write_all(fd: i32, data: [u8]) -> bool needs { PipeSys } {
 pub struct Watch { pub fd: i32, pub writes: bool = false }
 
 /// Waits until something happens on one of `on` and returns on which. Negative
-/// descriptors are skipped; a negative `timeout_ms` waits forever.
-pub fn wait_any(on: [Watch], timeout_ms: i32) -> Vec<bool> needs { PipeSys } {
+/// descriptors are skipped; a negative `timeout_ms` waits forever. A signal
+/// ends the wait early.
+pub fn wait_any(on: [Watch], timeout_ms: i32) -> Vec<bool> needs { PipeSys } fails { std.os.Errno } {
     // `struct pollfd`: descriptor, then the wanted and returned events.
     // POLLIN is 1 and POLLOUT 4.
     let entries: Vec<u64> = []
     for w in on { entries.push((w.fd.to_i64() & 0xffff_ffff).to_u64() | (if w.writes { 4 } else { 1 }) << 32) }
     let count = entries.len()
-    let _ = try PipeSys.poll(mut entries, count, timeout_ms)
+    if (try PipeSys.poll(mut entries, count, timeout_ms)) is .Err(e) && e.code != std.os.EINTR { fail e }
     let ready: Vec<bool> = []
     for e in entries { ready.push(e >> 48 != 0) }
     ready

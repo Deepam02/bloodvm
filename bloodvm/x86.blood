@@ -35,10 +35,10 @@ priv fn load_x86_kernel(file: std.os.Fd, memory: host.Memory) -> vmm.x86.Kernel 
 }
 
 /// Maps the guest's RAM above the first hole, if it has that much.
-priv fn with_x86_high_memory(low: host.Memory, ram_size: u64) -> host.Memory needs { host.RamSys } fails { std.os.Errno } {
+priv fn with_x86_high_memory(low: host.Memory, ram_size: u64, pages: vmm.config.HugePages) -> host.Memory needs { host.RamSys } fails { std.os.Errno } {
     let memory = low
     let ranges = vmm.x86.ram(ram_size)
-    for i in 1..ranges.len() { memory = memory.with(host.Region.map(ranges[i].at, ranges[i].len)?) }
+    for i in 1..ranges.len() { memory = memory.with(host.Region.map_pages(ranges[i].at, ranges[i].len, pages, false)?) }
     memory
 }
 

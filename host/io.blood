@@ -27,14 +27,13 @@ pub layer vmm.Disk.Files(m: Memory): vmm.Disk needs { IoSys, RamSys } {
 }
 
 pub layer vmm.Random.Host(m: Memory): vmm.Random needs { IoSys, RamSys } {
-    fn fill(into: [vmm.virtio.Segment]) -> () fails { vmm.BadAddress } {
+    fn fill(into: [vmm.virtio.Segment]) -> () fails { vmm.BadAddress, vmm.NoRandom } {
         for s in into {
             let at = m.host(s.at, s.len.to_u64())?
             let left = s.len.to_u64()
             while left > 0 {
                 let n = std.num.min(left, ENTROPY_MAX)
-                // It fails only for bad arguments, and these were checked.
-                let _ = try IoSys.getentropy(at, n)
+                if (try IoSys.getentropy(at, n)) is .Err(_) { fail vmm.NoRandom {} }
                 at += n
                 left -= n
             }

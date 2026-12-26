@@ -23,11 +23,11 @@ priv fn Extras.take(mut x: Extras, size: u64) -> u64 fails { BootError } {
 
 /// Reserves hotpluggable memory. Firecracker puts it before persistent memory,
 /// so call this first.
-pub fn Extras.reserve(mut x: Extras, c: vmm.hotplug.Config) -> u64 needs { host.RamSys } fails { BootError, std.os.Errno } {
+pub fn Extras.reserve(mut x: Extras, c: vmm.hotplug.Config, pages: vmm.config.HugePages) -> u64 needs { host.RamSys } fails { BootError, std.os.Errno } {
     if (try c.validate()) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
     let size = c.total_size_mib.to_u64() << 20
     let at = x.take(size)?
-    x.hotplug = .Some(host.Region.reserve(at, size, c.slot_size_mib.to_u64() << 20)?)
+    x.hotplug = .Some(host.Region.reserve(at, size, c.slot_size_mib.to_u64() << 20, pages)?)
     at
 }
 
