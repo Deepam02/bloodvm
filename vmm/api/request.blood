@@ -33,11 +33,10 @@ pub enum Action {
     StopHinting
     SetPmem { pmem: vmm.pmem.Config }
     PatchPmem { update: PmemUpdate }
-    SetMmdsConfig { config: MmdsConfig }
+    SetMmdsConfig { config: vmm.mmds.Config }
     GetMmds
-    /// `json` is a valid document.
-    PutMmds { json: str }
-    PatchMmds { json: str }
+    PutMmds { data: std.json.Value }
+    PatchMmds { data: std.json.Value }
     GetMemoryHotplug
     SetMemoryHotplug { hotplug: vmm.hotplug.Config }
     ResizeMemory { size: MemorySize }
@@ -174,9 +173,9 @@ pub fn route(r: Request) -> Call fails { Refused } {
             }
             "balloon" => Action.SetBalloon { balloon: decode<vmm.balloon.Config>(body)? }
             "mmds" => match id {
-                "" => Action.PutMmds { json: document(body)? }
+                "" => Action.PutMmds { data: decode<std.json.Value>(body)? }
                 "config" => {
-                    let config = decode<MmdsConfig>(body)?
+                    let config = decode<vmm.mmds.Config>(body)?
                     if config.version == .V1 { deprecated = .Some("PUT /mmds/config: V1 is deprecated. Use V2 instead.") }
                     Action.SetMmdsConfig { config }
                 }
@@ -226,7 +225,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
                 same_id(id, update.id)?
                 Action.PatchPmem { update }
             }
-            "mmds" => Action.PatchMmds { json: document(body)? }
+            "mmds" => Action.PatchMmds { data: decode<std.json.Value>(body)? }
             "hotplug" if id == "memory" => Action.ResizeMemory { size: decode<MemorySize>(body)? }
             "balloon" => match id {
                 "statistics" => Action.SetBalloonInterval { interval: decode<BalloonInterval>(body)? }

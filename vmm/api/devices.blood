@@ -1,5 +1,5 @@
-/// Requests for devices and features that aren't part of BloodVM yet. They are
-/// read and checked like all others; `bloodvm/pending.blood` answers them.
+/// Requests for devices and features. BloodVM lacks some, but all requests are
+/// read and checked; `bloodvm/pending.blood` answers those for what is missing.
 namespace vmm.api
 
 @derive(std.Json, Copy, Eq, Show)
@@ -26,19 +26,6 @@ pub struct Vsock {
 pub struct PmemUpdate {
     pub id: str
     pub rate_limiter: Option<vmm.config.RateLimiter> = .None
-}
-
-@derive(std.Json, Copy, Eq, Show)
-pub enum MmdsVersion { V1, V2 }
-
-@derive(std.Json, Eq, Show)
-@std.Json(deny_unknown_fields)
-pub struct MmdsConfig {
-    pub version: MmdsVersion = .V1
-    pub network_interfaces: Vec<str>
-    pub ipv4_address: Option<str> = .None
-    pub imds_compat: bool = false
-    pub disable_host_get: bool = false
 }
 
 @derive(std.Json, Copy, Eq, Show)

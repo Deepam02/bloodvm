@@ -7,9 +7,6 @@ firecracker All previous unanswered requests will be dropped." }HTTP/1.1 400
 firecracker All previous unanswered requests will be dropped." }HTTP/1.1 400 
 firecracker All previous unanswered requests will be dropped." }HTTP/1.1 200 
 firecracker {"firecracker_version":"1.19.0"}
->>> PUT /machine-config not json
-bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: expected value at line 1 column 1."}
-firecracker {"fault_message":"An error occurred when deserializing the json body of a request: expected ident at line 1 column 2."}
 >>> PUT /machine-config {"vcpu_count": 2, "mem_size_mib": 256, "foo": 1}
 bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: unknown field `foo` at line 1 column 44."}
 firecracker {"fault_message":"An error occurred when deserializing the json body of a request: unknown field `foo`, expected one of `vcpu_count`, `mem_size_mib`, `smt`, `cpu_template`, `track_dirty_pages`, `huge_pages`, `pcie_hotplug_ports`, `mem_backend` at line 1 column 44."}
@@ -35,24 +32,6 @@ firecracker {"fault_message":"An error occurred when deserializing the json body
 >>> PUT /network-interfaces/eth0 {"iface_id": "eth0", "host_dev_name": "tap0", "guest_mac": "zz"}
 bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: The provided MAC address is invalid."}
 firecracker {"fault_message":"An error occurred when deserializing the json body of a request: The provided MAC address is invalid. at line 1 column 64."}
->>> PUT /balloon {"amount_mib": 100000, "deflate_on_oom": true}
-bloodvm     {"fault_message":"BloodVM does not support the balloon yet."}
-firecracker {"fault_message":"Balloon config error: Amount of pages requested is too large."}
->>> PUT /mmds/config {"network_interfaces": []}
-bloodvm     {"fault_message":"BloodVM does not support the metadata service yet."}
-firecracker {"fault_message":"MMMDS config error: The list of network interface IDs that allow forwarding MMDS requests is empty."}
->>> PUT /mmds/config {"network_interfaces": ["eth9"]}
-bloodvm     {"fault_message":"BloodVM does not support the metadata service yet."}
-firecracker {"fault_message":"MMMDS config error: The list of network interface IDs provided contains at least one ID that does not correspond to any existing network interface."}
->>> PUT /mmds/config {"network_interfaces": ["eth9"], "ipv4_address": "1.2.3.4"}
-bloodvm     {"fault_message":"BloodVM does not support the metadata service yet."}
-firecracker {"fault_message":"MMMDS config error: The MMDS IPv4 address is not link local."}
->>> PUT /hotplug/memory {"total_size_mib": 1}
-bloodvm     {"fault_message":"BloodVM does not support memory hotplug yet."}
-firecracker {"fault_message":"Memory hotplug config error: Total size must not be lower than slot size (128 MiB)"}
->>> PUT /hotplug/memory {"total_size_mib": 1024, "block_size_mib": 3}
-bloodvm     {"fault_message":"BloodVM does not support memory hotplug yet."}
-firecracker {"fault_message":"Memory hotplug config error: Block size must be a power of 2"}
 >>> PUT /snapshot/load {"snapshot_path": "/tmp/s", "mem_file_path": "/tmp/m"}
 bloodvm     {"fault_message":"BloodVM does not support snapshots yet."}
 firecracker {"fault_message":"Load snapshot error: Loading a microVM snapshot not allowed after configuring boot-specific resources."}

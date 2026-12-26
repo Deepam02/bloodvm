@@ -16,7 +16,7 @@ pub linear struct Board {
     pub slots: Vec<Slot>
     pub uart: std.sync.Shared<std.sync.Mutex<vmm.serial.Uart>>
     pub blocks: Vec<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>
-    pub nets: Vec<std.sync.Shared<std.sync.Mutex<Part<vmm.net.Net>>>>
+    pub nets: Vec<std.sync.Shared<std.sync.Mutex<NetPart>>>
     pub rng: std.sync.Shared<std.sync.Mutex<Part<()>>>
     /// What each network device's guest driver rings, by index in `nets`.
     pub doorbells: Vec<i32>
@@ -45,7 +45,7 @@ pub fn Board.new(places: vmm.Places, meters: vmm.metrics.Meters, console: i32, b
         slots: []
         uart: std.sync.Shared.new_mutex(vmm.serial.Uart.new())
         blocks: Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>()
-        nets: Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.net.Net>>>>()
+        nets: Vec.new_linear<std.sync.Shared<std.sync.Mutex<NetPart>>>()
         rng: std.sync.Shared.new_mutex(Part { device: vmm.virtio.Device.new(vmm.virtio.ID_RNG, 0, 0, [], [256]), model: () })
         keyboard: std.sync.Shared.new_mutex(vmm.x86.Keyboard.new())
         vsocks: Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.vsock.Vsock>>>>()
@@ -77,7 +77,7 @@ pub fn Board.add_rng(mut b: Board, limiter: vmm.RateLimiter) {
 pub fn Board.share(b: Board) -> Board {
     let blocks = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>()
     for i in 0..b.blocks.len() { blocks.push_linear(b.blocks[i].share()) }
-    let nets = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.net.Net>>>>()
+    let nets = Vec.new_linear<std.sync.Shared<std.sync.Mutex<NetPart>>>()
     for i in 0..b.nets.len() { nets.push_linear(b.nets[i].share()) }
     let vsocks = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.vsock.Vsock>>>>()
     for i in 0..b.vsocks.len() { vsocks.push_linear(b.vsocks[i].share()) }
@@ -173,15 +173,16 @@ pub fn Board.store(b: Board, at: u64, size: u8, value: u64) needs { DeviceHost }
     }
 }
 
-/// Serves the device in `slot`, whose errand has come up.
-pub fn Board.tend(b: Board, slot: u64) needs { DeviceHost } {
+/// Serves the device in `slot`, whose errand has come up. Network interfaces
+/// may need the metadata service for that.
+pub fn Board.tend(b: Board, slot: u64, mut mmds: vmm.mmds.Mmds) needs { DeviceHost } {
     match b.slots[slot] {
         .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
             if !p.limiter.is_blocked() { serve_block(b.meters, index, mut p, 0) }
             b.agenda.post(p.device.line, limiter_errand(p))
         }
         .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
-            tend_net(mut p, b.doorbells[index])
+            tend_net(b.meters, mut p, b.doorbells[index], mut mmds)
             b.agenda.post(p.device.line, net_errand(p, b.doorbells[index]))
         }
         .Rng => std.sync.Shared.with_mutex(b.rng) { mut p =>

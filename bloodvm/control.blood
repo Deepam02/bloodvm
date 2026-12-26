@@ -33,6 +33,7 @@ pub linear struct Control {
     clients: Vec<Client> = []
     body_limit: u64
     pub config: vmm.config.Config
+    pub mmds: vmm.mmds.Mmds
     pub state: VmState = .NotStarted
     pub journal: Journal
     pub meters: vmm.metrics.Meters
@@ -53,10 +54,11 @@ pub linear struct Control {
 /// Every service the control plane needs besides the VM's.
 pub bundle ControlHost = { JournalHost, std.sys.Fs, host.ClockSys }
 
-pub fn Control.new(o: Options) -> Control needs { ControlHost } fails { vmm.api.Refused } {
+pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } fails { vmm.api.Refused } {
+    let mmds = open_mmds(o)?
     let meters = vmm.metrics.Meters.new()
     let journal = Journal.new(o.id, meters)
-    let c = Control { body_limit: o.http_api_max_payload_size, config: vmm.config.Config {}, journal, meters, boot_timer: o.boot_timer }
+    let c = Control { body_limit: o.http_api_max_payload_size, config: vmm.config.Config {}, mmds, journal, meters, boot_timer: o.boot_timer }
     errdefer c.close()
     c.journal.set_logger(vmm.config.Logger {
         log_path: o.log_path.clone()
@@ -67,6 +69,7 @@ pub fn Control.new(o: Options) -> Control needs { ControlHost } fails { vmm.api.
     })?
     c.log("Running BloodVM v$VERSION")
     if o.metrics_path is .Some(path) { c.journal.set_metrics(vmm.config.Metrics { metrics_path: path.clone() })? }
+    if o.metadata is .Some(path) { c.load_metadata(path)? }
     if o.start_time_us is .Some(us) {
         let now = std.sys.Clock.wall().ns.to_u64() / 1000
         if now > us { c.meters.set(vmm.metrics.slot("api_server.process_startup_time_us"), now - us) }

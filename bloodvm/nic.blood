@@ -1,11 +1,21 @@
-/// Network interfaces on the board.
+/// Network interfaces on the board, and the metadata service behind them.
 namespace bloodvm
 
-pub fn Board.add_net(mut b: Board, move model: vmm.net.Net) {
+pub struct NetPart {
+    pub device: vmm.virtio.Device
+    pub model: vmm.net.Net
+    /// The metadata service's end of the wire. Empty if it isn't on this interface.
+    pub service: Vec<vmm.mmds.Stack> = []
+}
+
+/// Adds an interface. The metadata service answers there at `service`, if given.
+pub fn Board.add_net(mut b: Board, move model: vmm.net.Net, service: Option<u32>) {
     let device = vmm.virtio.Device.new(vmm.virtio.ID_NET, b.next_line(), model.features(), model.config(), [256, 256])
     b.slots.push(.Net { index: b.nets.len() })
     b.agenda.add_slot()
-    b.nets.push_linear(std.sync.Shared.new_mutex(Part { device, model }))
+    let part = NetPart { device, model }
+    if service is .Some(address) { part.service.push(vmm.mmds.Stack.new(address)) }
+    b.nets.push_linear(std.sync.Shared.new_mutex(move part))
     b.doorbells.push(-1)
 }
 
@@ -44,7 +54,7 @@ pub fn Board.limit_net(b: Board, index: u64, rx: Option<vmm.config.RateLimiter>,
 
 priv bundle NetHost = { vmm.Ram, vmm.Irq, vmm.Tap, vmm.Clock }
 
-priv fn store_net(mut p: Part<vmm.net.Net>, reg: u64, size: u8, value: u64) needs { NetHost } {
+priv fn store_net(mut p: NetPart, reg: u64, size: u8, value: u64) needs { NetHost } {
     match p.device.store(reg, size, value) {
         .Activate => {
             if (try vmm.Tap.set_offloads(p.model.tap, vmm.net.offloads(p.device.acked))) is .Err(_) { p.device.stop() }
@@ -54,30 +64,49 @@ priv fn store_net(mut p: Part<vmm.net.Net>, reg: u64, size: u8, value: u64) need
     }
 }
 
-priv fn tend_net(mut p: Part<vmm.net.Net>, bell: i32) needs { NetHost, host.PipeSys } {
+priv fn tend_net(m: vmm.metrics.Meters, mut p: NetPart, bell: i32, mut mmds: vmm.mmds.Mmds) needs { NetHost, host.PipeSys } {
     // Emptied before the queues are looked at, so no later ring is lost.
     let rings: [u8; 8] = [0; 8]
     let _ = try host.PipeSys.read(bell, mut rings)
-    if !p.model.tx_limiter.is_blocked() { transmit(mut p.device, mut p.model) }
-    receive(mut p.device, mut p.model)
+    if !p.model.tx_limiter.is_blocked() { transmit(mut p.device, mut p.model, mut p.service, mut mmds) }
+    receive(mut p.device, mut p.model, mut p.service)
+    for stack in mut p.service {
+        m.count_mmds(std.mem.take(mut stack.counts), std.mem.take(mut mmds.rx_invalid_token), std.mem.take(mut mmds.rx_no_token))
+    }
 }
 
-/// MMDS plugs in here: it answers a frame by returning true for it, and hands
-/// its own frames to `receive`, to be called after a frame was taken.
-priv fn transmit(mut d: vmm.virtio.Device, mut n: vmm.net.Net) needs { NetHost } {
-    d.serve(vmm.net.TX) { mut q => try { n.transmit(mut q, { _ => false })?; false } }
+priv fn transmit(mut d: vmm.virtio.Device, mut n: vmm.net.Net, mut service: Vec<vmm.mmds.Stack>, mut mmds: vmm.mmds.Mmds) needs { NetHost } {
+    d.serve(vmm.net.TX) { mut q => try { n.transmit(mut q, { frame => divert(mut service, frame, mut mmds) })?; false } }
 }
 
-priv fn receive(mut d: vmm.virtio.Device, mut n: vmm.net.Net) needs { NetHost } {
+/// Gives the metadata service `frame`, vnet header included, if it is for it.
+priv fn divert(mut service: Vec<vmm.mmds.Stack>, frame: [vmm.virtio.Segment], mut mmds: vmm.mmds.Mmds) -> bool needs { vmm.Ram, vmm.Clock } {
+    if service.is_empty() { return false }
+    let body = vmm.virtio.cut(frame, vmm.net.HEADER_SIZE, vmm.net.MAX_FRAME)
+    try {
+        if !service[0].wants(vmm.virtio.gather(body, vmm.mmds.PEEK_SIZE)?) { return false }
+        service[0].receive(vmm.virtio.gather(body, vmm.net.MAX_FRAME)?, vmm.Clock.now(), mut mmds)
+    } catch { vmm.BadAddress { .. } => false }
+}
+
+priv fn receive(mut d: vmm.virtio.Device, mut n: vmm.net.Net, mut service: Vec<vmm.mmds.Stack>) needs { NetHost } {
     let accepted = d.acked
-    d.serve(vmm.net.RX) { mut q => try { n.receive(mut q, accepted, { => .None })?; false } }
+    d.serve(vmm.net.RX) { mut q => try { n.receive(mut q, accepted, { => answer(mut service) })?; false } }
 }
 
-priv fn net_errand(p: Part<vmm.net.Net>, bell: i32) -> Errand {
+priv fn answer(mut service: Vec<vmm.mmds.Stack>) -> Option<Vec<u8>> needs { vmm.Clock } {
+    if service.is_empty() { .None } else { service[0].next_frame(vmm.Clock.now()) }
+}
+
+priv fn net_errand(p: NetPart, bell: i32) -> Errand {
     if !p.device.is_active() { return Errand {} }
-    let tap = if p.model.wants_frames() { p.model.tap.id.to_i32() } else { -1 }
-    let at = if p.model.unsent { 0 } else { std.num.min(due(p.model.rx_limiter), due(p.model.tx_limiter)) }
-    Errand { at, fds: [tap, bell] }
+    let errand = Errand { at: std.num.min(due(p.model.rx_limiter), due(p.model.tx_limiter)), fds: [-1, bell] }
+    if p.model.unsent { errand.at = 0 }
+    if p.model.wants_frames() {
+        errand.fds[0] = p.model.tap.id.to_i32()
+        for stack in p.service { errand.at = std.num.min(errand.at, stack.due() ?? std.u64.MAX) }
+    }
+    errand
 }
 
 /// When a limited queue must be served again.

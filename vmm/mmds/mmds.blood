@@ -13,7 +13,6 @@ const TOKEN_PATH: str = "/latest/api/token"
 
 @derive(Copy, Eq, Show)
 pub enum Error {
-    /// The API reports this one as 413, the others as 400.
     TooLarge
     NotInitialized
     GetDisabled
@@ -61,15 +60,24 @@ pub fn Mmds.patch(mut m: Mmds, change: std.json.Value) fails { Error } {
     m.keep(move changed)?
 }
 
-/// The store as the host reads it.
+/// The store as the host reads it. Nothing reads as an empty object.
 pub fn Mmds.get(m: Mmds) -> str fails { Error } {
     if !m.host_get { fail .GetDisabled }
-    match m.tree { .Some(tree) => tree.encode(), .None => "null" }
+    match m.tree { .Some(tree) if !tree.is_null() => tree.encode(), _ => "{}" }
 }
 
 priv fn Mmds.keep(mut m: Mmds, move tree: std.json.Value) fails { Error } {
     if tree.encode().len() > m.limit { fail .TooLarge }
     m.tree = .Some(tree)
+}
+
+/// An error as the API reports it.
+pub fn Error.refusal(e: Error) -> vmm.api.Refused {
+    match e {
+        .TooLarge => vmm.api.Refused { why: "MMDS limit exceeded error: ${e.message()}", status: 413 }
+        .NotInitialized => vmm.api.Refused { why: "MMDS error: ${e.message()}" }
+        .GetDisabled => vmm.api.Refused { why: "MMDS error: ${e.message()}", status: 405 }
+    }
 }
 
 /// What to do about the bytes a client sent.

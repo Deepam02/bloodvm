@@ -55,6 +55,8 @@ test "body errors name the field and the place" {
     assert why(.Put, "/machine-config", "{\"vcpu_count\": 2, \"mem_size_mib\": 256, \"vcpu_count\": 3}") == "${JSON_ERROR}duplicate field `vcpu_count` at line 1 column 51."
     assert why(.Patch, "/vm", "{\"state\": \"x\"}") == "${JSON_ERROR}unknown variant `x` at line 1 column 13."
     assert why(.Put, "/cpu-config", "x") == "${JSON_ERROR}expected value at line 1 column 1."
+    assert why(.Put, "/mmds", "nope") == "${JSON_ERROR}expected ident at line 1 column 2."
+    assert why(.Put, "/mmds", "{\"a\": trux}") == "${JSON_ERROR}expected ident at line 1 column 10."
     assert why(.Put, "/boot-source", "{\"a\": \"\\\"}").starts_with(JSON_ERROR)
 }
 

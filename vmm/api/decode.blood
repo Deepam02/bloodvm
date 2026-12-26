@@ -27,24 +27,40 @@ pub fn explain(bad: std.json.Bad, body: [u8]) -> str {
     let end = token_end(body, start)
     let token = std.text.from_utf8_lossy(body[start..end])
     let numeric = bad.expected.starts_with("u")
+    let wanted = match bad.expected { "bool" => "a boolean", "str" => "a string", other => other }
     let what = match bad.found {
         .Missing => "missing field `$field`"
         .End => return "EOF while parsing a value at ${place(body, body.len())}"
         _ if bad.expected == "a unique field" => "duplicate field `$field`"
         _ if bad.expected == "a known field" => "unknown field `$field`"
-        _ if bad.expected == "a JSON value" => return "expected value at ${place(body, start + 1)}"
+        _ if bad.expected == "a JSON value" => return match broken_word(body, start) {
+            .Some(at) => "expected ident at ${place(body, at + 1)}"
+            .None => "expected value at ${place(body, start + 1)}"
+        }
         _ if bad.expected == "the end of the input" => return "trailing characters at ${place(body, start + 1)}"
         .Number if numeric && !token.contains(".") => "invalid value: integer `$token`, expected ${bad.expected}"
-        .Number => "invalid type: number `$token`, expected ${bad.expected}"
-        .Str if numeric || bad.expected == "bool" => "invalid type: string $token, expected ${bad.expected}"
+        .Number => "invalid type: ${if token.contains(".") { "floating point" } else { "integer" }} `$token`, expected $wanted"
+        .Str if numeric || bad.expected == "bool" => "invalid type: string $token, expected $wanted"
         .Str => "unknown variant `${token.trim_matches("\"")}`"
-        .True | .False => "invalid type: boolean `$token`, expected ${bad.expected}"
-        .Null => "invalid type: null, expected ${bad.expected}"
-        .Open => return "invalid type: map, expected ${bad.expected} at ${place(body, start + 1)}"
-        .OpenList => return "invalid type: sequence, expected ${bad.expected} at ${place(body, start + 1)}"
+        .True | .False => "invalid type: boolean `$token`, expected $wanted"
+        .Null => "invalid type: null, expected $wanted"
+        .Open => return "invalid type: map, expected $wanted at ${place(body, start + 1)}"
+        .OpenList => return "invalid type: sequence, expected $wanted at ${place(body, start + 1)}"
         _ => return "expected ${bad.expected} at ${place(body, start + 1)}"
     }
     "$what at ${place(body, end)}"
+}
+
+/// Where the word at `at` stops being the `null`, `true` or `false` it starts as.
+priv fn broken_word(body: [u8], at: u64) -> Option<u64> {
+    for word in ["null", "true", "false"] {
+        let letters = std.bytes.of_str(word)
+        if at >= body.len() || body[at] != letters[0] { continue }
+        let i: u64 = 1
+        while i < letters.len() && at + i < body.len() && body[at + i] == letters[i] { i += 1 }
+        return .Some(at + i)
+    }
+    .None
 }
 
 /// Line and column of the byte before `at`, counted from 1.

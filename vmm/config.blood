@@ -11,7 +11,7 @@ pub struct Config {
     pub logger: Option<Logger> = .None
     @std.Json(rename: "machine-config") pub machine: Machine = Machine {}
     pub metrics: Option<Metrics> = .None
-    @std.Json(rename: "mmds-config") pub mmds: Option<vmm.api.MmdsConfig> = .None
+    @std.Json(rename: "mmds-config") pub mmds: Option<vmm.mmds.Config> = .None
     @std.Json(rename: "network-interfaces") pub network: Vec<NetworkInterface> = []
     pub vsock: Option<vmm.api.Vsock> = .None
     pub entropy: Option<Entropy> = .None

@@ -15,7 +15,7 @@ for vmm in bloodvm firecracker; do
   mkdir -p /tmp/$vmm; cd /tmp/$vmm; sock=/tmp/$vmm/sock out=/tmp/$vmm/serial metrics=/tmp/$vmm/metrics
   $vmm --api-sock $sock --id my-vm --log-path /tmp/$vmm/log --show-level --boot-timer < /dev/null > stdout 2>&1 & pid=$!
   usleep 300000
-  . /guest/api-requests
+  . /guest/api-client; . /guest/api-requests
   grep -a forbidden stdout | sed "s|^|$vmm |"
   # The guest reacts to the power button, reports and powers off.
   for _ in $(seq 50); do kill -0 $pid 2>/dev/null || break; usleep 100000; done
@@ -23,7 +23,7 @@ for vmm in bloodvm firecracker; do
   for f in stdout log metrics serial; do sed "s/^/$vmm $f| /" $f; done
 done
 S
-tools/nested/run.sh "$work/script" 90 guest/api-requests=tests/guest/api-requests guest/test-initrd="$work/initrd" \
+tools/nested/run.sh "$work/script" 90 guest/api-client=tests/guest/api-client guest/api-requests=tests/guest/api-requests guest/test-initrd="$work/initrd" \
   guest/vm1.json="$work/vm1.json" guest/disk.img="$work/disk.img" guest/small.img="$work/small.img" > "$work/all"
 [ $# = 0 ] || cp "$work/all" "$1"
 python3 -I tests/parity.py "$work/all" tests/parity.expected

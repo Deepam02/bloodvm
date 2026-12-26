@@ -55,6 +55,11 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
         .ResizeMemory { size } => if (try board.resize_memory(size.requested_size_mib)) is .Err(e) {
             fail vmm.api.Refused { why: "Memory hotplug update error: ${memory_error(e)}" }
         }
+        .GetMmds | .PutMmds { .. } | .PatchMmds { .. } => {
+            // The guest can't reach the store, so Firecracker has dropped it.
+            if c.config.mmds is .None { fail vmm.mmds.Error.NotInitialized.refusal() }
+            return c.use_mmds(a)?
+        }
         _ => return pending(a)?
     }
     ""

@@ -32,6 +32,8 @@ pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { Contr
             .Some(balloon) => return std.json.encode(balloon)
             .None => fail vmm.api.Refused { why: "Balloon config error: No balloon device found." }
         }
+        .SetMmdsConfig { config } => c.set_mmds(config)?
+        .GetMmds | .PutMmds { .. } | .PatchMmds { .. } => return c.use_mmds(a)?
         _ => return pending(a)?
     }
     ""
@@ -58,6 +60,7 @@ pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm
     for n in f.network { c.set_network(n)? }
     if f.vsock is .Some(vsock) { let _ = c.configure(.SetVsock { vsock: vsock.clone() })? }
     if f.balloon is .Some(balloon) { c.set_balloon(balloon)? }
+    if f.mmds is .Some(mmds) { c.set_mmds(mmds)? }
     for p in f.pmem { c.set_pmem(p)? }
     if f.memory_hotplug is .Some(hotplug) { let _ = c.configure(.SetMemoryHotplug { hotplug: hotplug.clone() })? }
 }
@@ -65,6 +68,7 @@ pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm
 priv fn Control.set_network(mut c: Control, one: vmm.config.NetworkInterface) fails { vmm.api.Refused } {
     let why = try {
         vmm.config.add_interface(mut c.config.network, one.clone())?
+        c.forget_service(one.iface_id)
         return
     } catch {
         vmm.config.NetworkError.BadMac { mac } => "$mac is not a MAC address"

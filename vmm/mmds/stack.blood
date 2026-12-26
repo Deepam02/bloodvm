@@ -22,7 +22,7 @@ const MAX_RESETS: u64 = 100
 pub const PEEK_SIZE: u64 = ETHERNET_HEADER + ARP_SIZE
 
 /// What happened on one interface, by the names of Firecracker's `mmds` metrics.
-@derive(Eq, Show)
+@derive(Default, Eq, Show)
 pub struct Counts {
     pub rx_accepted: u64 = 0
     pub rx_accepted_err: u64 = 0

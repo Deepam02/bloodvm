@@ -85,6 +85,5 @@ pub fn Options.check(o: Options) fails { vmm.api.Refused } {
     if !valid { fail vmm.api.Refused { why: "Invalid instance ID: 1 to 64 alphanumeric characters or hyphens" } }
     if o.describe_snapshot is .Some(_) { fail vmm.api.not_built("--describe-snapshot") }
     if o.snapshot_version { fail vmm.api.not_built("--snapshot-version") }
-    if o.metadata is .Some(_) || o.mmds_size_limit is .Some(_) { fail vmm.api.not_built("the metadata service") }
     if o.enable_pci { fail vmm.api.not_built("--enable-pci") }
 }

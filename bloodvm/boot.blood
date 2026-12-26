@@ -83,7 +83,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     }
     let interfaces: Vec<vmm.config.NetworkInterface> = []
     for n in c.network { vmm.config.add_interface(mut interfaces, n.clone())? }
-    for n in interfaces { board.add_net(open_net(n)?) }
+    for n in interfaces { board.add_net(open_net(n)?, control.service_address(n.iface_id)) }
     let ran = false
     // Firecracker leaves the socket of a VM that ran, too.
     defer { if !ran && c.vsock is .Some(v) { let _ = try std.sys.Fs.remove(v.uds_path) } }
@@ -167,7 +167,7 @@ priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { D
         if ready[2] { board.agenda.hush() }
         if ready[3] { board.serve_vsock() }
         let now = std.perf.now_ns()
-        for i in 0..errands.len() { if ready[own + 2 * i] || ready[own + 2 * i + 1] || errands[i].at <= now { board.tend(i) } }
+        for i in 0..errands.len() { if ready[own + 2 * i] || ready[own + 2 * i + 1] || errands[i].at <= now { board.tend(i, mut control.mmds) } }
         control.exchange(ready[api..ready.len()])
         if control.journal.is_due() { control.flush_metrics() }
     }

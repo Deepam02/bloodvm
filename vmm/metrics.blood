@@ -52,6 +52,7 @@ pub const UART_ERROR: u64 = slot("uart.error_count")
 pub const GPIO_IRQS: u64 = slot("gpio_pl061.interrupt_count")
 pub const ENTROPY_EVENTS: u64 = slot("entropy.entropy_event_count")
 pub const ENTROPY_BYTES: u64 = slot("entropy.entropy_bytes")
+const MMDS: u64 = slot("mmds.rx_accepted")
 const BLOCK_EVENTS: u64 = slot("block.queue_event_count")
 const BLOCK_FAILS: u64 = slot("block.execute_fails")
 const BLOCK_FLUSHES: u64 = slot("block.flush_count")
@@ -151,6 +152,19 @@ pub fn Meters.count_disk(m: Meters, index: u64, t: vmm.DiskTally) {
         m.add(drive_slot(index, BLOCK_WRITE_BYTES), t.write_bytes)
         m.time(drive_slot(index, BLOCK_WRITE_TIME), t.write_ns)
     }
+}
+
+/// Adds what the metadata service did on one interface, and the reads it
+/// answered or refused because of their tokens.
+pub fn Meters.count_mmds(m: Meters, c: vmm.mmds.Counts, invalid_token: u64, no_token: u64) {
+    // In the order of the group's fields. Two failures can't happen here.
+    let bad_eth: u64 = 0
+    let tx_errors: u64 = 0
+    let counts = [
+        c.rx_accepted, c.rx_accepted_err, c.rx_accepted_unusual, bad_eth, invalid_token, no_token, c.rx_count
+        c.tx_bytes, c.tx_count, tx_errors, c.tx_frames, c.connections_created, c.connections_destroyed
+    ]
+    for i in 0..counts.len() { m.add(MMDS + i, counts[i]) }
 }
 
 pub fn Meters.read(m: Meters) -> Vec<u64> {

@@ -1,15 +1,5 @@
 # Sent to BloodVM and to Firecracker by tests/parity.sh, which compares the
-# answers. Sourced with $sock, $metrics and $out set; every request prints itself and its answer.
-# The servers drop a connection as soon as the client's half closes, so `nc`
-# must see the end of its input late.
-send() { { cat; usleep 40000; } | timeout 5 nc "local:$sock" 2>&1 | tr -d '\r'; echo; }
-raw() { echo ">>> raw $1"; printf "$1" | send; }
-req() {
-  echo ">>> $1 $2 $3"
-  if [ $# -gt 2 ]; then
-    printf '%s %s HTTP/1.1\r\nHost: localhost\r\nContent-Length: %s\r\n\r\n%s' "$1" "$2" "$(printf %s "$3" | wc -c)" "$3"
-  else printf '%s %s HTTP/1.1\r\nHost: localhost\r\n\r\n' "$1" "$2"; fi | send
-}
+# answers. Sourced after tests/guest/api-client, with $sock, $metrics and $out set.
 
 # HTTP itself.
 raw 'GET / HTTP/1.1\r\n\r\n'
