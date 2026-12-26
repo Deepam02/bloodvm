@@ -47,11 +47,13 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
         allow_tile_data()?
         let vm = create_vm(config)?
+        errdefer close_vm(vm)
         equip(vm)?
         vm
     }
     fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu fails { host.Error } {
         let cpu = open_cpu(vm, index)?
+        errdefer drop_cpu(vm, cpu)
         prepare_cpu(vm, cpu)?
         cpu
     }

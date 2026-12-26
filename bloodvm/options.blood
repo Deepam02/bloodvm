@@ -44,7 +44,7 @@ pub struct Options {
     @cli.Command(conflicts: "no_seccomp") pub seccomp_filter: Option<str>
     /// Run without seccomp filtering. Not recommended
     pub no_seccomp: bool
-    /// Process start time (wall clock, microseconds)
+    /// Process start time (monotonic clock, microseconds)
     pub start_time_us: Option<u64>
     /// Process start CPU time (microseconds)
     pub start_time_cpu_us: Option<u64>

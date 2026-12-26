@@ -25,6 +25,7 @@ pub fn Net.restore(mut n: Net, move s: Saved, now: u64) {
     n.held = s.held
     for chain in s.buffers {
         n.room += chain.writable_len()
+        for s in chain.writable { n.segments.push(s) }
         n.buffers.push_back(chain.clone())
     }
 }

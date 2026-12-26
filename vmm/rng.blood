@@ -5,7 +5,7 @@ namespace vmm.rng
 const MAX_REQUEST: u64 = 0x1_0000
 
 pub fn serve(mut q: vmm.virtio.Queue, mut limiter: vmm.RateLimiter) -> bool needs { vmm.Ram, vmm.Random, vmm.Clock } fails { vmm.virtio.Broken } {
-    loop {
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         if !limiter.take(chain.writable_len()) {
             q.undo_pop()
@@ -15,4 +15,5 @@ pub fn serve(mut q: vmm.virtio.Queue, mut limiter: vmm.RateLimiter) -> bool need
         let written = try { vmm.Random.fill(into)?; vmm.virtio.total(into) } catch { vmm.BadAddress { .. } | vmm.NoRandom { .. } => 0 }
         q.push(chain.head, written.to_u32())?
     }
+    true
 }

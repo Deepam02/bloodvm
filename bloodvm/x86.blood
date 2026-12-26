@@ -45,7 +45,6 @@ priv fn with_x86_high_memory(low: host.Memory, ram_size: u64, pages: vmm.config.
 /// Tells an x86-64 guest about its machine. Returns the address of what the
 /// boot vCPU is started with.
 priv fn describe_x86(m: vmm.x86.Machine, kernel: vmm.x86.Kernel) -> u64 needs { vmm.Ram } fails { BootError, vmm.BadAddress } {
-    if m.devices.virtio > vmm.Places.x86().slots { fail BootError.BadConfig { why: "there are more devices than interrupt lines" } }
     if m.initrd is .Some((at, _)) && at < kernel.end { fail BootError.BadConfig { why: "the kernel and the initrd don't fit in guest memory" } }
     // There is no PCI bus to look for.
     let line = vmm.x86.with_arg(m.command_line, "pci=off")

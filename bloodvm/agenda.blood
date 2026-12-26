@@ -13,6 +13,9 @@ pub struct Errand {
     pub fds: [i32; 2] = [-1; 2]
 }
 
+/// Asks for another turn if `d` was left with work to do.
+pub fn turn_errand(d: vmm.virtio.Device) -> Errand { if d.is_unfinished() { Errand { at: 0 } } else { Errand {} } }
+
 pub linear struct Agenda {
     /// The interrupt line of virtio slot 0.
     first_line: u32
@@ -51,8 +54,11 @@ pub fn Agenda.post(a: Agenda, line: u32, next: Errand) needs { host.PipeSys } {
         was
     }
     // Waking early is harmless, so only a new wish rings.
-    if next.at < old.at || next.fds != old.fds { let _ = try host.PipeSys.write(a.bell.into, [1]) }
+    if next.at < old.at || next.fds != old.fds { a.ring() }
 }
+
+/// Makes the main thread look at everything again.
+pub fn Agenda.ring(a: Agenda) needs { host.PipeSys } { let _ = try host.PipeSys.write(a.bell.into, [1]) }
 
 /// Silences the bell once it was seen to ring.
 pub fn Agenda.hush(a: Agenda) needs { host.PipeSys } {

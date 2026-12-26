@@ -58,6 +58,7 @@ if [ -n "$(arg t.wait)" ]; then
   echo "guest waiting"
   check power-button sh -c "test \$(timeout $(arg t.wait) dd if=/dev/input/event0 bs=24 count=1 | wc -c) = 24"
   check disk-refreshed test "$(cat /sys/block/vdb/size)" = "$(arg t.resized)"
+  [ -z "$(arg t.reserial)" ] || check disk-serial-refreshed sh -c 'test "$(cat /sys/block/vdb/serial)" = "$(cat /sys/block/vda/serial)"'
 fi
 # A counter on every CPU, long enough to take a snapshot meanwhile. Then every
 # device must go on where the snapshot left it.

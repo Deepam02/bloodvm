@@ -150,7 +150,8 @@ priv fn net_errand(p: NetPart, bell: i32) -> Errand {
     if !p.device.is_active() { return Errand {} }
     let errand = Errand { at: std.num.min(due(p.model.rx_limiter), due(p.model.tx_limiter)), fds: [-1, bell] }
     if p.model.hurried { errand.at = 0 }
-    if p.model.wants_frames() {
+    // Without a queue to put them in, frames would wake the main thread forever.
+    if p.model.wants_frames() && p.device.queues[vmm.net.RX].is_valid() {
         errand.fds[0] = p.model.tap.id.to_i32()
         for stack in p.service { errand.at = std.num.min(errand.at, stack.due() ?? std.u64.MAX) }
     }

@@ -31,7 +31,10 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             c.log("'create $kind snapshot' VMM action took $us us.")
         }
         .FlushMetrics => c.flush_metrics()
-        .SendCtrlAltDel => if (try board.press_power()) is .Err(_) {
+        .SendCtrlAltDel => if std.os.host_cpu() is .X86_64 {
+            let typed = std.sync.Shared.with_mutex(board.keyboard) { mut k => k.ctrl_alt_del() }
+            if !typed { fail vmm.api.Refused { why: "Internal VMM error: I8042 error: i8042 internal buffer full." } }
+        } else if (try board.press_power()) is .Err(_) {
             fail vmm.api.Refused { why: "Internal VMM error: The guest uses the power button's pin as an output." }
         }
         .PatchDrive { id, path, limited } => {
@@ -80,7 +83,7 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
 
 const ABSENT: str = "Failed perform action on device: Device not found"
 
-priv fn balloon_call(a: vmm.api.Action, board: Board) -> str needs { vmm.Ram, vmm.Irq } fails { vmm.balloon.Error } {
+priv fn balloon_call(a: vmm.api.Action, board: Board) -> str needs { vmm.Ram, vmm.Irq, host.PipeSys } fails { vmm.balloon.Error } {
     match a {
         .GetBalloon => return std.json.encode(board.balloon_config()?)
         .GetBalloonStatistics => return std.json.encode(board.balloon_stats()?)
@@ -115,13 +118,14 @@ priv fn Control.refresh_drive(mut c: Control, index: Option<u64>, path: Option<s
         .Ok(fd) => fd
         .Err(e) => fail unpatched("Block: ${backing_error(e, new)}")
     }
-    let size = try std.sys.Fs.size(file)
+    let size = try file.lseek(0, std.os.SEEK_END)
+    let serial = host.disk_serial(file)
     let fd = std.os.into_raw(move file)
     let .Ok(bytes) = size else {
         let _ = host.PipeSys.close(fd)
         fail unpatched("Block: Virtio backend error: Getting a block's metadata fails for any reason: $new")
     }
-    let old = board.swap_disk(i, vmm.DiskId { id: fd.to_u32() }, bytes)
+    let old = board.swap_disk(i, vmm.DiskId { id: fd.to_u32() }, bytes, serial)
     let _ = host.PipeSys.close(old.id.to_i32())
     c.config.drives[i].path_on_host = .Some(new.clone())
     c.meters.add(vmm.metrics.drive_slot(i, vmm.metrics.BLOCK_UPDATES), 1)

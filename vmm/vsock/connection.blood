@@ -54,10 +54,12 @@ pub struct Connection {
     pub queued: bool = false
 }
 
-/// How much the guest can still take. A hostile guest can make this any number,
-/// which hurts only itself.
+/// How much the guest can still take: nothing if it shrank its buffer below
+/// what is under way. A hostile guest can make this any number, which hurts only
+/// itself.
 priv fn Connection.credit(c: Connection) -> u32 {
-    c.guest_buffer.wrapping_sub(c.sent.wrapping_sub(c.guest_forwarded))
+    let pending = c.sent.wrapping_sub(c.guest_forwarded)
+    if pending < c.guest_buffer { c.guest_buffer - pending } else { 0 }
 }
 
 /// Whether `next_packet` would have something to say.

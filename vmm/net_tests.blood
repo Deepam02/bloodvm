@@ -272,6 +272,8 @@ test "a frame the limiter holds back survives a snapshot" {
         let copy = nic()
         copy.restore(std.json.decode<Saved>(std.json.encode(n.save(vmm.Clock.now())))?, vmm.Clock.now())
         assert copy.room == n.room && copy.buffers.len() == n.buffers.len()
+        // The next frame must find the memory of those buffers.
+        assert copy.segments.len() - copy.spent == n.segments.len() - n.spent
         vmm.testing.Time.advance(1_000_000_000)
         assert poll(mut copy, mut q, F_MRG_RXBUF) is .Ok(_)
         assert d.used_count()? == 2 && d.used(1)?.1 == 200

@@ -12,8 +12,8 @@ pub fn Platform.new() -> Platform {
     Platform { rtc: vmm.rtc.Rtc.new(), gpio: vmm.gpio.Gpio.new() }
 }
 
-/// Whether `at` belongs to one of these devices.
-pub fn Platform.has(at: u64) -> bool { at >= vmm.layout.MMIO_START && at < vmm.layout.VIRTIO_START }
+/// Whether `at` belongs to one of these devices or the boot timer.
+pub fn Platform.has(places: vmm.Places, at: u64) -> bool { at >= places.boot_timer && at < places.virtio }
 
 pub fn Platform.load(mut p: Platform, at: u64, size: u8) -> u64 needs { vmm.Irq, std.sys.Clock } {
     let reg = at % vmm.layout.MMIO_SLOT

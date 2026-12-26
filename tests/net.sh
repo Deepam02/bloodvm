@@ -20,6 +20,9 @@ open(sys.argv[1], "wb").write(disk)
 P
 python3 -I tests/net_config.py free "$bulk" > "$work/free.json"
 python3 -I tests/net_config.py limited > "$work/limited.json"
+python3 -I tests/guest/bare.py idle-net "$work/idle"
+echo '{"boot-source": {"kernel_image_path": "/guest/idle"}, "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 128},
+  "network-interfaces": [{"iface_id": "eth0", "host_dev_name": "tap0"}]}' > "$work/idle.json"
 cat > "$work/script" <<S
 bulk=$bulk
 S
@@ -42,8 +45,24 @@ for c in free limited; do
   run bloodvm --no-api --config-file /guest/$c.json 2>&1 | sed "s/^/[bloodvm $c] /"
   run firecracker --no-api --config-file /guest/$c.json 2>&1 | sed "s/^/[firecracker $c] /"
 done
+# Frames wait for a guest that has no queue to receive them.
+bloodvm --no-api --config-file /guest/idle.json < /dev/null > /dev/null 2>&1 & vm=$!
+ticks() { awk '{ print $14 + $15 }' /proc/$vm/stat; }
+sleep 0.5; ping -c 1 -W 1 172.16.0.2 > /dev/null 2>&1
+before=$(ticks); sleep 1; used=$(($(ticks) - before))
+name=no-queue-no-work; result test $used -lt 20 | sed 's/^/[bloodvm idle] /'
+# Starts that fail because that VM has the tap leave nothing open.
+bloodvm --api-sock /tmp/sock < /dev/null > /dev/null 2>&1 & other=$!
+request() { { printf 'PUT %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s' "$1" ${#2} "$2"; usleep 60000; } | timeout 5 nc local:/tmp/sock > /tmp/answer; }
+usleep 300000
+request /boot-source '{"kernel_image_path": "/guest/Image"}'
+request /network-interfaces/eth0 '{"iface_id": "eth0", "host_dev_name": "tap0"}'
+for _ in 1 2 3; do request /actions '{"action_type": "InstanceStart"}'; done
+name=busy-tap-refused; result grep -q 'HTTP/1.1 400' /tmp/answer | sed 's/^/[bloodvm busy] /'
+name=busy-tap-closed; result test "$(ls -l /proc/$other/fd | grep -c net/tun)" = 0 | sed 's/^/[bloodvm busy] /'
+kill $vm $other
 S
-tools/nested/run.sh "$work/script" 110 guest/test-initrd="$work/initrd" guest/tun.ko="$work/tun.ko" guest/root.img="$work/root.img" \
+tools/nested/run.sh "$work/script" 110 guest/test-initrd="$work/initrd" guest/tun.ko="$work/tun.ko" guest/root.img="$work/root.img" guest/idle="$work/idle" guest/idle.json="$work/idle.json" \
   guest/free.json="$work/free.json" guest/limited.json="$work/limited.json" > "$work/out"
 cat "$work/out"
 grep -c 'bloodvm.*guest done' "$work/out" | grep -qx 2 && ! grep -q 'bloodvm.*not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }

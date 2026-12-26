@@ -27,6 +27,24 @@ check info is '{"id":"test-vm","state":"Not started","vmm_version":"0.1.0","app_
 check start-needs-kernel is '{"fault_message":"Start microvm error: Cannot start microvm without kernel configuration."}400' PUT /actions '{"action_type": "InstanceStart"}'
 check not-running is '{"fault_message":"The requested operation is not supported before starting the microVM."}400' PATCH /vm '{"state": "Paused"}'
 python3 -I tests/hostile-clients.py "$work/sock" $vm || fail=1
+check balloon is 204 PUT /balloon '{"amount_mib": 64, "deflate_on_oom": true}'
+too_small='{"fault_message":"Machine config error: The memory size (MiB) is smaller than the previously set balloon device target size."}400'
+check memory-below-balloon is "$too_small" PATCH /machine-config '{"mem_size_mib": 63}'
+check machine-below-balloon is "$too_small" PUT /machine-config '{"vcpu_count": 1, "mem_size_mib": 63}'
+check memory-above-balloon is 204 PATCH /machine-config '{"mem_size_mib": 64}'
+check no-balloon is 204 PUT /balloon '{"amount_mib": 0, "deflate_on_oom": true}'
+# refused CONFIG WHY: a configuration file must fail to start for that reason.
+refused() {
+  echo "$1" > "$work/bad.json"
+  ! .build/bloodvm --no-api --config-file "$work/bad.json" < /dev/null > "$work/refusal" 2>&1 && grep -q "$2" "$work/refusal" || { cat "$work/refusal"; false; }
+}
+source="\"drives\": [], \"boot-source\": {\"kernel_image_path\": \"$PWD/.assets/guest/vmlinux-6.1.188\"}"
+check file-needs-cpus refused "{$source, \"machine-config\": {\"mem_size_mib\": 128}}" 'missing field `vcpu_count`'
+check file-needs-memory refused "{$source, \"machine-config\": {\"vcpu_count\": 1}}" 'missing field `mem_size_mib`'
+check file-unknown-field refused "{$source, \"machine-config\": {\"vcpu_count\": 1, \"mem_size_mib\": 128, \"cpus\": 2}}" 'unknown field `cpus`'
+check file-cpu-template refused "{$source, \"machine-config\": {\"vcpu_count\": 1, \"mem_size_mib\": 128, \"cpu_template\": \"V1N1\"}}" cpu_template
+many=$(for i in $(seq 93); do printf '{"drive_id": "d%d", "is_root_device": false, "is_read_only": true, "path_on_host": "%s"},' $i "$work/small.img"; done)
+check too-many-devices refused "{\"drives\": [${many%,}], ${source#*, }}" 'more devices than interrupt lines'
 check machine is 204 PUT /machine-config '{"vcpu_count": 4, "mem_size_mib": 256}'
 check bad-kernel is 204 PUT /boot-source "{\"kernel_image_path\": \"$work/small.img\"}"
 check bad-kernel-refused [ "$(request PUT /actions '{"action_type": "InstanceStart"}' | tail -c 3)" = 400 ]

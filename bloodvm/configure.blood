@@ -4,8 +4,8 @@ namespace bloodvm
 pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { ControlHost } fails { vmm.api.Refused } {
     if c.tell(a) is .Some(json) { return json.clone() }
     match a {
-        .SetMachine { update } => { c.config.machine = (vmm.config.Machine {}).update(update)? }
-        .PatchMachine { update } => { c.config.machine = c.config.machine.update(update)? }
+        .SetMachine { update } => c.set_machine((vmm.config.Machine {}).update(update)?)?
+        .PatchMachine { update } => c.set_machine(c.config.machine.update(update)?)?
         .SetBootSource { source } => c.set_boot_source(source)?
         .SetDrive { drive } => c.set_drive(drive)?
         .SetEntropy { entropy } => {
@@ -46,15 +46,13 @@ pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm
     check_pending(f)?
     if f.logger is .Some(logger) { let _ = c.configure(.SetLogger { logger: logger.clone() })? }
     if f.metrics is .Some(metrics) { let _ = c.configure(.SetMetrics { metrics: metrics.clone() })? }
-    let m = f.machine
-    let _ = c.configure(.SetMachine { update: vmm.config.MachineUpdate {
-        vcpu_count: .Some(m.vcpu_count)
-        mem_size_mib: .Some(m.mem_size_mib)
-        smt: .Some(m.smt)
-        track_dirty_pages: .Some(m.track_dirty_pages)
-        huge_pages: .Some(m.huge_pages)
-        pcie_hotplug_ports: .Some(m.pcie_hotplug_ports)
-    } })?
+    let section = vmm.api.decode<vmm.config.MachineSection>(std.bytes.of_str(text))?
+    if section.machine is .Some(update) {
+        let end = std.bytes.of_str(text.trim_end())
+        if update.vcpu_count is .None { fail vmm.api.missing("vcpu_count", end) }
+        if update.mem_size_mib is .None { fail vmm.api.missing("mem_size_mib", end) }
+        let _ = c.configure(.SetMachine { update: update.clone() })?
+    }
     if f.boot_source is .Some(source) { c.set_boot_source(source)? }
     for d in f.drives { c.set_drive(d)? }
     if f.entropy is .Some(entropy) { let _ = c.configure(.SetEntropy { entropy: entropy.clone() })? }
@@ -64,6 +62,13 @@ pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm
     if f.mmds is .Some(mmds) { c.set_mmds(mmds)? }
     for p in f.pmem { c.set_pmem(p)? }
     if f.memory_hotplug is .Some(hotplug) { let _ = c.configure(.SetMemoryHotplug { hotplug: hotplug.clone() })? }
+}
+
+priv fn Control.set_machine(mut c: Control, new: vmm.config.Machine) fails { vmm.api.Refused } {
+    if c.config.balloon is .Some(b) && b.amount_mib.to_u64() > new.mem_size_mib {
+        fail vmm.api.Refused { why: "Machine config error: The memory size (MiB) is smaller than the previously set balloon device target size." }
+    }
+    c.config.machine = new
 }
 
 priv fn Control.set_network(mut c: Control, one: vmm.config.NetworkInterface) fails { vmm.api.Refused } {

@@ -15,6 +15,7 @@ pub fn Device.save(d: Device) -> Vec<u8> {
         for x in [q.size, q.next_avail, q.next_used, q.signalled] { w.push_u16_le(x) }
         w.push_u8(if q.ready { 1 } else { 0 })
         w.push_u8(if q.event_index { 1 } else { 0 })
+        w.push_u8(if q.unfinished { 1 } else { 0 })
         for x in [q.desc, q.avail, q.used] { w.push_u64_le(x) }
     }
     w.into_vec()
@@ -51,6 +52,7 @@ priv fn Device.read(mut d: Device, mut r: std.bytes.Reader) -> Option<()> {
         q.signalled = r.u16_le()?
         q.ready = r.bool()?
         q.event_index = r.bool()?
+        q.unfinished = r.bool()?
         q.desc = r.u64_le()?
         q.avail = r.u64_le()?
         q.used = r.u64_le()?

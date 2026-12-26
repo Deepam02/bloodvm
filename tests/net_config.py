@@ -22,7 +22,7 @@ if limited:
 json.dump({
     "boot-source": {
         "kernel_image_path": "/guest/Image", "initrd_path": "/guest/test-initrd",
-        "boot_args": f"console=ttyS0 reboot=k panic=1 quiet t.cpus=2 t.ip=172.16.0.2 t.peer=172.16.0.1 t.mac={mac} t.mtu={mtu}{bulk}{' t.limited=1' if limited else ''}",
+        "boot_args": f"console=ttyS0 reboot=k panic=1 quiet t.cpus=2 t.ip=172.16.0.2 t.peer=172.16.0.1 t.mac={mac} t.mtu={mtu}{bulk}{' t.limited=1 -- for-init' if limited else ''}",
     },
     "machine-config": {"vcpu_count": 2, "mem_size_mib": 256},
     "drives": drives, "entropy": entropy, "network-interfaces": [nic],

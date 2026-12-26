@@ -73,18 +73,26 @@ pub fn Crew.assemble(vm: host.Vm, panel: host.Panel, ram: host.Memory, cpus: u64
     let crew = Crew { vm, ram, inboxes: [], kicks: [], reports: host.Pipe.new()?, threads: Vec.new_linear<std.sys.Thread<()>>(), desk: std.sync.Shared.new_mutex(Saved { cpus: [vmm.snapshot.Cpu {} for _ in 0..cpus] }) }
     errdefer crew.dismiss()
     for _ in 0..cpus { crew.inboxes.push(host.Pipe.new()?) }
+    let problem = ""
     for index in 0..cpus {
         let seat = Seat { vm, panel, ram, index, inbox: crew.inboxes[index], reports: crew.reports, filter }
-        crew.threads.push_linear(spawn_cpu(seat, crew.inboxes.clone(), board.share(), crew.desk.share())?)
-        crew.kicks.push(.None)
+        match move (try spawn_cpu(seat, crew.inboxes.clone(), board.share(), crew.desk.share())) {
+            .Ok(thread) => {
+                crew.threads.push_linear(move thread)
+                crew.kicks.push(.None)
+            }
+            .Err(_) => { problem = "the host refused a vCPU thread"; break }
+        }
     }
-    for _ in 0..cpus {
+    // Every thread reports, and `dismiss` must know of every vCPU there is.
+    for _ in 0..crew.kicks.len() {
         let report = crew.reports.receive()?
         match report.tag & 0xffff_ffff {
             CREATED => { crew.kicks[report.tag >> 32] = .Some(host.Kick { a: report.a, b: report.b }) }
-            _ => fail BootError.BadConfig { why: "the hypervisor refused a vCPU" }
+            _ => { problem = "the hypervisor refused a vCPU" }
         }
     }
+    if !problem.is_empty() { fail BootError.BadConfig { why: problem } }
     host.Hypervisor.finish_vm(vm, cpus)?
     crew
 }
@@ -266,6 +274,7 @@ priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board, desk: std.sync.Sha
     s.reports.send(host.Message { tag: CREATED | s.index << 32, a: kick.a, b: kick.b })?
     if (try s.filter.install()) is .Err(e) { fail host.Error { op: .Seccomp, code: e.code.to_i64() } }
     if !s.wait_for_go(cpu, desk, true)? { return .None }
+    let _ = board.power_on(s.index)
     // One report per vCPU, so the guest can't flood the main thread.
     let booted = !board.boot_timer
     loop {
@@ -279,7 +288,7 @@ priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board, desk: std.sync.Sha
             }
             .Write { at, size, value } => {
                 let start = std.perf.now_ns()
-                if at == vmm.layout.BOOT_TIMER && size == 1 && value == BOOT_DONE && !booted {
+                if at == board.places.boot_timer && size == 1 && value == BOOT_DONE && !booted {
                     booted = true
                     s.reports.send(host.Message { tag: BOOTED, a: start })?
                 }
@@ -288,14 +297,38 @@ priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board, desk: std.sync.Sha
                 board.meters.time(vmm.metrics.MMIO_WRITE_TIME, std.perf.now_ns() - start)
             }
             .StartCpu { cpu: other, entry, context } => {
-                if other < siblings.len() { siblings[other].send(host.Message { tag: START, a: entry, b: context })? }
+                let answer = if other >= siblings.len() { PSCI_INVALID } else if board.power_on(other) { 0 } else { PSCI_ALREADY_ON }
+                // A vCPU that is on doesn't expect this order: it would hide the next one.
+                if answer == 0 { siblings[other].send(host.Message { tag: START, a: entry, b: context })? }
+                host.Hypervisor.complete_read(cpu, answer)?
             }
-            .StopCpu => if !s.wait_for_go(cpu, desk, true)? { return .None }
+            .StopCpu => {
+                board.power_off(s.index)
+                if !s.wait_for_go(cpu, desk, true)? { return .None }
+            }
             .Shutdown => return .Some(.Shutdown)
             .Reset => return .Some(.Reset)
             .Kicked => if s.inbox.has_message()? && !s.wait_for_go(cpu, desk, false)? { return .None }
         }
     }
+}
+
+// PSCI's answers to CPU_ON, -2 and -4.
+const PSCI_INVALID: u64 = 0xffff_ffff_ffff_fffe
+const PSCI_ALREADY_ON: u64 = 0xffff_ffff_ffff_fffc
+
+/// Notes that vCPU `index` is on. Returns false if it was already.
+pub fn Board.power_on(b: Board, index: u64) -> bool {
+    let bit = 1u32 << index.to_u32()
+    std.sync.Shared.with_mutex(b.powered) { mut on =>
+        let was_off = on & bit == 0
+        on |= bit
+        was_off
+    }
+}
+
+priv fn Board.power_off(b: Board, index: u64) {
+    std.sync.Shared.with_mutex(b.powered) { mut on => on &= ~(1u32 << index.to_u32()) }
 }
 
 /// Follows orders until one lets the vCPU run. Returns false if it must stop.

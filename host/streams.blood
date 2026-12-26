@@ -20,15 +20,19 @@ const SIG_IGN: u64 = 1
 const BACKLOG: i32 = 128
 const BATCH: u64 = 64
 
-/// Listens on a new socket at `path`. It fails if anything is there already.
+/// Listens on a new socket at `path`. It fails if anything is there already,
+/// and leaves nothing of its own behind then.
 pub fn open_hub(path: str) -> vmm.StreamHub needs { SocketHost } fails { std.os.Errno } {
     // Writing to a stream whose peer is gone must fail, not end the process.
     let _ = StreamSys.signal(SIGPIPE, SIG_IGN)
     let listener = std.os.unix_listen(path, BACKLOG)?
+    errdefer { let _ = try std.os.unlink(path) }
     let ready = try std.os.set_nonblocking(listener)
     let fd = std.os.into_raw(move listener)
+    errdefer { let _ = PipeSys.close(fd) }
     ready?
     let queue = if std.os.target() is .Linux { std.os.EpollSys.epoll_create1(std.os.EPOLL_CLOEXEC)? } else { std.os.KqueueSys.kqueue()? }
+    errdefer { let _ = PipeSys.close(queue) }
     watch(queue, fd)?
     vmm.StreamHub { listener: vmm.StreamId { id: fd.to_u32() }, queue: queue.to_u32() }
 }

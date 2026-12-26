@@ -78,7 +78,7 @@ An exit costs far more nested than on bare metal, and most of these gains come f
 | Check | Command |
 | --- | --- |
 | Unit tests | `blood test vmm`, `blood test host` |
-| Guest on this Mac | `tests/boot.sh` |
+| Guest on this Mac | `tests/boot.sh`, `tests/bare.sh` |
 | API and staging on this Mac | `tests/api.sh`, `tests/staging.sh` |
 | Device I/O next to Firecracker | `tests/bench-io.sh` |
 | Snapshots on this Mac, and on nested KVM | `tests/snapshot.sh`, `tests/snapshot.sh kvm` |

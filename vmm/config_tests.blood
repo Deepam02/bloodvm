@@ -50,3 +50,19 @@ test "machine limits" {
     let kept = (Machine { vcpu_count: 4 }).update(MachineUpdate { mem_size_mib: .Some(256) })?
     assert kept == Machine { vcpu_count: 4, mem_size_mib: 256 }
 }
+
+test "only x86-64 has vCPUs that share a core, and they come in pairs" {
+    for cpus in [1u16, 2, 32] {
+        assert (Machine { vcpu_count: cpus, smt: true }).check_cpus(.X86_64) == ""
+        assert (Machine { vcpu_count: cpus, smt: true }).check_cpus(.Aarch64).contains("not supported on aarch64")
+    }
+    assert (Machine { vcpu_count: 3, smt: true }).check_cpus(.X86_64).contains("an even number")
+    assert (Machine { vcpu_count: 3 }).check_cpus(.X86_64) == ""
+}
+
+test "a file's machine is as strict as a request's" {
+    let s = std.json.decode<MachineSection>("{\"drives\": [], \"machine-config\": {\"vcpu_count\": 2}}")?
+    assert s.machine is .Some(m) && m.vcpu_count == .Some(2) && m.mem_size_mib is .None
+    assert (try std.json.decode<MachineSection>("{\"machine-config\": {\"cpus\": 2}}")) is .Err(_)
+    assert std.json.decode<MachineSection>("{}")?.machine is .None
+}

@@ -26,6 +26,8 @@ timed download 1.2 download
 check net-download cmp /blob /down
 if [ -n "$(arg t.limited)" ]; then
   check root-args grep -q ' root=PARTUUID=b100d001-01 ro' /proc/cmdline
+  # What follows the two dashes is init's.
+  check init-args sh -c "tr '\\0' ' ' < /proc/1/cmdline | grep -q '/init for-init $'"
   check root-first test -d /sys/block/vda/vda1
   timed disk 1.5 dd if=/dev/vda of=/dev/null bs=64k count=32 2>/dev/null
   timed rng 0.3 dd if=/dev/hwrng of=/dev/null bs=1k count=64 2>/dev/null

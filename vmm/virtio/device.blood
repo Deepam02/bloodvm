@@ -73,10 +73,21 @@ pub fn Device.without_event_index(move d: Device) -> Device {
 pub fn Device.is_active(d: Device) -> bool { d.status & DRIVER_OK != 0 && d.status & NEEDS_RESET == 0 }
 pub fn Device.accepted(d: Device, feature: u64) -> bool { d.acked & feature != 0 }
 
+/// Whether some queue waits to be served again although nobody will notify.
+pub fn Device.is_unfinished(d: Device) -> bool { d.is_active() && d.queues.any { q => q.unfinished } }
+
+/// Which queues those are.
+pub fn Device.unfinished(d: Device) -> Vec<u64> { if d.is_unfinished() { [i for i in 0..d.queues.len() if d.queues[i].unfinished] } else { [] } }
+
+/// How often `serve` goes back to a queue that never gets empty.
+const ROUNDS: u64 = 2
+
 /// Lets `serve` drain queue `index`, then interrupts the driver if it wants
-/// that. `serve` must pop until the queue is empty or it can't go on, and
-/// returns whether more buffers would help. Only then is the driver asked to
-/// notify, and `serve` called again if some arrived meanwhile.
+/// that. `serve` must pop until the queue is empty, it can't go on, or it took
+/// as many requests as the queue holds; it returns whether to call it again for
+/// buffers that are left or arrive meanwhile. A driver that adds them as fast as
+/// they are served must not keep the device's lock for good, so after some
+/// rounds the queue is left `unfinished`.
 pub fn Device.serve(mut d: Device, index: u64, serve: |mut Queue| -> Result<bool, Broken>) needs { vmm.Ram, vmm.Irq } {
     d.drain(index, serve)
     d.report(index)
@@ -85,11 +96,15 @@ pub fn Device.serve(mut d: Device, index: u64, serve: |mut Queue| -> Result<bool
 /// `serve` without the interrupt, which `report` must make up for.
 pub fn Device.drain(mut d: Device, index: u64, serve: |mut Queue| -> Result<bool, Broken>) needs { vmm.Ram, vmm.Irq } {
     if !d.is_active() || index >= d.queues.len() || !d.queues[index].is_valid() { return }
+    d.queues[index].unfinished = false
     try {
-        loop {
+        let more = true
+        for _ in 0..ROUNDS {
             let again = match serve(mut d.queues[index]) { .Ok(more) => more, .Err(broken) => fail broken }
-            if !again || !d.queues[index].enable_notify()? { break }
+            more = again && d.queues[index].enable_notify()?
+            if !more { break }
         }
+        d.queues[index].unfinished = more
     } catch {
         _ => d.stop()
     }

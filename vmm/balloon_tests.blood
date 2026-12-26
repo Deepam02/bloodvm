@@ -207,3 +207,33 @@ test "configuration and statistics use Firecracker's JSON" {
     assert std.json.encode(Stats { swap_out: .Some(3) }) == r#"{"target_pages":0,"actual_pages":0,"target_mib":0,"actual_mib":0,"swap_out":3}"#
     assert std.json.encode(HintingStatus {}) == r#"{"host_cmd":0,"guest_cmd":null}"#
 }
+
+/// A driver that puts another request in the queue while each one is served.
+priv layer vmm.Reclaim.Refilling(): vmm.Reclaim needs { vmm.Ram } {
+    let left: std.sync.Mutex<u64> = refills()
+    fn discard(_at: u64, _len: u64) -> () fails { vmm.BadAddress } {
+        let more = left.with { mut n =>
+            if n == 0 { false } else { n -= 1; true }
+        }
+        if more { vmm.testing.submit(INFLATE, 0, [.{ at: vmm.testing.DATA, len: 4 }])? }
+    }
+}
+priv fn refills() -> std.sync.Mutex<u64> { std.sync.Mutex.new(1000) }
+
+test "a queue that never gets empty is left for later" {
+    provide { vmm.Ram.Memory(vmm.testing.RINGS, vmm.testing.RING_MEMORY), vmm.testing.Irq.Count(), vmm.Reclaim.Refilling() } {
+        let (d, b) = Balloon.new(options(), 128, LINE)?
+        let _ = vmm.testing.start(mut d, d.features)
+        vmm.testing.submit(INFLATE, 0, [.{ at: vmm.testing.DATA, len: 4 }])?
+        b.handle(mut d, .Notify { queue: INFLATE })
+        // Two rounds of eight, the size of the queue.
+        assert vmm.testing.answered(INFLATE)? == 16
+        assert d.unfinished() == [INFLATE]
+        // Until someone goes on with it, notifications change nothing.
+        assert d.store(vmm.virtio.NOTIFY, 4, INFLATE) == .Nothing
+        assert d.store(vmm.virtio.NOTIFY, 4, STATS) == .Notify { queue: STATS }
+        while d.is_unfinished() { b.handle(mut d, .Notify { queue: INFLATE }) }
+        assert vmm.testing.answered(INFLATE)? == 1001
+        assert d.store(vmm.virtio.NOTIFY, 4, INFLATE) == .Notify { queue: INFLATE }
+    }
+}

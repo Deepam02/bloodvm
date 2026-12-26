@@ -13,6 +13,7 @@ const PANEL_SLOT: u64 = HOTPLUG_SLOTS - 1
 /// of them attached.
 pub fn Region.reserve(guest: u64, size: u64, slot: u64, pages: vmm.config.HugePages) -> Region needs { RamSys } fails { std.os.Errno } {
     let table = Region.map(0, size / slot * 2)?
+    errdefer table.unmap()
     Region { slot, attached: table.base, ..Region.map_pages(guest, size, pages, true)? }
 }
 
@@ -20,6 +21,7 @@ pub fn Region.reserve(guest: u64, size: u64, slot: u64, pages: vmm.config.HugePa
 /// bytes: the file's `len`, then zeroes that nobody saves.
 pub fn Region.open_file(guest: u64, size: u64, fd: i32, len: u64, read_only: bool) -> Region needs { RamSys } fails { std.os.Errno } {
     let r = Region.map(guest, size)?
+    errdefer r.unmap()
     let prot = if read_only { PROT_READ } else { PROT_READ | PROT_WRITE }
     let _ = RamSys.mmap(r.base, len, prot, MAP_SHARED | MAP_FIXED, fd, 0)?
     r

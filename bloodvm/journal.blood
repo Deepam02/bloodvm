@@ -19,7 +19,9 @@ const METRICS_PERIOD_NS: u64 = 60_000_000_000
 
 pub bundle JournalHost = { host.PipeSys, std.os.Libc, std.sys.Clock }
 
-pub fn Journal.new(id: str, meters: vmm.metrics.Meters) -> Journal {
+pub fn Journal.new(id: str, meters: vmm.metrics.Meters) -> Journal needs { std.sys.Clock } {
+    // musl reads the time zone's file once, which the system call filters forbid.
+    let _ = try std.time.local(std.sys.Clock.wall())
     Journal { format: vmm.log.Format { id: id.clone() }, last: meters.read() }
 }
 
@@ -51,13 +53,12 @@ pub fn Journal.set_metrics(mut j: Journal, to: vmm.config.Metrics) needs { Journ
     if to.properties is .Some(p) { j.head.push(",\"properties\":${std.json.encode(p)}") }
 }
 
-pub fn Journal.info(j: Journal, origin: str, message: str) needs { JournalHost } { j.write(.Info, origin, message) }
-
-pub fn Journal.write(j: Journal, level: vmm.log.Level, origin: str, message: str) needs { JournalHost } {
-    if !level.passes(j.limit) { return }
+/// Logs `message` if its level is wanted. Returns false if the line was lost.
+pub fn Journal.write(j: Journal, level: vmm.log.Level, origin: str, message: str) -> bool needs { JournalHost } {
+    if !level.passes(j.limit) { return true }
     let now = std.sys.Clock.wall()
     let at = match try std.time.local(now) { .Ok(t) => t, .Err(_) => std.time.at_offset(now, 0) }
-    let _ = host.write_all(j.log, std.bytes.of_str(j.format.line(at, level, origin, message)))
+    host.write_all(j.log, std.bytes.of_str(j.format.line(at, level, origin, message)))
 }
 
 /// Writes one line of metrics, if anyone wants them.

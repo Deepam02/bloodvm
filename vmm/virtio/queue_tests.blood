@@ -209,3 +209,9 @@ test "scatter and gather cross segment boundaries" {
         assert scatter(segments, 5, data)? == 2
     }
 }
+
+test "a device without shared memory says so" {
+    let d = Device.new(ID_RNG, 0, 0, [], [256])
+    for at in [0x0b0u64, 0x0b4, 0x0b8, 0x0bc] { assert d.load(at, 4) == 0xffff_ffff }
+    assert d.load(0x0c0, 4) == 0
+}

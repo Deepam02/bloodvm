@@ -133,11 +133,12 @@ pub fn Vsock.announce_reset(mut v: Vsock, mut d: vmm.virtio.Device) -> bool need
 
 /// Takes every packet the guest sent.
 priv fn Vsock.send_all(mut v: Vsock, mut q: vmm.virtio.Queue, now: u64) -> bool needs { vmm.Ram, vmm.Streams } fails { vmm.virtio.Broken } {
-    loop {
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         v.send(chain.readable, now)
         q.push(chain.head, 0)?
     }
+    true
 }
 
 /// Fills the guest's receive buffers with what is waiting for it.
@@ -148,7 +149,7 @@ priv fn Vsock.deliver(mut v: Vsock, mut d: vmm.virtio.Device, now: u64) needs { 
 priv fn Vsock.has_news(v: Vsock) -> bool { !v.resetting && !(v.news.is_empty() && v.resets.is_empty()) }
 
 priv fn Vsock.receive_all(mut v: Vsock, mut q: vmm.virtio.Queue, now: u64) -> bool needs { vmm.Ram, vmm.Streams } fails { vmm.virtio.Broken } {
-    loop {
+    for _ in 0..q.size {
         if !v.has_news() { return false }
         let .Some(chain) = q.pop()? else { return true }
         let room = vmm.virtio.cut(chain.writable, HEADER_SIZE, MAX_DATA)
@@ -163,6 +164,7 @@ priv fn Vsock.receive_all(mut v: Vsock, mut q: vmm.virtio.Queue, now: u64) -> bo
         }
         q.push(chain.head, written.to_u32())?
     }
+    true
 }
 
 /// The next packet for the guest. Connections take turns, one packet each.

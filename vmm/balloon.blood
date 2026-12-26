@@ -185,7 +185,7 @@ priv fn Balloon.serve(mut b: Balloon, mut d: vmm.virtio.Device, queue: u64) need
 
 /// Takes back the pages the guest put in the balloon.
 priv fn inflate(mut q: vmm.virtio.Queue) -> bool needs { vmm.Ram, vmm.Reclaim } fails { vmm.virtio.Broken } {
-    loop {
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         // A longer list than the driver may send is returned unread.
         if chain.readable_len() <= MAX_PAGES * 4 {
@@ -194,6 +194,7 @@ priv fn inflate(mut q: vmm.virtio.Queue) -> bool needs { vmm.Ram, vmm.Reclaim } 
         }
         q.push(chain.head, 0)?
     }
+    true
 }
 
 /// Discards the pages a list of little-endian page numbers names, joining
@@ -216,19 +217,21 @@ priv fn discard_pages(list: [u8]) needs { vmm.Reclaim } {
 
 /// Lets the guest take pages back: it just uses them again.
 priv fn deflate(mut q: vmm.virtio.Queue) -> bool needs { vmm.Ram } fails { vmm.virtio.Broken } {
-    loop {
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         q.push(chain.head, 0)?
     }
+    true
 }
 
 /// Discards the free ranges the guest reports, which are the buffers themselves.
 priv fn report(mut q: vmm.virtio.Queue) -> bool needs { vmm.Ram, vmm.Reclaim } fails { vmm.virtio.Broken } {
-    loop {
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         discard_buffers(chain.writable)
         q.push(chain.head, 0)?
     }
+    true
 }
 
 priv fn discard_buffers(buffers: [vmm.virtio.Segment]) needs { vmm.Reclaim } {
@@ -239,7 +242,7 @@ priv fn discard_buffers(buffers: [vmm.virtio.Segment]) needs { vmm.Reclaim } {
 /// `due` asks for, is how the device requests an update.
 priv fn Balloon.collect(mut b: Balloon, mut q: vmm.virtio.Queue, due: bool) -> bool needs { vmm.Ram } fails { vmm.virtio.Broken } {
     if due { b.give_back(mut q)? }
-    loop {
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         // The driver should send one buffer at a time. Keep only the newest.
         b.give_back(mut q)?
@@ -251,6 +254,7 @@ priv fn Balloon.collect(mut b: Balloon, mut q: vmm.virtio.Queue, due: bool) -> b
             }
         }
     }
+    true
 }
 
 priv fn Balloon.give_back(mut b: Balloon, mut q: vmm.virtio.Queue) needs { vmm.Ram } fails { vmm.virtio.Broken } {
@@ -261,7 +265,7 @@ priv fn Balloon.give_back(mut b: Balloon, mut q: vmm.virtio.Queue) needs { vmm.R
 /// Follows a hinting run. The guest names the run in a 4-byte buffer the device
 /// reads, then queues free ranges as buffers the device writes.
 priv fn Balloon.hint(mut b: Balloon, mut q: vmm.virtio.Queue, mut ended: bool) -> bool needs { vmm.Ram, vmm.Reclaim } fails { vmm.virtio.Broken } {
-    loop {
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         if chain.readable_len() == 4 && (try vmm.virtio.gather(chain.readable, 4)) is .Ok(word) {
             let command = std.bytes.load_u32_le(word, 0)
@@ -273,6 +277,7 @@ priv fn Balloon.hint(mut b: Balloon, mut q: vmm.virtio.Queue, mut ended: bool) -
         if current > HINT_DONE && b.hinting.guest_cmd is .Some(run) && run == current { discard_buffers(chain.writable) }
         q.push(chain.head, 0)?
     }
+    true
 }
 
 /// Tells the guest a new hinting command through configuration space.

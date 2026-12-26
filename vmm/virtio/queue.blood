@@ -58,6 +58,8 @@ pub struct Queue {
     pub signalled: u16 = 0
     /// `VIRTIO_F_EVENT_IDX` was negotiated.
     pub event_index: bool = false
+    /// `Device.serve` left requests behind: call it again soon.
+    pub unfinished: bool = false
 }
 
 pub fn Queue.new(max_size: u16) -> Queue { Queue { max_size, size: max_size } }

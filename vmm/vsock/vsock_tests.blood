@@ -376,6 +376,23 @@ test "the host sends no more than the guest has room for" {
     }
 }
 
+test "a guest that shrinks its buffer gets nothing until it fits again" {
+    provide { vmm.Ram.Memory(BASE, SIZE), vmm.testing.Irq.Count, Streams.Fake } {
+        let r = rig(8, 300)?
+        let s = r.open()?
+        r.send(Header { buf_alloc: 8, ..packet(OP_CREDIT_UPDATE, 52) })?
+        Programs.say(s, "123456")
+        r.host()
+        assert r.ops()? == [OP_RW]
+        r.send(Header { buf_alloc: 4, ..packet(OP_CREDIT_UPDATE, 52) })?
+        Programs.say(s, "789")
+        r.host()
+        assert r.ops()? == [OP_CREDIT_REQUEST]
+        r.send(Header { buf_alloc: 4, fwd_cnt: 6, ..packet(OP_CREDIT_UPDATE, 52) })?
+        assert r.ops()? == [OP_RW]
+    }
+}
+
 test "the guest hears about room before it runs out" {
     provide { vmm.Ram.Memory(BASE, SIZE), vmm.testing.Irq.Count, Streams.Fake } {
         let r = rig(8, 300)?

@@ -4,6 +4,10 @@ namespace vmm.block
 const SECTOR: u64 = 512
 const HEADER_SIZE: u64 = 16
 const ID_SIZE: u64 = 20
+/// The most data one request may move. Its buffers may repeat, so a short
+/// queue can ask for a whole disk. Linux stops at a few MiB by itself.
+const MAX_DATA: u64 = 32 << 20
+const TURN_NS: u64 = 100_000_000
 
 const F_SEG_MAX: u64 = 1 << 2
 const F_RO: u64 = 1 << 5
@@ -47,16 +51,20 @@ pub fn Block.config(b: Block) -> Vec<u8> {
     out.into_vec()
 }
 
-/// Serves queued requests until none is left or `limiter` runs dry.
+/// Serves queued requests until none is left or `limiter` runs dry, but only
+/// for one turn: whoever waits for the device or its thread must get one too.
 pub fn Block.serve(b: Block, mut q: vmm.virtio.Queue, mut limiter: vmm.RateLimiter) -> bool needs { vmm.Ram, vmm.Disk, vmm.Clock } fails { vmm.virtio.Broken } {
-    loop {
+    let end = vmm.Clock.now() + TURN_NS
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         let .Some(written) = b.request(chain, mut limiter) else {
             q.undo_pop()
             return false
         }
         q.push(chain.head, written)?
+        if vmm.Clock.now() >= end { break }
     }
+    true
 }
 
 /// Runs one request and returns how many bytes it wrote to the guest, or
@@ -139,9 +147,10 @@ priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64, mut li
     }
 }
 
-/// The byte offset of `len` bytes at `sector`, if whole sectors on the disk.
+/// The byte offset of `len` bytes at `sector`, if whole sectors on the disk and
+/// not too many.
 priv fn Block.extent(b: Block, sector: u64, len: u64) -> u64 fails { Refused } {
     let sectors = b.size / SECTOR
-    if len % SECTOR != 0 || sector > sectors || len / SECTOR > sectors - sector { fail Refused { status: S_IOERR } }
+    if len % SECTOR != 0 || len > MAX_DATA || sector > sectors || len / SECTOR > sectors - sector { fail Refused { status: S_IOERR } }
     sector * SECTOR
 }

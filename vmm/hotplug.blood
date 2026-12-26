@@ -156,11 +156,12 @@ pub fn Hotplug.handle(mut h: Hotplug, mut d: vmm.virtio.Device, event: vmm.virti
 }
 
 priv fn Hotplug.serve(mut h: Hotplug, mut q: vmm.virtio.Queue) -> bool needs { vmm.Ram, vmm.Reclaim, vmm.Slots } fails { vmm.virtio.Broken } {
-    loop {
+    for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
         let written = h.request(chain) ?? 0
         q.push(chain.head, written.to_u32())?
     }
+    true
 }
 
 /// Answers one request. Returns how many bytes it wrote.

@@ -49,8 +49,8 @@ test "the root drive comes first and is unique" {
 }
 
 test "the root argument names a partition or the first disk" {
-    assert net_drive("a", true).root_args() == " root=/dev/vda rw"
-    assert Drive { partuuid: .Some("0eaa91a0-01"), is_read_only: .Some(true), ..drive("a", true) }.root_args() == " root=PARTUUID=0eaa91a0-01 ro"
+    assert net_drive("a", true).root_args() == "root=/dev/vda rw"
+    assert Drive { partuuid: .Some("0eaa91a0-01"), is_read_only: .Some(true), ..drive("a", true) }.root_args() == "root=PARTUUID=0eaa91a0-01 ro"
 }
 
 test "interfaces and limits parse from Firecracker's JSON" {

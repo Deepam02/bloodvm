@@ -25,8 +25,11 @@ for _ in $(seq 50); do [ -S "$work/sock" ] && break; sleep 0.1; done
 idle=$(threads)
 put /drives/data "{\"drive_id\": \"data\", \"is_root_device\": false, \"path_on_host\": \"$work/disk.img\"}" > /dev/null
 put /entropy '{}' > /dev/null
-put /vsock "{\"guest_cid\": 3, \"uds_path\": \"$work/v.sock\"}" > /dev/null
+echo precious > "$work/precious"
+put /vsock "{\"guest_cid\": 3, \"uds_path\": \"$work/precious\"}" > /dev/null
 boot_source "$kernel" 1 > /dev/null; sleep 0.3
+check taken-vsock-path-kept grep -q precious "$work/precious"
+put /vsock "{\"guest_cid\": 3, \"uds_path\": \"$work/v.sock\"}" > /dev/null; sleep 0.3
 check staged test "$(threads)" -gt "$idle"
 files=$(open_files) memory=$(rss)
 for n in $(seq 20); do put /machine-config "{\"vcpu_count\": $((n % 2 + 1)), \"mem_size_mib\": 256}" > /dev/null; sleep 0.05; done
@@ -34,6 +37,14 @@ put /machine-config '{"vcpu_count": 1, "mem_size_mib": 256}' > /dev/null; sleep 
 now=$(open_files); echo "open files: $files, then $now"
 check no-files-left test "$now" = "$files"
 check no-memory-left test "$(rss)" -lt $((memory + 8000))
+boot_source "$work/bad" 1 > /dev/null; sleep 0.2
+boot_source "$kernel" 1 > /dev/null; sleep 0.3
+: > "$work/empty"
+put /pmem/p "{\"id\": \"p\", \"path_on_host\": \"$work/empty\"}" > /dev/null; sleep 0.2
+files=$(open_files)
+for n in 1 2 3 4 5; do put /actions '{"action_type": "InstanceStart"}' > /dev/null; done
+check empty-pmem-closed test "$(open_files)" = "$files"
+truncate -s 2097152 "$work/empty"
 boot_source "$work/bad" 1 > /dev/null; sleep 0.2
 check nothing-staged test "$(threads)" = "$idle"
 got=$(put /actions '{"action_type": "InstanceStart"}')

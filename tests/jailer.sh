@@ -118,8 +118,10 @@ finished /tmp/log || tail -20 /tmp/log
 rm $jail/guest/Image
 
 prepare vm-2
-timeout 12 jailer --id vm-2 --exec-file /bin/bloodvm --uid 123 --gid 456 -- --no-api --config-file /guest/vm.json < /dev/null > /tmp/log 2>&1
+timeout 12 jailer --id vm-2 --exec-file /bin/bloodvm --uid 123 --gid 456 -- --no-api --config-file /guest/vm.json --metrics-path /guest/metrics < /dev/null > /tmp/log 2>&1
 expect jailed-guest-exit test $? = 0
+# From the jailer's start to the monitor's, which takes far less than a second.
+expect startup-timed grep -qE '"process_startup_time_us":[1-9][0-9]{0,5},' $jail/guest/metrics
 expect jailed-guest-in-foreground finished /tmp/log
 jailer --id vm-2 --exec-file /bin/bloodvm --uid 123 --gid 456 > /tmp/log 2>&1
 expect used-jail-refused test $? = 1

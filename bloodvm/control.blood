@@ -80,7 +80,8 @@ pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } 
     if o.metrics_path is .Some(path) { c.journal.set_metrics(vmm.config.Metrics { metrics_path: path.clone() })? }
     if o.metadata is .Some(path) { c.load_metadata(path)? }
     if o.start_time_us is .Some(us) {
-        let now = std.sys.Clock.wall().ns.to_u64() / 1000
+        // The jailer reads the same clock.
+        let now = std.perf.now_ns() / 1000
         if now > us { c.meters.set(vmm.metrics.slot("api_server.process_startup_time_us"), now - us) }
     }
     if o.start_time_cpu_us is .Some(us) {
@@ -104,7 +105,11 @@ pub fn Control.close(move c: Control) needs { host.PipeSys } {
     meters.release()
 }
 
-pub fn Control.log(c: Control, message: str) needs { JournalHost } { c.journal.info(HERE, message) }
+pub fn Control.log(c: Control, message: str) needs { JournalHost } { c.write(.Info, message) }
+
+priv fn Control.write(c: Control, level: vmm.log.Level, message: str) needs { JournalHost } {
+    if !c.journal.write(level, HERE, message) { c.meters.add(vmm.metrics.slot("logger.missed_log_count"), 1) }
+}
 
 pub fn Control.flush_metrics(mut c: Control) needs { JournalHost } { c.journal.flush(c.meters, c.config) }
 
@@ -235,7 +240,7 @@ priv fn Control.understand(mut c: Control, i: u64, r: vmm.api.Request) -> Option
             c.clients[i].deprecated = call.deprecated is .Some(_)
             if call.deprecated is .Some(why) {
                 c.meters.add(vmm.metrics.slot("deprecated_api.deprecated_http_api_calls"), 1)
-                c.journal.write(.Warn, HERE, why)
+                c.write(.Warn, why)
             }
             if (try call.action.check_phase(c.state != .NotStarted)) is .Err(e) {
                 c.answer(i, .Err(e.clone()))
@@ -255,7 +260,7 @@ pub fn Control.answer(mut c: Control, i: u64, result: Result<str, vmm.api.Refuse
     }
     match result {
         .Ok(_) => c.log("The request was executed successfully. Status code: ${if r.status == 204 { "204 No Content" } else { "200 OK" }}.")
-        .Err(e) => c.journal.write(.Error, HERE, "Received Error. Status code: ${e.status} ${status_name(e.status)}. Message: ${e.why}")
+        .Err(e) => c.write(.Error, "Received Error. Status code: ${e.status} ${status_name(e.status)}. Message: ${e.why}")
     }
     r.deprecated = c.clients[i].deprecated
     c.respond(i, r)

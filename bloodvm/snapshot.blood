@@ -101,8 +101,8 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     defer board.release()
     defer board.close_files()
     let ran = false
-    defer { if !ran && c.vsock is .Some(v) { let _ = try std.sys.Fs.remove(v.uds_path) } }
     let _ = board.attach(c, mut extras)?
+    defer { if !ran && c.vsock is .Some(v) { let _ = try std.sys.Fs.remove(v.uds_path) } }
     let memory = extras.with(ram)
     if extents(memory) != state.memory { fail misfit() }
     fill_memory(memory, state.memory_size(), p)?
@@ -119,6 +119,7 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
         let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu)?
         defer crew.dismiss()
         host.Hypervisor.restore_gic(vm, cpus, state.gic)?
+        for i in 0..cpus { if !state.cpus[i].off { let _ = board.power_on(i) } }
         // The vCPUs load their registers while this thread does the rest.
         crew.load(state.cpus.clone(), state.taken_at)?
         if c.mmds is .Some(service) { control.mmds.configure(service, control.journal.format.id) }

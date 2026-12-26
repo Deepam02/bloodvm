@@ -105,5 +105,5 @@ pub fn add_drive(mut all: Vec<Drive>, move one: Drive) fails { DriveError } {
 /// What the kernel command line says about the root drive.
 pub fn Drive.root_args(d: Drive) -> str {
     let device = match d.partuuid { .Some(id) => "PARTUUID=$id", .None => "/dev/vda" }
-    " root=$device ${if d.is_read_only ?? false { "ro" } else { "rw" }}"
+    "root=$device ${if d.is_read_only ?? false { "ro" } else { "rw" }}"
 }

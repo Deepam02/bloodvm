@@ -67,3 +67,41 @@ test "a driver learns how many buffers a request may have" {
     assert disk().features() & F_SEG_MAX != 0 && std.bytes.load_u32_le(config, 12) == 254
     assert std.bytes.load_u64_le(config, 0) == 2048
 }
+
+/// A disk that takes a while.
+priv layer vmm.Disk.Slow(): vmm.Disk needs { vmm.testing.Time } {
+    fn read(_disk: vmm.DiskId, _offset: u64, _into: [vmm.virtio.Segment]) -> () fails { vmm.DiskError } { vmm.testing.Time.advance(TURN_NS) }
+    fn write(_disk: vmm.DiskId, _offset: u64, _from: [vmm.virtio.Segment]) -> () fails { vmm.DiskError } {}
+    fn flush(_disk: vmm.DiskId) -> () fails { vmm.DiskError } {}
+}
+
+test "a slow disk gives others a turn between requests" {
+    provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.testing.Clock.Manual, vmm.Disk.Slow } {
+        let d = vmm.testing.Driver { at: BASE }
+        let q = d.queue()
+        let limit = vmm.RateLimiter.none()
+        for _ in 0..2 { offer_read(mut d, 512)? }
+        assert disk().serve(mut q, mut limit)?
+        assert d.used_count()? == 1
+        assert disk().serve(mut q, mut limit)?
+        assert d.used_count()? == 2
+    }
+}
+
+test "a request for more data than any honest driver wants fails" {
+    provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
+        let d = vmm.testing.Driver { at: BASE }
+        let q = d.queue()
+        let limit = limiter(4096)
+        let huge = Block { size: 1 << 40, ..disk() }
+        let status: [u8; 1] = [0xee]
+        offer_read(mut d, MAX_DATA.to_u32() + 512)?
+        assert huge.serve(mut q, mut limit)?
+        vmm.Ram.read(STATUS, mut status)?
+        assert Moves.count() == 0 && status[0] == S_IOERR
+        offer_read(mut d, MAX_DATA.to_u32())?
+        assert huge.serve(mut q, mut limit)?
+        vmm.Ram.read(STATUS, mut status)?
+        assert Moves.count() == 1 && status[0] == S_OK
+    }
+}

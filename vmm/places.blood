@@ -3,6 +3,8 @@ namespace vmm
 
 @derive(Copy, Eq, Show)
 pub struct Places {
+    /// The boot timer and the devices up to the virtio slots; see `bloodvm.Platform`.
+    pub boot_timer: u64
     /// The UART's registers. On x86 they are I/O ports; see `vmm.x86.PORTS`.
     pub serial: u64
     pub serial_irq: u32
@@ -15,6 +17,7 @@ pub struct Places {
 
 pub fn Places.arm64() -> Places {
     Places {
+        boot_timer: vmm.layout.BOOT_TIMER
         serial: vmm.layout.SERIAL
         serial_irq: vmm.layout.SERIAL_IRQ
         virtio: vmm.layout.VIRTIO_START
@@ -25,6 +28,8 @@ pub fn Places.arm64() -> Places {
 
 pub fn Places.x86() -> Places {
     Places {
+        // Nothing else lies below the virtio slots here.
+        boot_timer: vmm.x86.HOLE32_START
         serial: vmm.x86.PORTS + vmm.x86.COM1
         serial_irq: vmm.x86.COM1_IRQ
         virtio: vmm.x86.VIRTIO_START

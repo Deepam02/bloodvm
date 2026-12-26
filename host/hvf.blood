@@ -224,7 +224,7 @@ priv fn host.Cpu.device_access(mut c: host.Cpu, syndrome: u64, at: u64) -> vmm.E
 }
 
 /// Answers a PSCI call, or returns the exit it amounts to.
-priv fn host.Cpu.psci(c: host.Cpu) -> Option<vmm.Exit> needs { HvfSys } fails { host.Error } {
+priv fn host.Cpu.psci(mut c: host.Cpu) -> Option<vmm.Exit> needs { HvfSys } fails { host.Error } {
     let call = c.get(0)?
     let answer = match call {
         PSCI_VERSION => 0x1_0000
@@ -239,9 +239,9 @@ priv fn host.Cpu.psci(c: host.Cpu) -> Option<vmm.Exit> needs { HvfSys } fails { 
         PSCI_CPU_OFF => return .Some(.StopCpu)
         PSCI_CPU_ON => {
             let target = c.get(1)?
-            let exit = vmm.Exit.StartCpu { cpu: (target & 0xf) | (target >> 8 & 0xff) << 4, entry: c.get(2)?, context: c.get(3)? }
-            c.set(0, 0)?
-            return .Some(exit)
+            // The answer goes to x0, as if the call were a load into it.
+            c.load = host.Load { reg: 0, size: 8, signed: false, wide: true }
+            return .Some(.StartCpu { cpu: (target & 0xf) | (target >> 8 & 0xff) << 4, entry: c.get(2)?, context: c.get(3)? })
         }
         _ => PSCI_NOT_SUPPORTED
     }
@@ -249,7 +249,7 @@ priv fn host.Cpu.psci(c: host.Cpu) -> Option<vmm.Exit> needs { HvfSys } fails { 
     .None
 }
 
-priv fn host.Cpu.skip(c: host.Cpu) needs { HvfSys } fails { host.Error } { c.set(REG_PC, c.get(REG_PC)? + 4)? }
+priv fn host.Cpu.skip(c: host.Cpu) needs { HvfSys } fails { host.Error } { c.set(REG_PC, c.get(REG_PC)?.wrapping_add(4))? }
 
 /// Register 31 is the zero register in a load or store.
 priv fn host.Cpu.get_guest(c: host.Cpu, reg: u64) -> u64 needs { HvfSys } fails { host.Error } {

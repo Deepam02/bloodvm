@@ -54,10 +54,12 @@ pub fn vmm_filter(arch: Arch) -> Filter {
     f.allow_values("ioctl", 1, [KVM_IRQ_LINE, TUNSETOFFLOAD, KVM_SET_USER_MEMORY_REGION])
     for name in DEVICE_IO { f.allow(name) }
     f.allow_sockets(arch)
-    // `PATCH /drives` opens the new image, which must exist.
+    // `PATCH /drives` opens the new image and measures it; no file is ever created.
     f.filter.push(Rule { syscall: "openat", args: .Some([Condition { index: 2, width: .Dword, op: .MaskedEq(O_CREAT), val: 0 }]) })
     if arch == .Aarch64 { f.allow_snapshots() }
-    f.allow("fstat")
+    // musl uses the older call where there is one.
+    if arch == .X86_64 { f.filter.push(Rule { syscall: "open", args: .Some([Condition { index: 1, width: .Dword, op: .MaskedEq(O_CREAT), val: 0 }]) }) }
+    for name in ["fstat", "lseek"] { f.allow(name) }
     // Interrupts a vCPU; at shutdown the vCPU threads are joined.
     f.allow_values("tkill", 1, [SIGUSR1, SIGABRT])
     f
@@ -67,7 +69,7 @@ pub fn vmm_filter(arch: Arch) -> Filter {
 priv fn Filter.allow_snapshots(mut f: Filter) {
     f.allow_values("ioctl", 1, [KVM_GET_DIRTY_LOG, KVM_GET_DEVICE_ATTR])
     f.filter.push(Rule { syscall: "openat", args: .Some([Condition { index: 2, width: .Dword, op: .MaskedEq(O_CREAT | O_ACCMODE), val: O_CREAT | O_WRONLY }]) })
-    for name in ["ftruncate", "lseek", "mincore"] { f.allow(name) }
+    for name in ["ftruncate", "mincore"] { f.allow(name) }
 }
 
 /// A vCPU thread runs the guest and serves the devices it touches.

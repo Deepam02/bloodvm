@@ -37,4 +37,18 @@ lacks() {
 }
 lacks drives "line 1 column 43" '{"boot-source": {"kernel_image_path": "x"}}'
 lacks boot-source "line 1 column 14" '{"drives": []}'
+# More input than the serial port holds waits until the guest has read it.
+cat > "$work/extra.sh" <<'S'
+stty -echo; echo "guest typing"
+check typed test "$(timeout 8 head -n 3000 | md5sum)" = "$(seq 3000 | md5sum)"
+S
+python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
+  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init extra.sh="$work/extra.sh"
+echo "{\"drives\": [], \"boot-source\": {\"kernel_image_path\": \"$PWD/.assets/guest/vmlinux-6.1.188\", \"initrd_path\": \"$work/initrd\",
+  \"boot_args\": \"console=ttyS0 reboot=k panic=1 quiet t.cpus=1\"}, \"machine-config\": {\"vcpu_count\": 1, \"mem_size_mib\": 256}, \"entropy\": {}}" > "$work/typed.json"
+: > "$work/log"
+( for _ in $(seq 100); do grep -q 'guest typing' "$work/log" && break; sleep 0.05; done; sleep 0.1; seq 3000 ) |
+  .build/bloodvm --no-api --config-file "$work/typed.json" > "$work/log" 2>&1 || true
+grep -a 'ok typed' "$work/log" | sed 's/^/[input] /'
+grep -aq '^ok typed' "$work/log" || { fail=1; tail -20 "$work/log"; }
 [ $fail = 0 ] && echo PASS || { echo FAIL; exit 1; }

@@ -84,6 +84,7 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     fn create_blank() -> Option<host.Blank> { (try open_blank()).ok() }
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
         let vm = create_vm(config)?
+        errdefer close_vm(vm)
         vm.gic = open_gic(vm.fd)?
         vm
     }
@@ -144,6 +145,7 @@ priv fn close_vm(vm: host.Vm) needs { KvmSys } {
 /// word, or `only` this one.
 priv fn doorbell(vm: host.Vm, at: u64, only: Option<u32>) -> i32 needs { KvmSys } fails { host.Error } {
     let bell = on(.Doorbell, try KvmSys.eventfd(0, O_NONBLOCK_CLOEXEC))?
+    errdefer { let _ = KvmSys.close(bell) }
     // `struct kvm_ioeventfd`: value, address, length and descriptor, flags. Bit
     // 0 of the flags makes the value matter.
     let flags = if only.is_some() { 1 } else { 0 }
@@ -165,11 +167,16 @@ priv fn pulse(vm: host.Vm, irq: u64) needs { KvmSys } {
 
 priv fn open_blank() -> host.Blank needs { KvmSys } fails { host.Error } {
     let kvm = on(.OpenHypervisor, try KvmSys.open(c"/dev/kvm", O_RDWR_CLOEXEC))?
+    errdefer { let _ = KvmSys.close(kvm) }
     host.Blank { kvm, vm: on(.CreateVm, try KvmSys.ioctl(kvm, KVM_CREATE_VM, 0))? }
 }
 
 priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { host.Error, vmm.BadAddress } {
     let host.Blank { kvm, vm: fd } = config.blank ?? open_blank()?
+    errdefer {
+        let _ = KvmSys.close(fd)
+        let _ = KvmSys.close(kvm)
+    }
     let log = if config.track_dirty { KVM_MEM_LOG_DIRTY_PAGES << 32 } else { 0 }
     for i in 0..host.MAX_REGIONS {
         let r = config.ram.regions[i]
@@ -185,6 +192,7 @@ priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { hos
 
 priv fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error } {
     let cpu = open_cpu(vm, index)?
+    errdefer drop_cpu(vm, cpu)
     let init: [u64; 4] = [0; 4]
     let _ = on(.CreateCpu, try KvmSys.ioctl_out(vm.fd, KVM_ARM_PREFERRED_TARGET, mut init))?
     // `struct kvm_vcpu_init` is the target, then seven 32-bit feature words.
@@ -197,8 +205,15 @@ priv fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.Ram
 /// Creates a vCPU and maps the page on which KVM describes its exits.
 priv fn open_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error } {
     let fd = on(.CreateCpu, try KvmSys.ioctl(vm.fd, KVM_CREATE_VCPU, index))?
+    errdefer { let _ = KvmSys.close(fd) }
     let page = on(.CreateCpu, try host.RamSys.mmap(0, vm.page_size, 3, 1, fd, 0))?
     host.Cpu { index, id: fd.to_u64(), page: page.to_u64() }
+}
+
+/// Undoes `open_cpu`.
+priv fn drop_cpu(vm: host.Vm, cpu: host.Cpu) needs { KvmSys, host.RamSys } {
+    let _ = KvmSys.close(cpu.id.to_i32())
+    let _ = try host.RamSys.munmap(cpu.page, vm.page_size)
 }
 
 priv fn open_gic(vm: i32) -> i32 needs { KvmSys } fails { host.Error } {

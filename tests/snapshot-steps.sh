@@ -99,7 +99,9 @@ for cpus in 1 2; do
   check $c-paused answers '"state":"Paused"' $c GET /
   sleep 1
   check $c-silent test ! -s $c.log
-  resume $c; sleep 0.2; pause $c; second=$bytes
+  resume $c
+  for cpu in $(seq 0 $((cpus - 1))); do check $c-cpu$cpu-counts wait_for "count $cpu " $c.log; done
+  sleep 0.2; pause $c; second=$bytes
   create $c Diff state3
   resume $c
   finish $c
@@ -108,8 +110,7 @@ for cpus in 1 2; do
   rm -f v.sock; run $d
   check $d-load load $d state3 true
   finish $d
-  # What the third VM wrote before its snapshot decides, unless that was nothing.
-  if [ "$(count_at $c 0 $second)" -gt 1 ]; then check $d-goes-on goes_on $d $c $second; fi
+  check $d-goes-on goes_on $d $c $second
 
   # The nested host's kernel has no userfaultfd, so this waits for one that has.
   if [ -e /proc/sys/vm/unprivileged_userfaultfd ]; then
