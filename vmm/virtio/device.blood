@@ -12,7 +12,8 @@ const DRIVER_OK: u32 = 4
 const FEATURES_OK: u32 = 8
 const NEEDS_RESET: u32 = 0x40
 
-const INTERRUPT_QUEUE: u32 = 1
+/// The device used buffers.
+pub const INTERRUPT_QUEUE: u32 = 1
 const INTERRUPT_CONFIG: u32 = 2
 
 /// Virtio device IDs (virtio 1.2, section 5).
@@ -73,24 +74,52 @@ pub fn Device.is_active(d: Device) -> bool { d.status & DRIVER_OK != 0 && d.stat
 pub fn Device.accepted(d: Device, feature: u64) -> bool { d.acked & feature != 0 }
 
 /// Lets `serve` drain queue `index`, then interrupts the driver if it wants
-/// that. `serve` must pop until the queue is empty or it can't go on; it
-/// returns whether to call it again for buffers that arrive meanwhile.
+/// that. `serve` must pop until the queue is empty or it can't go on, and
+/// returns whether more buffers would help. Only then is the driver asked to
+/// notify, and `serve` called again if some arrived meanwhile.
 pub fn Device.serve(mut d: Device, index: u64, serve: |mut Queue| -> Result<bool, Broken>) needs { vmm.Ram, vmm.Irq } {
+    d.drain(index, serve)
+    d.report(index)
+}
+
+/// `serve` without the interrupt, which `report` must make up for.
+pub fn Device.drain(mut d: Device, index: u64, serve: |mut Queue| -> Result<bool, Broken>) needs { vmm.Ram, vmm.Irq } {
     if !d.is_active() || index >= d.queues.len() || !d.queues[index].is_valid() { return }
     try {
         loop {
             let again = match serve(mut d.queues[index]) { .Ok(more) => more, .Err(broken) => fail broken }
-            if !d.queues[index].enable_notify()? || !again { break }
+            if !again || !d.queues[index].enable_notify()? { break }
         }
-        if d.queues[index].should_interrupt()? { d.signal(INTERRUPT_QUEUE) }
     } catch {
         _ => d.stop()
     }
 }
 
+/// Interrupts the driver if it wants to know of the buffers used since the last
+/// report.
+pub fn Device.report(mut d: Device, index: u64) needs { vmm.Ram, vmm.Irq } {
+    if !d.is_active() || index >= d.queues.len() || !d.queues[index].is_valid() { return }
+    match try d.queues[index].should_interrupt() {
+        .Ok(wanted) => if wanted { d.signal(INTERRUPT_QUEUE) }
+        .Err(_) => d.stop()
+    }
+}
+
+/// Buffers used since the last report.
+pub fn Device.unreported(d: Device, index: u64) -> u16 { d.queues[index].next_used.wrapping_sub(d.queues[index].signalled) }
+
+/// Asks the driver to notify of the next buffer on queue `index`. Returns true
+/// if one arrived meanwhile.
+pub fn Device.enable_notify(mut d: Device, index: u64) -> bool needs { vmm.Ram, vmm.Irq } {
+    let raced = false
+    d.drain(index) { mut q => try { raced = q.enable_notify()?; false } }
+    raced
+}
+
 /// Stops the device until the driver resets it (virtio 1.2, 2.1.2).
 pub fn Device.stop(mut d: Device) needs { vmm.Irq } {
     d.status |= NEEDS_RESET
+    d.show()
     d.signal(INTERRUPT_CONFIG)
 }
 
@@ -98,11 +127,13 @@ pub fn Device.stop(mut d: Device) needs { vmm.Irq } {
 pub fn Device.set_config(mut d: Device, move config: Vec<u8>) needs { vmm.Irq } {
     d.config = config
     d.generation = d.generation.wrapping_add(1)
+    d.show()
     if d.is_active() { d.signal(INTERRUPT_CONFIG) }
 }
 
-priv fn Device.signal(mut d: Device, why: u32) needs { vmm.Irq } {
+fn Device.signal(mut d: Device, why: u32) needs { vmm.Irq } {
     d.interrupt |= why
+    vmm.Irq.show(d.line, INTERRUPT_STATUS, d.interrupt)
     vmm.Irq.raise(d.line)
 }
 

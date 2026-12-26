@@ -94,7 +94,12 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
         host.RamSys.store64(cpu.page + RUN_MMIO_DATA, value)
     }
     fn starts_cpus() -> bool { true }
-    fn doorbell(vm: host.Vm, at: u64) -> i32 fails { host.Error } { doorbell(vm, at)? }
+    fn doorbell(vm: host.Vm, at: u64) -> i32 fails { host.Error } { doorbell(vm, at, .None)? }
+    fn ignore(vm: host.Vm, at: u64, value: u32) -> () fails { host.Error } {
+        // The kernel keeps what it needs of the descriptor.
+        let _ = KvmSys.close(doorbell(vm, at, .Some(value))?)
+    }
+    fn shows_registers() -> bool { true }
     fn raise(vm: host.Vm, line: u32) -> () {
         // Type 1 (SPI) in bits 24 to 27, then the interrupt ID.
         pulse(vm, (1u64 << 24) | (vmm.layout.SPI_BASE + line).to_u64())
@@ -115,11 +120,14 @@ priv fn close_vm(vm: host.Vm) needs { KvmSys } {
     let _ = KvmSys.close(vm.kvm)
 }
 
-/// A descriptor that becomes readable when the guest stores a word at `at`.
-priv fn doorbell(vm: host.Vm, at: u64) -> i32 needs { KvmSys } fails { host.Error } {
+/// A descriptor that becomes readable when the guest stores a word at `at`: any
+/// word, or `only` this one.
+priv fn doorbell(vm: host.Vm, at: u64, only: Option<u32>) -> i32 needs { KvmSys } fails { host.Error } {
     let bell = on(.Doorbell, try KvmSys.eventfd(0, O_NONBLOCK_CLOEXEC))?
-    // `struct kvm_ioeventfd`: value, address, length and descriptor, flags.
-    let _ = on(.Doorbell, try KvmSys.ioctl_in(vm.fd, KVM_IOEVENTFD, [0, at, 4 | bell.to_u64() << 32, 0, 0, 0, 0, 0]))?
+    // `struct kvm_ioeventfd`: value, address, length and descriptor, flags. Bit
+    // 0 of the flags makes the value matter.
+    let flags = if only.is_some() { 1 } else { 0 }
+    let _ = on(.Doorbell, try KvmSys.ioctl_in(vm.fd, KVM_IOEVENTFD, [(only ?? 0).to_u64(), at, 4 | bell.to_u64() << 32, flags, 0, 0, 0, 0]))?
     bell
 }
 

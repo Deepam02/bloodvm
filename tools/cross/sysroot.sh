@@ -1,11 +1,12 @@
 #!/bin/sh
-# Lay out the musl sysroot Blood expects (.toolchain/musl-<arch>) from the musl
+# Lay out the musl sysroot Blood expects (.build/musl-<arch>) from the musl
 # that Zig bundles. Usage: tools/cross/sysroot.sh aarch64|x86_64
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 arch=$1
 zig="$root/.toolchain/zig/zig"
-dest="$root/.toolchain/musl-$arch/usr/lib/$arch-linux-musl"
+dest="$root/.build/musl-$arch/usr/lib/$arch-linux-musl"
+headers="$root/.build/musl-$arch/usr/include/$arch-linux-musl"
 export ZIG_GLOBAL_CACHE_DIR="$root/.toolchain/cache/zig"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir -p "$dest"
@@ -23,3 +24,5 @@ cp "$(printf '%s\n' "$link" | grep '/crt1\.o$')" "$dest/crt1.o"
 # musl has no code in crti/crtn on these targets, and libm is part of libc.
 for o in crti crtn; do /usr/bin/clang "--target=$arch-unknown-linux-musl" -c "$work/empty.c" -o "$dest/$o.o"; done
 rm -f "$dest/libm.a"; "$zig" ar rcs "$dest/libm.a"
+mkdir -p "$headers"
+for from in generic-musl "$arch-linux-musl"; do cp -R "$root/.toolchain/zig/lib/libc/include/$from/." "$headers"; done

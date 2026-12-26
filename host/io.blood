@@ -60,11 +60,18 @@ priv fn move_all(m: Memory, fd: i32, offset: u64, segments: [vmm.virtio.Segment]
 }
 
 /// `struct iovec` entries for `segments`: address, length, address, length...
+/// Neighbours in memory share an entry, since the kernel checks each one.
 priv fn vectors(m: Memory, segments: [vmm.virtio.Segment]) -> Vec<u64> needs { RamSys } fails { vmm.DiskError } {
     let out: Vec<u64> = []
     for s in segments {
         match try m.host(s.at, s.len.to_u64()) {
-            .Ok(at) => { out.push(at); out.push(s.len.to_u64()) }
+            .Ok(at) => {
+                let n = out.len()
+                if n != 0 && out[n - 2] + out[n - 1] == at { out[n - 1] += s.len.to_u64() } else {
+                    out.push(at)
+                    out.push(s.len.to_u64())
+                }
+            }
             .Err(bad) => fail vmm.DiskError.Address { bad }
         }
     }

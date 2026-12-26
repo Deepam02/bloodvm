@@ -105,11 +105,14 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let ram_only = if x86 { with_x86_high_memory(host.Memory.new(ram), ram_size, pages)? } else { host.Memory.new(ram) }
     mapped = ram_only
     let vm = host.Hypervisor.create_vm(host.VmConfig { ram: ram_only, cpus, nested })?
+    let panel = host.Panel.none()
+    defer panel.close()
     defer host.Hypervisor.close_vm(vm)
     let memory = extras.show(vm, ram_only)?
     board.connect_doorbells(vm)?
+    panel = host.Panel.open(vm, board.places, board.slots.len())?
     let generation = std.sys.Random.bytes(vmm.generation.ID_SIZE)?
-    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory) } {
+    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory) } {
         let context = match x86_kernel {
             .Some(k) => {
                 entry = k.entry
@@ -122,7 +125,8 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
                 fdt_at
             }
         }
-        let crew = Crew.assemble(vm, memory, cpus, board, filters.vcpu)?
+        for slot in board.slots { board.show(slot) }
+        let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu)?
         defer crew.dismiss()
         if !control.is_wanted() {
             if control.await_start(true)? is .Changed { return .None }

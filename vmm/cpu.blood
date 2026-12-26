@@ -16,8 +16,11 @@ pub enum Exit {
     Kicked
 }
 
-/// Raises guest interrupts. Every line is edge-triggered.
+/// Raises guest interrupts and shows the reasons. Every line is edge-triggered.
 pub shareable service Irq {
     /// Pulses shared peripheral interrupt `line`, counted from zero.
     fn raise(line: u32) -> ()
+    /// Has loads from register `at` of the virtio device on `line` give `word`,
+    /// if the guest makes them without asking the monitor.
+    fn show(line: u32, at: u64, word: u32) -> ()
 }

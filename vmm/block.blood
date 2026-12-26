@@ -5,6 +5,7 @@ const SECTOR: u64 = 512
 const HEADER_SIZE: u64 = 16
 const ID_SIZE: u64 = 20
 
+const F_SEG_MAX: u64 = 1 << 2
 const F_RO: u64 = 1 << 5
 const F_FLUSH: u64 = 1 << 9
 
@@ -16,6 +17,11 @@ const T_GET_ID: u32 = 8
 const S_OK: u8 = 0
 const S_IOERR: u8 = 1
 const S_UNSUPP: u8 = 2
+
+pub const QUEUE_SIZE: u16 = 256
+/// Data buffers per request. A driver that isn't told sends one, so that 1 MiB
+/// from a page cache takes 256 requests. Two more hold the header and status.
+const SEG_MAX: u32 = QUEUE_SIZE.to_u32() - 2
 
 pub struct Block {
     pub disk: vmm.DiskId
@@ -29,13 +35,15 @@ pub struct Block {
 }
 
 pub fn Block.features(b: Block) -> u64 {
-    (if b.read_only { F_RO } else { 0 }) | (if b.writeback { F_FLUSH } else { 0 })
+    F_SEG_MAX | (if b.read_only { F_RO } else { 0 }) | (if b.writeback { F_FLUSH } else { 0 })
 }
 
-/// The capacity in sectors, the only configuration field without a feature bit.
+/// The capacity in sectors, the largest buffer (which nothing limits, so it has
+/// no feature bit) and the most buffers.
 pub fn Block.config(b: Block) -> Vec<u8> {
-    let out = std.bytes.Bytes.zeroed(8)
+    let out = std.bytes.Bytes.zeroed(16)
     out.put_u64_le(0, b.size / SECTOR)
+    out.put_u32_le(12, SEG_MAX)
     out.into_vec()
 }
 

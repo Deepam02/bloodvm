@@ -19,15 +19,20 @@ pub fn Board.add_net(mut b: Board, move model: vmm.net.Net, service: Option<u32>
     b.doorbells.push(-1)
 }
 
-/// Has the guest's queue notifications wake the main thread, which does all
-/// network work. Frames then go out in batches while the guest runs on, where
-/// a vCPU would leave the guest for each one.
+/// Leaves to the kernel what it can do without stopping a vCPU.
+///
+/// A network queue's notifications wake the main thread, which does all network
+/// work. Frames then go out in batches while the guest runs on, where a vCPU
+/// would leave the guest for each one.
+///
+/// Acknowledging a queue interrupt does nothing at all, so its reason stays set:
+/// the next interrupt has the driver look at its queues even if that one only
+/// announces a new configuration.
 pub fn Board.connect_doorbells(mut b: Board, vm: host.Vm) needs { host.Hypervisor } fails { host.Error } {
     for i in 0..b.slots.len() {
-        if b.slots[i] is .Net { index } {
-            let at = b.places.virtio + i * vmm.layout.MMIO_SLOT + vmm.virtio.NOTIFY
-            b.doorbells[index] = host.Hypervisor.doorbell(vm, at)?
-        }
+        let device = b.places.virtio + i * vmm.layout.MMIO_SLOT
+        if b.slots[i] is .Net { index } { b.doorbells[index] = host.Hypervisor.doorbell(vm, device + vmm.virtio.NOTIFY)? }
+        if host.Hypervisor.shows_registers() { host.Hypervisor.ignore(vm, device + vmm.virtio.INTERRUPT_ACK, vmm.virtio.INTERRUPT_QUEUE)? }
     }
 }
 
@@ -64,6 +69,15 @@ priv fn store_net(mut p: NetPart, reg: u64, size: u8, value: u64) needs { NetHos
     }
 }
 
+/// How long to look for more frames before sleeping until the next one. To be
+/// woken takes about as long, and costs the guest an exit.
+const PATIENCE_NS: u64 = 30_000
+/// How long sending must pause before the guest hears of the frames sent. An
+/// interrupt for every few frames costs it more than sending them.
+const PAUSE_NS: u64 = 10_000
+/// How long one interface may keep other devices waiting.
+const TURN_NS: u64 = 1_000_000
+
 priv fn tend_net(m: vmm.metrics.Meters, index: u64, mut p: NetPart, bell: i32, mut mmds: vmm.mmds.Mmds) needs { NetHost, host.PipeSys } {
     // Emptied before the queues are looked at, so no later ring is lost.
     let rings: [u8; 8] = [0; 8]
@@ -71,8 +85,7 @@ priv fn tend_net(m: vmm.metrics.Meters, index: u64, mut p: NetPart, bell: i32, m
     let could_send = !p.model.tx_limiter.is_blocked()
     let could_receive = !p.model.rx_limiter.is_blocked()
     provide { vmm.Tap.Counted() } {
-        if could_send { transmit(mut p.device, mut p.model, mut p.service, mut mmds) }
-        receive(mut p.device, mut p.model, mut p.service)
+        exchange(mut p, mut mmds)
         m.count_net(index, vmm.TapCount.tally())
     }
     if could_send && p.model.tx_limiter.blocked_until != 0 { m.add(vmm.metrics.net_slot(index, vmm.metrics.NET_TX_THROTTLED), 1) }
@@ -82,8 +95,33 @@ priv fn tend_net(m: vmm.metrics.Meters, index: u64, mut p: NetPart, bell: i32, m
     }
 }
 
+/// Moves frames both ways until neither side has any for a while.
+priv fn exchange(mut p: NetPart, mut mmds: vmm.mmds.Mmds) needs { NetHost } {
+    p.model.hurried = false
+    let start = std.perf.now_ns()
+    let last = start
+    while p.device.is_active() {
+        let before = p.model.moved
+        let sends = !p.model.tx_limiter.is_blocked()
+        if sends { transmit(mut p.device, mut p.model, mut p.service, mut mmds) }
+        receive(mut p.device, mut p.model, mut p.service)
+        let now = std.perf.now_ns()
+        if p.model.moved != before { last = now }
+        // Frames that came in take the news along: one interrupt does for both.
+        let received = p.device.unreported(vmm.net.RX) != 0
+        if received || now - last >= PAUSE_NS || now - start >= TURN_NS || p.device.unreported(vmm.net.TX) >= p.device.queues[vmm.net.TX].size / 2 { p.device.report(vmm.net.TX) }
+        if received { p.device.report(vmm.net.RX) }
+        if now - start >= TURN_NS {
+            p.model.hurried = true
+            return
+        }
+        if now - last >= PATIENCE_NS && !(sends && p.device.enable_notify(vmm.net.TX)) { return }
+    }
+}
+
+/// Both ways leave the interrupt to the caller.
 priv fn transmit(mut d: vmm.virtio.Device, mut n: vmm.net.Net, mut service: Vec<vmm.mmds.Stack>, mut mmds: vmm.mmds.Mmds) needs { NetHost } {
-    d.serve(vmm.net.TX) { mut q => try { n.transmit(mut q, { frame => divert(mut service, frame, mut mmds) })?; false } }
+    d.drain(vmm.net.TX) { mut q => try { n.transmit(mut q, { frame => divert(mut service, frame, mut mmds) })?; false } }
 }
 
 /// Gives the metadata service `frame`, vnet header included, if it is for it.
@@ -98,7 +136,7 @@ priv fn divert(mut service: Vec<vmm.mmds.Stack>, frame: [vmm.virtio.Segment], mu
 
 priv fn receive(mut d: vmm.virtio.Device, mut n: vmm.net.Net, mut service: Vec<vmm.mmds.Stack>) needs { NetHost } {
     let accepted = d.acked
-    d.serve(vmm.net.RX) { mut q => try { n.receive(mut q, accepted, { => answer(mut service) })?; false } }
+    d.drain(vmm.net.RX) { mut q => try { n.receive(mut q, accepted, { => answer(mut service) })?; false } }
 }
 
 priv fn answer(mut service: Vec<vmm.mmds.Stack>) -> Option<Vec<u8>> needs { vmm.Clock } {
@@ -108,7 +146,7 @@ priv fn answer(mut service: Vec<vmm.mmds.Stack>) -> Option<Vec<u8>> needs { vmm.
 priv fn net_errand(p: NetPart, bell: i32) -> Errand {
     if !p.device.is_active() { return Errand {} }
     let errand = Errand { at: std.num.min(due(p.model.rx_limiter), due(p.model.tx_limiter)), fds: [-1, bell] }
-    if p.model.unsent { errand.at = 0 }
+    if p.model.hurried { errand.at = 0 }
     if p.model.wants_frames() {
         errand.fds[0] = p.model.tap.id.to_i32()
         for stack in p.service { errand.at = std.num.min(errand.at, stack.due() ?? std.u64.MAX) }

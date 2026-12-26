@@ -8,7 +8,7 @@ pub const HEADER_SIZE: u64 = 12
 const HEADER_BUFFERS: u64 = 10
 /// The longest frame, header included: 64 KiB of IP packet and its Ethernet header.
 pub const MAX_FRAME: u64 = 65562
-/// Frames moved one way before other devices get a turn.
+/// Frames moved one way before the other way gets a turn.
 const BURST: u64 = 256
 
 const F_CSUM: u64 = 1 << 0
@@ -37,6 +37,9 @@ pub struct Net {
     pub tx_limiter: vmm.RateLimiter = vmm.RateLimiter.none()
     /// Buffers taken off the queue ahead of the frames that will fill them.
     priv buffers: std.VecDeque<vmm.virtio.Chain> = std.VecDeque.new()
+    /// The memory of `buffers` in order, behind that of `spent` segments no longer in use.
+    priv segments: Vec<vmm.virtio.Segment> = []
+    priv spent: u64 = 0
     /// Bytes `buffers` can hold.
     priv room: u64 = 0
     /// Used entries written but not yet shown to the guest.
@@ -46,8 +49,10 @@ pub struct Net {
     /// Receiving is pointless until the guest acts: it must supply buffers, or
     /// reset a device whose host side is gone.
     priv stalled: bool = false
-    /// `transmit` stopped only to let others have a turn: call it again.
-    pub unsent: bool = false
+    /// The last turn ended early: take another soon.
+    pub hurried: bool = false
+    /// Frames taken from or for the guest so far.
+    pub moved: u64 = 0
 }
 
 pub fn Net.new(tap: vmm.TapId, mac: Option<[u8; 6]>, mtu: Option<u16>) -> Net { Net { tap, mac, mtu } }
@@ -77,27 +82,25 @@ pub fn offloads(features: u64) -> u32 {
 /// Forgets everything about the queues the driver just reset.
 pub fn Net.reset(mut n: Net) {
     n.buffers.clear()
+    n.segments.clear()
+    n.spent = 0
     n.room = 0
     n.filled = 0
     n.held = 0
     n.stalled = false
-    n.unsent = false
+    n.hurried = false
 }
 
 /// Whether `receive` could do something once the host has a frame.
 pub fn Net.wants_frames(n: Net) -> bool { !n.stalled && n.rx_limiter.blocked_until == 0 }
 
-/// Sends queued frames until none is left or the rate limiter says to wait.
-/// `divert` sees each one first, vnet header included, and returns true to keep
-/// it from the host.
+/// Sends queued frames until none is left or the rate limiter says to wait, but
+/// no more than a burst. The caller asks the driver for a notification before it
+/// stops calling. `divert` sees each frame first, vnet header included, and
+/// returns true to keep it from the host.
 pub fn Net.transmit(mut n: Net, mut q: vmm.virtio.Queue, divert: ([vmm.virtio.Segment]) -> bool) needs { vmm.Ram, vmm.Tap, vmm.Clock } fails { vmm.virtio.Broken } {
-    n.unsent = false
     for _ in 0..BURST {
-        let .Some(chain) = q.pop()? else {
-            // Unless one arrived meanwhile, the next frame brings a notification.
-            if q.enable_notify()? { continue }
-            return
-        }
+        let .Some(chain) = q.pop()? else { return }
         let len = chain.readable_len()
         if chain.writable.is_empty() && len >= HEADER_SIZE && len <= MAX_FRAME {
             if !n.tx_limiter.take(len) {
@@ -112,8 +115,8 @@ pub fn Net.transmit(mut n: Net, mut q: vmm.virtio.Queue, divert: ([vmm.virtio.Se
             }
         }
         q.push(chain.head, 0)?
+        n.moved += 1
     }
-    n.unsent = true
 }
 
 /// Receives frames until the host, the guest's buffers or the rate limiter run
@@ -133,12 +136,17 @@ pub fn Net.receive(mut n: Net, mut q: vmm.virtio.Queue, accepted: u64, inject: (
             .None => match try vmm.Tap.receive(n.tap, n.space(accepted)) {
                 .Ok(len) => std.num.min(len, n.room)
                 .Err(.Empty) => break
-                .Err(.Failed) => { n.stalled = true; break }
+                .Err(.Failed) => {
+                    let _ = q.enable_notify()?
+                    n.stalled = true
+                    break
+                }
                 .Err(.Address { bad }) => fail vmm.virtio.Broken.Address { at: bad.at, len: bad.len }
             }
         }
         if len == 0 { break }
         n.fill(mut q, len)?
+        n.moved += 1
         if !n.release(mut q)? { return }
     }
     // Refused buffers go back even if no frame came along.
@@ -161,6 +169,12 @@ priv fn Net.stock(mut n: Net, mut q: vmm.virtio.Queue, accepted: u64) -> bool ne
             continue
         }
         n.room += len
+        // Dropped in bulk, since that moves the rest.
+        if n.spent >= q.size.to_u64() {
+            n.segments = [s for s in n.segments[n.spent..]]
+            n.spent = 0
+        }
+        for s in chain.writable { n.segments.push(s) }
         n.buffers.push_back(move chain)
     }
     true
@@ -173,13 +187,10 @@ priv fn smallest_buffer(accepted: u64) -> u64 {
 }
 
 /// Where the next frame goes.
-priv fn Net.space(n: Net, accepted: u64) -> Vec<vmm.virtio.Segment> {
-    let out: Vec<vmm.virtio.Segment> = []
-    let usable = if accepted & F_MRG_RXBUF != 0 { n.buffers.len() } else { 1 }
-    for i in 0..usable {
-        if n.buffers.get(i) is .Some(chain) { for s in chain.writable { out.push(s) } }
-    }
-    out
+priv fn Net.space(n: Net, accepted: u64) -> [vmm.virtio.Segment] {
+    let end = n.segments.len()
+    if accepted & F_MRG_RXBUF == 0 && n.buffers.get(0) is .Some(chain) { end = n.spent + chain.writable.len() }
+    n.segments[n.spent..end]
 }
 
 /// Records that the next `len` bytes of buffers hold one frame.
@@ -194,6 +205,7 @@ priv fn Net.fill(mut n: Net, mut q: vmm.virtio.Queue, len: u64) needs { vmm.Ram 
         q.fill(n.filled, chain.head, part.to_u32())?
         n.filled += 1
         n.room -= size
+        n.spent += chain.writable.len()
         left -= part
         if first.is_empty() { first = chain.writable }
     }

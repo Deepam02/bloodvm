@@ -76,8 +76,15 @@ pub shareable service Hypervisor {
     /// A new descriptor that turns readable whenever the guest stores 32 bits at
     /// `at`, which no longer stops the vCPU. Only `host.kvm` supports it.
     fn doorbell(vm: Vm, at: u64) -> i32 fails { Error }
+    /// Drops the guest's stores of the word `value` at `at`, and no others,
+    /// without stopping the vCPU. Only `host.kvm` supports it.
+    fn ignore(vm: Vm, at: u64, value: u32) -> () fails { Error }
+    /// Whether read-only memory may stand in for device registers: stores to
+    /// it must still come out of `run`.
+    fn shows_registers() -> bool
 }
 
-pub layer vmm.Irq.Vm(vm: Vm): vmm.Irq needs { Hypervisor } {
+pub layer vmm.Irq.Vm(vm: Vm, panel: Panel): vmm.Irq needs { Hypervisor, RamSys } {
     fn raise(line: u32) -> () { Hypervisor.raise(vm, line) }
+    fn show(line: u32, at: u64, word: u32) -> () { panel.show(line, at, word) }
 }

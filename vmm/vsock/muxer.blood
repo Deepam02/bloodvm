@@ -83,7 +83,7 @@ pub fn Vsock.on_store(mut v: Vsock, mut d: vmm.virtio.Device, event: vmm.virtio.
             if queue == EVENTS {
                 // Refilling this queue is how the driver confirms an event.
                 v.resetting = false
-                d.serve(EVENTS) { _ => Result<bool, vmm.virtio.Broken>.Ok(false) }
+                let _ = d.enable_notify(EVENTS)
             }
             v.deliver(mut d, now)
         }
@@ -118,6 +118,7 @@ pub fn Vsock.on_host(mut v: Vsock, mut d: vmm.virtio.Device, now: u64) needs { v
 /// a new process. Nothing else is delivered until the guest confirms. Returns
 /// false if the guest left no room for the message.
 pub fn Vsock.announce_reset(mut v: Vsock, mut d: vmm.virtio.Device) -> bool needs { vmm.Ram, vmm.Irq } {
+    let _ = d.enable_notify(EVENTS)
     d.serve(EVENTS) { mut q => try {
         if q.pop()? is .Some(chain) {
             // The event is a 32-bit identifier; a transport reset is zero.

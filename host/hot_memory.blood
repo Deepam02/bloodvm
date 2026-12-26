@@ -6,6 +6,8 @@ const MAP_SHARED: i32 = 0x01
 /// KVM slot numbers. The first `MAX_REGIONS` belong to boot memory.
 const PMEM_SLOTS: u64 = MAX_REGIONS
 const HOTPLUG_SLOTS: u64 = 1024
+/// The last one persistent memory will never need.
+const PANEL_SLOT: u64 = HOTPLUG_SLOTS - 1
 
 /// Reserves `size` bytes for hotplugged memory in slots of `slot` bytes, none
 /// of them attached.

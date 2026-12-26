@@ -37,9 +37,33 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Launch to first guest instruction, config file, 4 KB kernel | 1.6-2.0 ms | 1.4-1.9 ms | slightly slower |
 | Monitor memory beside a booted guest, without the API | 1.5 MB, once 3.5 MB | 4.6 MB | 3x less |
 | Launch to shutdown of a small Linux guest | 229-259 ms | 240-250 ms | level |
-| Vsock, small connections | | | about 2x slower |
 
 A bare C program that makes only the KVM calls every monitor needs takes 0.9 ms from launch to the first guest instruction, so no monitor can be much faster than 1.4 ms at that on this machine.
+
+### Device I/O
+
+`tests/bench-io.sh 5` on the same machine: medians of five boots each, alternating, while other work ran. Between runs an hour apart the absolute times halved for both; the ratios are what to compare. Disk requests are `O_DIRECT` in the guest and hit the host's page cache.
+
+| Measure | BloodVM | Firecracker | |
+| --- | --- | --- | --- |
+| Read 4 KiB, one at a time | 108 us | 174 us | 1.6x faster |
+| Write 4 KiB, one at a time | 106 us | 179 us | 1.7x faster |
+| Read 4 KiB, 32 at a time | 220,000/s | 105,000/s | 2.1x faster |
+| Write 4 KiB, 32 at a time | 267,000/s | 105,000/s | 2.5x faster |
+| Read 1 MiB into contiguous memory | 138 us | 203 us | 1.5x faster |
+| Read 1 MiB into scattered pages | 277 us | 1500 us | 5.4x faster |
+| Vsock, first round trip on a connection | 357 us | 374 us | level |
+| Vsock round trip | 177 us | 238 us | 1.3x faster |
+| Vsock connection from the guest | 238 us | 399 us | 1.7x faster |
+| Vsock connection from the host | 300 us | 463 us | 1.5x faster |
+| Ping | 104 us | 175 us | 1.7x faster |
+| Smallest frames sent | 1,800,000/s | 284,000/s | 6x faster, varies |
+| Smallest frames received | 1,540,000/s | 1,230,000/s | 1.2x faster, varies |
+| Load of a device register | under 0.1 us | 42 us | no exit |
+| Store to a device register | 50 us | 42 us | 0.86x: slower |
+| An exit the kernel handles | 24 us | 22 us | level: the same kernel code |
+
+An exit costs far more nested than on bare metal, and most of these gains come from fewer exits, so expect smaller ones there. Firecracker's PCI transport, not measured here, also avoids the register accesses.
 
 ## Checks
 
@@ -48,6 +72,7 @@ A bare C program that makes only the KVM calls every monitor needs takes 0.9 ms 
 | Unit tests | `blood test vmm`, `blood test host` |
 | Guest on this Mac | `tests/boot.sh` |
 | API and staging on this Mac | `tests/api.sh`, `tests/staging.sh` |
+| Device I/O next to Firecracker | `tests/bench-io.sh` |
 | On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
 ## Outstanding

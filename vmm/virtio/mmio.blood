@@ -9,6 +9,24 @@ const CONFIG_START: u64 = 0x100
 /// The driver stores a queue's index here once it has queued buffers.
 pub const NOTIFY: u64 = 0x050
 
+/// Why the device last raised its interrupt.
+const INTERRUPT_STATUS: u64 = 0x060
+/// The driver stores what it read there once it knows.
+pub const INTERRUPT_ACK: u64 = 0x064
+/// The other registers that a driver may load.
+const LOADS: [u64; 9] = [0x000, 0x004, 0x008, 0x00c, 0x010, 0x034, 0x044, 0x070, 0x0fc]
+
+/// Shows the guest all it can load. Whatever changes a register calls this.
+pub fn Device.show(d: Device) needs { vmm.Irq } {
+    vmm.Irq.show(d.line, INTERRUPT_STATUS, d.interrupt)
+    for at in LOADS { vmm.Irq.show(d.line, at, d.load(at, 4).to_u32()) }
+    for i in 0..(d.config.len() + 3) / 4 {
+        let word: u32 = 0
+        for k in 0..std.num.min(4, d.config.len() - i * 4) { word |= d.config[i * 4 + k].to_u32() << (k * 8).to_u32() }
+        vmm.Irq.show(d.line, CONFIG_START + i * 4, word)
+    }
+}
+
 /// Handles a load of `size` bytes at register `at`.
 pub fn Device.load(d: Device, at: u64, size: u8) -> u64 {
     if at >= CONFIG_START { return d.load_config(at - CONFIG_START, size.to_u64()) }
@@ -26,7 +44,7 @@ pub fn Device.load(d: Device, at: u64, size: u8) -> u64 {
         }
         0x034 => match d.current() { .Some(i) => d.queues[i].max_size.to_u64(), .None => 0 }
         0x044 => match d.current() { .Some(i) => if d.queues[i].ready { 1 } else { 0 }, .None => 0 }
-        0x060 => d.interrupt.to_u64()
+        INTERRUPT_STATUS => d.interrupt.to_u64()
         0x070 => d.status.to_u64()
         0x0fc => d.generation.to_u64()
         _ => 0
@@ -44,7 +62,7 @@ pub fn Device.store(mut d: Device, at: u64, size: u8, value: u64) -> Event {
         0x024 => { d.acked_page = word }
         0x030 => { d.selected = word }
         NOTIFY => return .Notify { queue: value }
-        0x064 => { d.interrupt &= ~word }
+        INTERRUPT_ACK => { d.interrupt &= ~word }
         0x070 => return d.set_status(word)
         _ => d.configure_queue(at, word)
     }

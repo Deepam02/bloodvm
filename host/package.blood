@@ -4,6 +4,7 @@ Package {
     deps: [Dep { name: "vmm" }]
     ffi: Ffi {
         symbols: ["host_*", "hv_*", "mmap", "munmap", "memcpy", "bcopy", "open", "close", "ioctl", "pread", "preadv", "pwritev", "fsync", "getentropy", "pipe", "read", "write", "poll", "_exit", "pthread_*", "signal", "syscall", "sigaction", "prctl", "readv", "writev", "fcntl", "eventfd", "madvise", "getpagesize", "clock", "clock_gettime"]
+        common: Link { c_sources: ["clean.c"] }
         macos: Link { frameworks: ["Hypervisor"] }
     }
 }

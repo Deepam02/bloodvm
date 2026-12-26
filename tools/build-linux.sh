@@ -6,9 +6,9 @@ cd "$(dirname -- "$0")/.."
 arch=$1; shift
 root=$PWD
 mkdir -p .build
-[ -f ".toolchain/musl-$arch/usr/lib/$arch-linux-musl/libc.a" ] || tools/cross/sysroot.sh "$arch"
+[ -f ".build/musl-$arch/usr/include/$arch-linux-musl/stdlib.h" ] || tools/cross/sysroot.sh "$arch"
 for program in ${PROGRAMS:-bloodvm seccompiler jailer}; do
-  BLOOD_MUSL_SYSROOT="$root/.toolchain/musl-$arch" BLOOD_CC="$root/tools/cross/clang" \
+  BLOOD_MUSL_SYSROOT="$root/.build/musl-$arch" BLOOD_CC="$root/tools/cross/clang" \
     blood build "$program.main" --target "$arch-unknown-linux-musl" -o ".build/$program-$arch" "$@" 2>&1 |
     grep -v 'unable to open library directory'
 done

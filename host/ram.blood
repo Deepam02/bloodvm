@@ -13,6 +13,8 @@ pub shareable extern service RamSys {
     fn munmap(at: u64, len: u64) -> i32 fails { std.os.Errno } = "munmap";
     fn pread(fd: i32, at: u64, len: u64, off: i64) -> i64 fails { std.os.Errno } = "pread";
     fn madvise(at: u64, len: u64, advice: i32) -> i32 fails { std.os.Errno } = "madvise";
+    /// See `clean.c`.
+    fn clean(at: u64) = "host_clean";
     fn getpagesize() -> i32 = "getpagesize";
     fn copy_in(dst: u64, src: [u8]) -> u64 = "memcpy";
     fn copy_out(src: u64, mut dst: [u8]) = "bcopy";

@@ -32,6 +32,7 @@ pub enum Event { Ended { stop: Stop }, Booted { at: u64 }, Nothing }
 @derive(Copy)
 pub struct Seat {
     pub vm: host.Vm
+    pub panel: host.Panel
     pub ram: host.Memory
     pub index: u64
     pub inbox: host.Pipe
@@ -52,12 +53,12 @@ pub linear struct Crew {
 }
 
 /// Starts one thread per vCPU and returns once every vCPU exists, all of them off.
-pub fn Crew.assemble(vm: host.Vm, ram: host.Memory, cpus: u64, board: Board, filter: host.seccomp.Filter) -> Crew needs { Host } fails { BootError, host.Error, std.os.Errno } {
+pub fn Crew.assemble(vm: host.Vm, panel: host.Panel, ram: host.Memory, cpus: u64, board: Board, filter: host.seccomp.Filter) -> Crew needs { Host } fails { BootError, host.Error, std.os.Errno } {
     let crew = Crew { vm, inboxes: [], kicks: [], reports: host.Pipe.new()?, threads: Vec.new_linear<std.sys.Thread<()>>() }
     errdefer crew.dismiss()
     for _ in 0..cpus { crew.inboxes.push(host.Pipe.new()?) }
     for index in 0..cpus {
-        let seat = Seat { vm, ram, index, inbox: crew.inboxes[index], reports: crew.reports, filter }
+        let seat = Seat { vm, panel, ram, index, inbox: crew.inboxes[index], reports: crew.reports, filter }
         crew.threads.push_linear(spawn_cpu(seat, crew.inboxes.clone(), board.share())?)
         crew.kicks.push(.None)
     }
@@ -159,7 +160,7 @@ priv fn spawn_cpu(seat: Seat, move siblings: Vec<host.Pipe>, move board: Board) 
 /// Provides the guest-facing services afresh: a thread can't reach layers that
 /// live on another thread's stack.
 priv fn cpu_thread(s: Seat, siblings: [host.Pipe], move devices: Board) needs { Host } {
-    provide { vmm.Ram.Mapped(s.ram), vmm.Irq.Vm(s.vm), vmm.Disk.Files(s.ram), vmm.Random.Host(s.ram), vmm.Tap.Host(s.ram), vmm.Streams.Sockets(s.ram), vmm.Clock.Monotonic, vmm.Reclaim.Pages(s.ram), vmm.Slots.Vm(s.vm, s.ram) } {
+    provide { vmm.Ram.Mapped(s.ram), vmm.Irq.Vm(s.vm, s.panel), vmm.Disk.Files(s.ram), vmm.Random.Host(s.ram), vmm.Tap.Host(s.ram), vmm.Streams.Sockets(s.ram), vmm.Clock.Monotonic, vmm.Reclaim.Pages(s.ram), vmm.Slots.Vm(s.vm, s.ram) } {
         let stop: Option<Stop> = try { run_cpu(s, siblings, devices)? } catch {
             host.Error { op, code } => .Some(.Failed { error: host.Error { op, code } })
             std.os.Errno { code } => .Some(.Failed { error: host.Error { op: .Signal, code: code.to_i64() } })

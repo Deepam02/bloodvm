@@ -55,6 +55,14 @@ pub fn MemoryDevices.load(m: MemoryDevices, slot: MemorySlot, reg: u64, size: u8
     }
 }
 
+pub fn MemoryDevices.show(m: MemoryDevices, slot: MemorySlot) needs { vmm.Irq } {
+    match slot {
+        .Balloon => std.sync.Shared.with_mutex(m.balloons[0]) { mut p => p.device.show() }
+        .Hotplug => std.sync.Shared.with_mutex(m.hotplugs[0]) { mut p => p.device.show() }
+        .Pmem { index } => std.sync.Shared.with_mutex(m.pmems[index]) { mut p => p.device.show() }
+    }
+}
+
 pub fn MemoryDevices.store(m: MemoryDevices, slot: MemorySlot, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Reclaim, vmm.Slots } {
     match slot {
         .Balloon => std.sync.Shared.with_mutex(m.balloons[0]) { mut p =>

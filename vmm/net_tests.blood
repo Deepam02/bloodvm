@@ -84,7 +84,7 @@ test "a limited sender keeps its queue until tokens return" {
         let q = d.queue()
         for _ in 0..3 { d.offer([at(0, 60)], 1)? }
         assert send(mut n, mut q) is .Ok(_)
-        assert d.used_count()? == 2 && !n.unsent && n.tx_limiter.blocked_until != 0
+        assert d.used_count()? == 2 && n.tx_limiter.blocked_until != 0
         vmm.testing.Time.advance(100_000_000)
         assert send(mut n, mut q) is .Ok(_)
         assert d.used_count()? == 3
@@ -117,6 +117,25 @@ test "a long frame spans merged buffers, shown to the guest at once" {
         assert d.used_count()? == 2
         assert d.used(0)? == (0, 0x8000) && d.used(1)? == (1, 1)
         assert vmm.Ram.load16(DATA + 10)? == 2
+    }
+}
+
+test "every frame lands in its own buffer, however many came before" {
+    provide { vmm.Ram.Memory(BASE, SIZE), vmm.testing.Tap.Wire, vmm.testing.Clock.Manual } {
+        let (d, n) = (driver(), nic())
+        let q = d.queue()
+        stock_up(mut d, 3)?
+        for i in 0..40u64 {
+            let place = i % 8 * 0x8000
+            let sent: Vec<u8> = [(i + k).to_u8() for k in 0..100]
+            vmm.testing.Wire.deliver(sent)
+            assert poll(mut n, mut q, F_MRG_RXBUF) is .Ok(_)
+            assert d.used_count()?.to_u64() == i + 1
+            let got: [u8; 88] = [0; 88]
+            vmm.Ram.read(DATA + place + 12, mut got)?
+            assert std.bytes.eq(got, sent[12..100])
+            d.offer([at((i + 3) % 8 * 0x8000, 0x8000)], 0)?
+        }
     }
 }
 
@@ -236,6 +255,6 @@ test "a driver that never stops sending yields to other devices" {
         d.offer([at(0, 60)], 1)?
         // Each frame the device looks at makes the driver queue another.
         n.transmit(mut q, { _ => (try d.offer([at(0, 60)], 1)).is_ok() })?
-        assert n.unsent && d.used_count()?.to_u64() == BURST
+        assert n.moved == BURST && d.used_count()?.to_u64() == BURST
     }
 }
