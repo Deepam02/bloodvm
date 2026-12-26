@@ -9,7 +9,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | macOS, Apple silicon, Hypervisor.framework | verified |
 | Linux arm64, KVM, nested inside the above | verified |
 | Linux arm64, KVM, bare metal | not tested: no such machine |
-| Linux x86_64, KVM | built; tables and CPUID checked by unit tests, never booted |
+| Linux x86_64, KVM | built; tables and CPUID checked by unit tests, never booted. Startup code read against the KVM interface |
 
 ## Parity with Firecracker 1.19
 
@@ -99,6 +99,16 @@ An exit costs far more nested than on bare metal, and most of these gains come f
 | Benchmarks next to Firecracker | `tests/bench.sh`, `tests/bench-restore.sh`, `tests/bench-io.sh` |
 | Snapshots on this Mac, and on nested KVM | `tests/snapshot.sh`, `tests/snapshot.sh kvm` |
 | On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
+
+The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `cpio` and `unshare`:
+
+```sh
+tools/fetch-x86.sh          # once: some 60 MB into .assets/x86_64
+PROGRAMS="bloodvm seccompiler jailer probe" tools/build-linux.sh x86_64
+ARCH=x86_64 LINUX_HOST="ssh root@machine" tests/kvm.sh
+```
+
+This path was tested with the nested arm64 host standing in for the machine. No x86-64 machine has run it yet. `tests/hugepages.sh` reserves huge pages on the machine, and `tests/snapshot.sh kvm` can't pass on x86-64 until snapshots work there.
 
 ## Outstanding
 

@@ -31,6 +31,17 @@ pub struct AcpiDevices {
     pub vmclock: Option<Notifier> = .None
 }
 
+/// The devices of a VM with `virtio` slots in use. The lines after theirs are
+/// the generation devices', as with Firecracker.
+pub fn AcpiDevices.after(virtio: u64) -> AcpiDevices {
+    let line = FIRST_IRQ + virtio.to_u32()
+    AcpiDevices {
+        virtio
+        vmgenid: .Some(Notifier { at: SYSTEM_END - vmm.generation.ID_SIZE, line })
+        vmclock: .Some(Notifier { at: SYSTEM_END - 2 * vmm.generation.CLOCK_SIZE, line: line + 1 })
+    }
+}
+
 /// All tables but the root pointer, as one block for address `at`, and the
 /// address of the XSDT in it.
 priv fn acpi_tables(at: u64, cpus: u64, devices: AcpiDevices) -> (Vec<u8>, u64) {

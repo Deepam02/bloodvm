@@ -75,3 +75,9 @@ test "the MP table describes the processors and lines" {
     assert std.bytes.load_u16_le(table, 34) == 30
     assert table.len() == 44 + 2 * 20 + 28 * 8
 }
+
+test "the generation devices sit where Firecracker's do" {
+    let d = AcpiDevices.after(vmm.Places.x86().slots)
+    assert d.vmgenid == .Some(Notifier { at: 0xd_fff0, line: LAST_IRQ - 1 })
+    assert d.vmclock == .Some(Notifier { at: 0xd_e000, line: LAST_IRQ })
+}

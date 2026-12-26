@@ -86,12 +86,13 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
         let context = match x86_kernel {
             .Some(k) => {
                 entry = k.entry
-                let devices = vmm.x86.AcpiDevices { virtio: board.slots.len() }
+                vmm.generation.publish(generation, vmm.x86.SYSTEM_END)?
+                let devices = vmm.x86.AcpiDevices.after(board.slots.len())
                 describe_x86(vmm.x86.Machine { cpus, ram_size, command_line: args, initrd, devices }, k)?
             }
             .None => {
                 vmm.Ram.write(fdt_at, vmm.fdt.describe(vmm.fdt.Machine { cpus, ram_size, bootargs: args, initrd, virtio: board.slots.len().to_u32(), seed, nested }))?
-                vmm.generation.publish(generation)?
+                vmm.generation.publish(generation, vmm.generation.SYSTEM_END)?
                 fdt_at
             }
         }

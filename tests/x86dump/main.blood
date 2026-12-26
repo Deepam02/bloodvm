@@ -20,11 +20,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
     }
     std.sys.Stdio.eprintln("entry ${kernel.entry} ${kernel.protocol} ${kernel.end}")
     for p in kernel.pieces { std.sys.Stdio.eprintln("piece ${p.at} ${p.from} ${p.len}") }
-    let devices = vmm.x86.AcpiDevices {
-        virtio: 3
-        vmgenid: .Some(vmm.x86.Notifier { at: 0xd_fff0, line: 8 })
-        vmclock: .Some(vmm.x86.Notifier { at: 0xd_e000, line: 9 })
-    }
+    let devices = vmm.x86.AcpiDevices.after(3)
     let machine = vmm.x86.Machine { cpus: 4, ram_size: 5 << 30, command_line: "console=ttyS0 quiet", initrd: .Some((0x800_0000, 0x1234)), devices }
     provide { vmm.Ram.Memory(0, LOW) } {
         let context = machine.describe(kernel)?

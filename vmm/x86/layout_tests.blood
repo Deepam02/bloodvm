@@ -13,9 +13,9 @@ test "RAM leaves out the holes for devices" {
     ]
 }
 
-test "every virtio slot has a line of the I/O APIC" {
+test "every virtio slot has a line of the I/O APIC, and two are left" {
     let p = vmm.Places.x86()
-    assert p.virtio_irq + p.slots.to_u32() - 1 == LAST_IRQ
+    assert p.virtio_irq + p.slots.to_u32() + 1 == LAST_IRQ
     assert p.virtio + p.slots * vmm.layout.MMIO_SLOT <= PCI_CONFIG
 }
 

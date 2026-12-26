@@ -73,7 +73,7 @@ test "hostile pin accesses do nothing" {
 test "a restored guest sees a new generation" {
     provide { vmm.Ram.Memory(vmm.generation.CLOCK_AT, 2 * vmm.generation.CLOCK_SIZE), vmm.testing.Irq.Count() } {
         let clock = vmm.generation.CLOCK_AT
-        vmm.generation.publish([1u8 for _ in 0..16])?
+        vmm.generation.publish([1u8 for _ in 0..16], vmm.generation.SYSTEM_END)?
         assert vmm.Ram.load32(clock)? == 0x4b4c_4356
         assert vmm.Ram.load64(vmm.generation.ID_AT)? == 0x0101_0101_0101_0101
         assert vmm.Ram.load32(clock + 12)? == 0

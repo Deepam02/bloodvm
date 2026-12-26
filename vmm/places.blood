@@ -34,6 +34,7 @@ pub fn Places.x86() -> Places {
         serial_irq: vmm.x86.COM1_IRQ
         virtio: vmm.x86.VIRTIO_START
         virtio_irq: vmm.x86.FIRST_IRQ
-        slots: (vmm.x86.LAST_IRQ - vmm.x86.FIRST_IRQ + 1).to_u64()
+        // The last two lines are for `vmm.x86.AcpiDevices.after`.
+        slots: (vmm.x86.LAST_IRQ - vmm.x86.FIRST_IRQ - 1).to_u64()
     }
 }
