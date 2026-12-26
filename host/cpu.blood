@@ -8,7 +8,7 @@ namespace host
 pub struct Error { pub op: Op, pub code: i64 }
 
 @derive(Copy, Eq, Show)
-pub enum Op { OpenHypervisor, CreateVm, MapMemory, CreateGic, CreateIrqChip, CreateCpu, SetCpuid, SetRegister, GetRegister, Run, UnhandledExit }
+pub enum Op { OpenHypervisor, CreateVm, MapMemory, CreateGic, CreateIrqChip, CreateCpu, SetCpuid, SetRegister, GetRegister, Run, Seccomp, UnhandledExit }
 
 /// One vCPU, used only by the thread that created it.
 pub struct Cpu {

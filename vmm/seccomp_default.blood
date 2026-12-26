@@ -1,0 +1,72 @@
+/// The built-in filters: every system call BloodVM makes once a guest runs, and
+/// nothing else. `tests/seccomp.sh` shows what a change needs added here.
+namespace vmm.seccomp
+
+/// Calls any thread may make: memory, locks, clocks, pipes, and dying. Opening
+/// files isn't one, so a failed check says where it is but has no backtrace.
+priv const COMMON: [str; 17] = [
+    "read", "write", "writev", "futex", "clock_gettime", "sched_yield", "munmap", "mremap", "brk", "gettid",
+    "sigaltstack", "rt_sigprocmask", "rt_sigreturn", "restart_syscall", "getrandom", "exit", "exit_group"
+]
+
+// Argument values from the Linux UAPI headers.
+const PROT_EXEC: u64 = 4
+const MAP_PRIVATE_ANONYMOUS: u64 = 0x22
+const MADV_DONTNEED: u64 = 4
+const SIGABRT: u64 = 6
+/// The signal `host.kvm` kicks a vCPU with.
+const SIGUSR1: u64 = 10
+
+const KVM_RUN: u64 = 0xae80
+const KVM_IRQ_LINE: u64 = 0x4008_ae61
+const KVM_SET_ONE_REG: u64 = 0x4010_aeac
+const KVM_SET_REGS: u64 = 0x4090_ae82
+const KVM_GET_SREGS: u64 = 0x8138_ae83
+const KVM_SET_SREGS: u64 = 0x4138_ae84
+
+/// The main thread waits for events and types on the guest's console.
+pub fn vmm_filter(arch: Arch) -> Filter {
+    let f = allowing(arch)
+    f.allow("close")
+    f.allow_values("ioctl", 1, [KVM_IRQ_LINE])
+    // Interrupts a vCPU; at shutdown the vCPU threads are joined.
+    f.allow_values("tkill", 1, [SIGUSR1, SIGABRT])
+    f
+}
+
+/// A vCPU thread runs the guest and serves the devices it touches.
+pub fn vcpu_filter(arch: Arch) -> Filter {
+    // Everything here happens on each guest exit, so it goes first.
+    let f = Filter { default_action: .Trap, filter_action: .Allow, filter: [] }
+    f.allow_values("ioctl", 1, [KVM_RUN, KVM_IRQ_LINE])
+    let start: Vec<u64> = if arch == .X86_64 { [KVM_SET_REGS, KVM_GET_SREGS, KVM_SET_SREGS] } else { [KVM_SET_ONE_REG] }
+    f.allow_values("ioctl", 1, start)
+    for name in ["preadv", "pwritev", "fsync"] { f.allow(name) }
+    f.filter.append_move(move allowing(arch).filter)
+    f.allow_values("tkill", 1, [SIGABRT])
+    f
+}
+
+/// What every thread needs. A forbidden call raises SIGSYS, which reports it.
+priv fn allowing(arch: Arch) -> Filter {
+    let f = Filter { default_action: .Trap, filter_action: .Allow, filter: [] }
+    for name in COMMON { f.allow(name) }
+    f.allow(if arch == .X86_64 { "poll" } else { "ppoll" })
+    f.allow_values("madvise", 2, [MADV_DONTNEED])
+    f.allow_values("rt_sigaction", 0, [SIGABRT])
+    // Fresh memory only: no files, nothing executable.
+    let flags = Condition { index: 3, width: .Dword, op: .Eq, val: MAP_PRIVATE_ANONYMOUS }
+    let access = Condition { index: 2, width: .Dword, op: .MaskedEq(PROT_EXEC), val: 0 }
+    f.filter.push(Rule { syscall: "mprotect", args: .Some([access]) })
+    f.filter.push(Rule { syscall: "mmap", args: .Some([flags, access]) })
+    f
+}
+
+priv fn Filter.allow(mut f: Filter, name: str) { f.filter.push(Rule { syscall: name.clone() }) }
+
+/// Allows `name` if its argument `index`, a 32-bit one, is one of `values`.
+priv fn Filter.allow_values(mut f: Filter, name: str, index: u8, values: [u64]) {
+    for val in values {
+        f.filter.push(Rule { syscall: name.clone(), args: .Some([Condition { index, width: .Dword, op: .Eq, val }]) })
+    }
+}

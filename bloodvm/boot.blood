@@ -7,9 +7,9 @@ pub enum BootError { BadConfig { why: str } }
 const DEFAULT_BOOT_ARGS: str = "reboot=k panic=1 nomodule swiotlb=noforce console=ttyS0"
 
 /// Every service a running VM needs from the process.
-pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, host.RamSys, host.IoSys, host.PipeSys, host.Hypervisor }
+pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, host.RamSys, host.IoSys, host.PipeSys, host.seccomp.SeccompSys, host.Hypervisor }
 
-pub fn run_vm(c: vmm.config.Config, nested: bool) -> Stop needs { Host } fails { BootError, vmm.BadAddress, host.Error, std.sys.IoError, std.os.Errno, vmm.image.Error } {
+pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool) -> Stop needs { Host } fails { BootError, vmm.BadAddress, host.Error, std.sys.IoError, std.os.Errno, vmm.image.Error } {
     let started = std.perf.now_ns()
     let cpus = c.machine.vcpu_count
     if cpus == 0 || cpus > 32 { fail BootError.BadConfig { why: "vcpu_count must be 1 to 32" } }
@@ -87,8 +87,9 @@ pub fn run_vm(c: vmm.config.Config, nested: bool) -> Stop needs { Host } fails {
                 fdt_at
             }
         }
-        let crew = Crew.assemble(vm, memory, cpus, board)?
+        let crew = Crew.assemble(vm, memory, cpus, board, filters.vcpu)?
         defer crew.dismiss()
+        filters.vmm.install()?
         crew.start(entry, context)
         std.sys.Stdio.eprintln("bloodvm: guest started after ${(std.perf.now_ns() - started) / 1000} us")
         let why = attend(board, crew)

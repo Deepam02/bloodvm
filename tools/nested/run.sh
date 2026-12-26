@@ -11,7 +11,7 @@ python3 -I tools/nested/mkcpio.py "$work/l1.cpio" bin=@dir dev=@dir proc=@dir sy
   bin/bloodvm=.build/bloodvm-aarch64 bin/firecracker=.assets/firecracker/firecracker-v1.19.0-aarch64 \
   guest/Image=.assets/guest/vmlinux-6.1.188 guest/initrd=.assets/guest/initramfs.cpio "$@"
 cat > "$work/l1.json" <<J
-{"boot-source": {"kernel_image_path": "$PWD/$N/Image", "initrd_path": "$work/l1.cpio", "boot_args": "console=ttyS0 reboot=k panic=1 loglevel=4"},
+{"boot-source": {"kernel_image_path": "$PWD/$N/Image", "initrd_path": "$work/l1.cpio", "boot_args": "console=ttyS0 reboot=k panic=1 loglevel=4 ${L1_ARGS:-}"},
  "machine-config": {"vcpu_count": ${L1_CPUS:-4}, "mem_size_mib": ${L1_MIB:-1536}}, "entropy": {}}
 J
 .build/bloodvm --config-file "$work/l1.json" --nested < /dev/null > "$work/log" 2>&1 & vm=$!

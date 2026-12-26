@@ -28,6 +28,8 @@ pub struct Seat {
     pub index: u64
     pub inbox: host.Pipe
     pub reports: host.Pipe
+    /// Limits the thread's system calls before the guest first runs.
+    pub filter: host.seccomp.Filter
 }
 
 /// The main thread's side: how to reach every vCPU.
@@ -41,13 +43,13 @@ pub linear struct Crew {
 }
 
 /// Starts one thread per vCPU and returns once every vCPU exists, all of them off.
-pub fn Crew.assemble(vm: host.Vm, ram: host.Memory, cpus: u64, board: Board) -> Crew needs { Host } fails { BootError, host.Error, std.os.Errno } {
+pub fn Crew.assemble(vm: host.Vm, ram: host.Memory, cpus: u64, board: Board, filter: host.seccomp.Filter) -> Crew needs { Host } fails { BootError, host.Error, std.os.Errno } {
     let none = host.Kick { a: 0, b: 0 }
     let crew = Crew { vm, inboxes: [], kicks: [], reports: host.Pipe.new()?, threads: Vec.new_linear<std.sys.Thread<()>>() }
     errdefer crew.dismiss()
     for _ in 0..cpus { crew.inboxes.push(host.Pipe.new()?) }
     for index in 0..cpus {
-        let seat = Seat { vm, ram, index, inbox: crew.inboxes[index], reports: crew.reports }
+        let seat = Seat { vm, ram, index, inbox: crew.inboxes[index], reports: crew.reports, filter }
         crew.threads.push_linear(spawn_cpu(seat, crew.inboxes.clone(), board.share())?)
         crew.kicks.push(none)
     }
@@ -149,9 +151,10 @@ priv fn cpu_thread(s: Seat, siblings: [host.Pipe], move devices: Board) needs { 
 
 /// Creates the seat's vCPU and runs it. Returns why the VM ended, or `.None`
 /// if this thread was told to stop.
-priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board) -> Option<Stop> needs { host.Hypervisor, host.PipeSys, DeviceHost } fails { host.Error } {
+priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board) -> Option<Stop> needs { host.Hypervisor, host.PipeSys, host.seccomp.SeccompSys, DeviceHost } fails { host.Error } {
     let cpu = host.Hypervisor.create_cpu(s.vm, s.index)?
     let kick = host.Hypervisor.kick_handle(cpu)
+    if (try s.filter.install()) is .Err(e) { fail host.Error { op: .Seccomp, code: e.code.to_i64() } }
     s.reports.send(host.Message { tag: CREATED | s.index << 32, a: kick.a, b: kick.b })
     if !s.wait_for_go(cpu, true)? { return .None }
     loop {
