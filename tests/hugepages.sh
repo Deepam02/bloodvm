@@ -3,6 +3,7 @@
 # a nested host, and looks from the host at which pages they got.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 cat > "$work/init" <<'I'
 #!/bin/busybox sh
@@ -18,7 +19,7 @@ sleep 2
 poweroff -f
 I
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init="$work/init"
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init="$work/init"
 for pages in None Transparent 2M; do
   cat > "$work/$pages.json" <<J
 {"boot-source": {"kernel_image_path": "/guest/Image", "initrd_path": "/guest/test-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 quiet"},

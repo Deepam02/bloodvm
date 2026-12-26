@@ -3,10 +3,11 @@
 # Linux/KVM inside a nested host, so differences show up side by side.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 tests/guest/build-vsock.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init \
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init \
   bin/vsock=.build/vsock-guest
 for n in 1 2; do python3 -I tests/config.py "$work" /guest/Image /guest/test-initrd $n /guest > "$work/vm$n.json"; done
 cat > "$work/script" <<'S'

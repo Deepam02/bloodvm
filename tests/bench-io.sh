@@ -14,9 +14,10 @@
 # Firecracker.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 rounds=${1:-5}; [ $# -eq 0 ] || shift
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-tools/cross/clang --target=aarch64-linux-musl -static -O2 -s tests/guest/io.c -o "$work/io"
+tools/cross/clang --target=$ARCH-linux-musl -static -O2 -s tests/guest/io.c -o "$work/io"
 cat > "$work/init" <<'S'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
@@ -27,8 +28,8 @@ io guest $(tr ' ' '\n' < /proc/cmdline | sed -n 's/^t.only=//p' | tr , ' ') 2>&1
 reboot -f
 S
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init="$work/init" bin/io="$work/io"
-gunzip -c .assets/nested/linux/lib/modules/*/kernel/drivers/net/tun.ko.gz > "$work/tun.ko"
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init="$work/init" bin/io="$work/io"
+module drivers/net/tun "$work/tun.ko"
 cat > "$work/vm.json" <<J
 {"boot-source": {"kernel_image_path": "/guest/Image", "initrd_path": "/guest/io-initrd",
   "boot_args": "console=ttyS0 reboot=k panic=1 quiet t.only=$(echo "$*" | tr ' ' ,)"},
@@ -39,7 +40,7 @@ cat > "$work/vm.json" <<J
 J
 echo "rounds=$rounds other=${OTHER:+other}" > "$work/script"
 cat >> "$work/script" <<'S'
-insmod /guest/tun.ko
+[ ! -s /guest/tun.ko ] || insmod /guest/tun.ko
 ls /dev/net/tun > /dev/null || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200; }
 dd if=/dev/urandom of=/tmp/disk bs=1M count=128 2> /dev/null
 io host /tmp/v.sock &

@@ -4,10 +4,11 @@
 # Needs .build/bloodvm (tools/build-mac.sh) and the downloads in .assets.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 python3 -I tests/guest/boot-timer.py "$work/boot-timer"
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static bin/boot-timer="$work/boot-timer" init=tests/guest/init
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" bin/boot-timer="$work/boot-timer" init=tests/guest/init
 python3 -I tests/config.py "$work" x x 4 > /dev/null
 head -c 1024 /dev/zero > "$work/small.img"
 fail=0

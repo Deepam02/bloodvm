@@ -3,6 +3,7 @@
 # Needs .build/bloodvm (tools/build-mac.sh) and the downloads in .assets.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 tests/guest/build-vsock.sh
 work=$(mktemp -d); trap 'kill $echo; wait $echo 2>/dev/null || true; rm -rf "$work"' EXIT
 .build/vsock-host serve "$work/v.sock_52" & echo=$!
@@ -11,7 +12,7 @@ until [ -S "$work/v.sock_52" ]; do sleep 0.01; done
 pack() {
   out=$1; shift
   python3 -I tools/nested/mkcpio.py "$out" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-    dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init "$@"
+    dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init "$@"
 }
 pack "$work/initrd" bin/vsock=.build/vsock-guest
 pack "$work/lonely-initrd"
@@ -43,7 +44,7 @@ stty -echo; echo "guest typing"
 check typed test "$(timeout 8 head -n 3000 | md5sum)" = "$(seq 3000 | md5sum)"
 S
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init extra.sh="$work/extra.sh"
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init extra.sh="$work/extra.sh"
 echo "{\"drives\": [], \"boot-source\": {\"kernel_image_path\": \"$PWD/.assets/guest/vmlinux-6.1.188\", \"initrd_path\": \"$work/initrd\",
   \"boot_args\": \"console=ttyS0 reboot=k panic=1 quiet t.cpus=1\"}, \"machine-config\": {\"vcpu_count\": 1, \"mem_size_mib\": 256}, \"entropy\": {}}" > "$work/typed.json"
 : > "$work/log"

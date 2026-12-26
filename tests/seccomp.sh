@@ -2,9 +2,10 @@
 # Checks the system call filters on Linux/KVM inside a nested host: a guest runs
 # under the built-in ones, and a forbidden call kills the process. If a change
 # needs a new call, "stopped by forbidden system call N" names it here.
-# Needs PROGRAMS="bloodvm seccompiler probe" tools/build-linux.sh aarch64.
+# Needs PROGRAMS="bloodvm seccompiler probe" tools/build-linux.sh $ARCH.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 cat > "$work/extra.sh" <<'S'
 [ -z "$(arg t.wait)" ] || return 0
@@ -13,7 +14,7 @@ read -r line < /dev/console
 check console-input test "$line" = hello
 S
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init extra.sh="$work/extra.sh"
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init extra.sh="$work/extra.sh"
 python3 -I tests/config.py "$work" /guest/Image /guest/test-initrd 4 /guest |
   sed 's/"path_on_host"/"cache_type": "Writeback", &/' > "$work/vm.json"
 # Forbids fsync, which the guest's disk check needs.
@@ -22,7 +23,7 @@ cat > "$work/no-fsync.json" <<'J'
  "api": {"default_action": "allow", "filter_action": "trap", "filter": []},
  "vcpu": {"default_action": "allow", "filter_action": "trap", "filter": [{"syscall": "fsync", "comment": "for the test"}]}}
 J
-gunzip -c .assets/nested/linux/lib/modules/*/kernel/drivers/block/loop.ko.gz > "$work/loop.ko"
+module drivers/block/loop "$work/loop.ko"
 cat > "$work/script" <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
 run() { rm -f /guest/v.sock; (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm --no-api --config-file /guest/vm.json "$@" > /tmp/log 2>&1; echo $? > /tmp/code; }
@@ -36,7 +37,7 @@ expect default-exit test "$(cat /tmp/code)" = 0
 expect default-guest-passes sh -c "grep -q 'ok console-input' /tmp/log && grep -q 'guest done' /tmp/log && ! grep -q 'not ok' /tmp/log"
 grep -aE 'not ok|forbidden' /tmp/log
 
-seccompiler --target-arch aarch64 --input-file /guest/no-fsync.json --output-file /tmp/filter
+seccompiler --target-arch $(uname -m) --input-file /guest/no-fsync.json --output-file /tmp/filter
 run --seccomp-filter /tmp/filter
 expect forbidden-call-kills test "$(cat /tmp/code)" = 148
 expect forbidden-call-named grep -q 'forbidden system call 82' /tmp/log
@@ -52,7 +53,7 @@ wait
 
 # A running VM moves to another disk and logs its first line, which takes the
 # time zone. The disks are block devices, whose size `fstat` doesn't tell.
-insmod /guest/loop.ko; [ -e /dev/loop0 ] || mknod /dev/loop0 b 7 0
+[ ! -s /guest/loop.ko ] || insmod /guest/loop.ko; [ -e /dev/loop0 ] || mknod /dev/loop0 b 7 0
 losetup /dev/loop0 /guest/disk.img
 mkdir -p /etc; cp /guest/zone /etc/localtime
 request() { { printf '%s %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s' "$1" "$2" ${#3} "$3"; usleep 100000; } | timeout 5 nc local:/tmp/sock | head -1 | cut -d' ' -f2; }
@@ -90,7 +91,7 @@ for thread in vmm vcpu; do
 done
 echo finished
 S
-tools/nested/run.sh "$work/script" 60 bin/seccompiler=.build/seccompiler-aarch64 bin/probe=.build/probe-aarch64 \
+tools/nested/run.sh "$work/script" 60 bin/seccompiler=.build/seccompiler-$ARCH bin/probe=.build/probe-$ARCH \
   guest/loop.ko="$work/loop.ko" guest/zone=/usr/share/zoneinfo/Asia/Kolkata guest/test-initrd="$work/initrd" guest/vm.json="$work/vm.json" guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" guest/no-fsync.json="$work/no-fsync.json" > "$work/out"
 grep -aE '^(ok|not ok|finished)|forbidden' "$work/out" || true
 grep -q '^finished' "$work/out" && ! grep -q '^not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }

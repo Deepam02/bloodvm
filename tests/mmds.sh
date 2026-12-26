@@ -4,17 +4,18 @@
 # answers must be equal.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init extra.sh=tests/guest/mmds.sh
-gunzip -c .assets/nested/linux/lib/modules/*/kernel/drivers/net/tun.ko.gz > "$work/tun.ko"
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init extra.sh=tests/guest/mmds.sh
+module drivers/net/tun "$work/tun.ko"
 python3 -I - > "$work/metadata.json" <<'P'
 import json
 print(json.dumps({"name": {"second": "Doe", "first": "John"}, "age": 43, "list": ["a", {"b": 1.5}, 1e30, -0.0], "empty": {},
                   "on": True, "a/b": "slash", "deep": {"er": {"z": None, "a": [[]]}}, "unicode": "\u00e9\u2028\u0001\"\\", "big": "0123456789" * 4000}))
 P
 cat > "$work/script" <<'S'
-insmod /guest/tun.ko; mkdir -p /dev/net; [ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
+[ ! -s /guest/tun.ko ] || insmod /guest/tun.ko; mkdir -p /dev/net; [ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
 for n in 0 1; do tunctl -t tap$n >/dev/null; ip addr add 172.16.$n.1/24 dev tap$n; ip link set tap$n up; done
 . /guest/api-client
 args="console=ttyS0 reboot=k panic=1 quiet t.cpus=1"

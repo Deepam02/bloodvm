@@ -4,10 +4,11 @@
 # Usage: tests/snapshot.sh [kvm]; `kvm` runs it on Linux in the nested host.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 tests/guest/build-vsock.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init bin/vsock=.build/vsock-guest
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init bin/vsock=.build/vsock-guest
 # config CPUS KERNEL INITRD GUEST_DIR: the second VM tracks dirty pages.
 config() {
   python3 -I tests/config.py "$work" "$2" "$3" "$1" "$4" t.count=120 | sed "s/ t.serial=[0-9A-Z]*/ t.serial=SERIAL/
@@ -17,10 +18,10 @@ config() {
 }
 if [ "${1:-}" = kvm ]; then
   for n in 1 2; do config $n /guest/Image /guest/test-initrd /tmp/w; done
-  gunzip -c .assets/nested/linux/lib/modules/*/kernel/drivers/net/tun.ko.gz > "$work/tun.ko"
-  tools/cross/clang --target=aarch64-linux-musl -static -O1 tests/uffd_handler.c -o "$work/uffd"
+  module drivers/net/tun "$work/tun.ko"
+  tools/cross/clang --target=$ARCH-linux-musl -static -O1 tests/uffd_handler.c -o "$work/uffd"
   { cat <<'S'
-insmod /guest/tun.ko; ls /dev/net/tun >/dev/null || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200; }
+[ ! -s /guest/tun.ko ] || insmod /guest/tun.ko; ls /dev/net/tun >/dev/null || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200; }
 # One address for both: the guest won't ask again which its neighbour has.
 for t in 0 1; do tunctl -t tap$t > /dev/null; ifconfig tap$t hw ether 06:00:ac:10:00:01; ip link set tap$t up; done
 mkdir -p /tmp/w; mv /guest/*.img /guest/vm*.json /tmp/w; cd /tmp/w; BLOODVM=bloodvm VSOCK=vsock UFFD=/guest/uffd

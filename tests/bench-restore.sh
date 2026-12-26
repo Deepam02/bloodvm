@@ -5,14 +5,15 @@
 # the page cache. Usage: tests/bench-restore.sh [RUNS]
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-python3 -I tests/tiny_kernel.py "$work/loop" forever
-tools/cross/clang --target=aarch64-linux-musl -static -O2 -s tests/restore.c -o "$work/restore"
+python3 -I tests/tiny_kernel.py "$work/loop" $ARCH forever
+tools/cross/clang --target=$ARCH-linux-musl -static -O2 -s tests/restore.c -o "$work/restore"
 cat > "$work/init" <<'S'
 #!/bin/busybox sh
 while :; do printf '\001'; done
 S
-python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init="$work/init"
+python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir dev/console=@node:5:1 bin/busybox="$BUSYBOX" init="$work/init"
 cat > "$work/script" <<S
 runs=${1:-30} monitors="${MONITORS:-bloodvm firecracker}"
 S

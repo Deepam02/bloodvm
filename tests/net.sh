@@ -4,11 +4,12 @@
 # limits on every device. Usage: tests/net.sh [BULK_MIB]
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 bulk=${1:-32}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init extra.sh=tests/guest/net.sh
-gunzip -c .assets/nested/linux/lib/modules/*/kernel/drivers/net/tun.ko.gz > "$work/tun.ko"
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init extra.sh=tests/guest/net.sh
+module drivers/net/tun "$work/tun.ko"
 # 4 MiB with an MBR whose one partition has PARTUUID b100d001-01.
 python3 -I - "$work/root.img" <<'P'
 import struct, sys
@@ -27,7 +28,7 @@ cat > "$work/script" <<S
 bulk=$bulk
 S
 cat >> "$work/script" <<'S'
-insmod /guest/tun.ko
+[ ! -s /guest/tun.ko ] || insmod /guest/tun.ko
 ls /dev/net/tun >/dev/null || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200; }
 tunctl -t tap0 >/dev/null; ip addr add 172.16.0.1/24 dev tap0; ip link set tap0 up
 seq 1 300000 > /tmp/blob

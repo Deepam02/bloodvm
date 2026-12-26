@@ -5,17 +5,18 @@
 # Known differences are in tests/parity.expected.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 python3 -I tests/guest/boot-timer.py "$work/boot-timer"
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static bin/boot-timer="$work/boot-timer" init=tests/guest/init
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" bin/boot-timer="$work/boot-timer" init=tests/guest/init
 python3 -I tools/nested/mkcpio.py "$work/devices-initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init extra.sh=tests/guest/devices.sh
-gunzip -c .assets/nested/linux/lib/modules/*/kernel/drivers/net/tun.ko.gz > "$work/tun.ko"
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init extra.sh=tests/guest/devices.sh
+module drivers/net/tun "$work/tun.ko"
 python3 -I tests/config.py "$work" x x 2 > "$work/vm1.json"
 head -c 1024 /dev/zero > "$work/small.img"
 cat > "$work/script" <<'S'
-insmod /guest/tun.ko; mkdir -p /dev/net; [ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
+[ ! -s /guest/tun.ko ] || insmod /guest/tun.ko; mkdir -p /dev/net; [ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
 tunctl -t tap0 >/dev/null; ip addr add 172.16.0.1/24 dev tap0; ip link set tap0 up
 sed 's/"mem_size_mib": 256}/"mem_size_mib": 256, "huge_pages": "2M"}/' /guest/api-devices > /guest/api-huge
 for vmm in bloodvm firecracker; do for list in requests devices huge; do

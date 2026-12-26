@@ -6,12 +6,13 @@
 # in both. Usage: tests/bench.sh [RUNS]
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 runs=${1:-60}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-python3 -I tests/tiny_kernel.py "$work/tiny"
-for p in launch instance; do tools/cross/clang --target=aarch64-linux-musl -static -O2 -s tests/$p.c -o "$work/$p"; done
+python3 -I tests/tiny_kernel.py "$work/tiny" $ARCH
+for p in launch instance; do tools/cross/clang --target=$ARCH-linux-musl -static -O2 -s tests/$p.c -o "$work/$p"; done
 # As large as a real kernel, so that loading it costs the same.
-python3 -I -c 'import os, sys; k = open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(k + os.urandom((36 << 20) - len(k)))' "$work/tiny" "$work/large"
+python3 -I tests/tiny_kernel.py "$work/large" $ARCH $((36 << 20))
 for k in tiny Image; do cat > "$work/$k.json" <<J
 {"boot-source": {"kernel_image_path": "/guest/$k", $([ $k = tiny ] || echo '"initrd_path": "/guest/initrd",') "boot_args": "console=ttyS0 reboot=k panic=1 quiet"},
  "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 128}}

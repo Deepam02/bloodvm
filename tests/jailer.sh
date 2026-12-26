@@ -1,12 +1,13 @@
 #!/bin/sh
 # Checks the jailer on Linux/KVM inside a nested host: it must leave the same
 # jail and the same process as Firecracker's, and boot a guest without root.
-# Needs PROGRAMS="bloodvm jailer" tools/build-linux.sh aarch64.
+# Needs PROGRAMS="bloodvm jailer" tools/build-linux.sh $ARCH.
 set -eu
 cd "$(dirname -- "$0")/.."
+. tools/arch.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
-  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init
+  dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init
 python3 -I tests/config.py "$work" /guest/Image /guest/test-initrd 2 /guest > "$work/vm.json"
 
 # Runs in the jail in place of a monitor and describes what it got.
@@ -130,8 +131,8 @@ expect bad-id-refused grep -q 'Invalid instance ID' /tmp/log
 echo finished
 poweroff -f
 S
-L1_MIB=2048 tools/nested/run.sh "$work/script" 90 inside.sh="$work/inside.sh" guest/show="$work/show" bin/jailer=.build/jailer-aarch64 \
-  bin/fc-jailer=.assets/firecracker/jailer-v1.19.0-aarch64 guest/test-initrd="$work/initrd" guest/vm.json="$work/vm.json" \
+L1_MIB=2048 tools/nested/run.sh "$work/script" 90 inside.sh="$work/inside.sh" guest/show="$work/show" bin/jailer=.build/jailer-$ARCH \
+  bin/fc-jailer="$FIRECRACKER/jailer-v1.19.0-$ARCH" guest/test-initrd="$work/initrd" guest/vm.json="$work/vm.json" \
   guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" > "$work/out"
 cat "$work/out"
 grep -q '^finished' "$work/out" && ! grep -q '^not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }
