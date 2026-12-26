@@ -2,7 +2,7 @@
 # Compares BloodVM's own costs with Firecracker's on nested Linux/KVM:
 # the time from launch until the guest's first instructions have printed a byte,
 # the time from InstanceStart until then when the VM was configured 50 ms before,
-# and the monitor's memory beside a booted, idle guest. Default security filters are on
+# and the monitors' memory beside ten booted, idle guests. Default security filters are on
 # in both. Usage: tests/bench.sh [RUNS]
 set -eu
 cd "$(dirname -- "$0")/.."
@@ -29,14 +29,16 @@ for round in 1 2 3; do
   for v in bloodvm firecracker; do echo "instance-start $v $(instance $v /guest/large 40 50000)"; done
   for v in bloodvm firecracker; do echo "launch-to-guest, no pause, $v $(instance $v /guest/large 30 0 total)"; done
 done
+# Private memory is what one more VM costs; the program's code is shared. Linux
+# gives some processes a whole 2 MiB page they hardly use, so one VM says little.
 memory() {
-  $2 /guest/Image.json < /dev/null > /tmp/o 2>&1 & sleep 1.5
-  p=$(pidof "$3")
+  for i in 1 2 3 4 5 6 7 8 9 10; do $2 /guest/Image.json < /dev/null > /tmp/o$i 2>&1 & done; sleep 4
+  echo "memory $1 $(grep -l Welcome /tmp/o* | wc -l) of 10 booted"
   # Guest RAM is the only mapping of 100 MB or more.
-  awk -v n="$1" '/^Size:/{big=$2>=100000} /^Pss:/{if(big)g+=$2;else m+=$2} /^Private_Dirty:/{if(!big)d+=$2} END{print "memory", n, m, "kB monitor (private dirty", d, "kB), guest", g, "kB"}' /proc/$p/smaps
-  grep -c Welcome /tmp/o | sed "s/^/booted $1 /"
-  kill -9 $p; wait 2> /dev/null
+  for p in $(pidof $1); do awk '/^Size:/{big=$2>=100000} /^Pss:/{if(!big)m+=$2} /^Anonymous:/{if(!big)a+=$2} /^AnonHugePages:/{if(!big)h+=$2} END{print a, h, m}' /proc/$p/smaps; done | sort -n |
+    awk -v n=$1 '{l=l" "$1; if($2)k++; t+=$1; m+=$3} END{print "memory", n, "private kB:" l ", mean", int(t/NR) ", with its share of the code", int(m/NR) ", " k+0, "of", NR, "have a huge page"}'
+  kill -9 $(pidof $1); wait 2> /dev/null
 }
-for round in 1 2 3; do memory bloodvm "$b" bloodvm; memory firecracker "$f" firecracker; done
+for round in 1 2 3; do memory bloodvm "$b"; memory firecracker "$f"; done
 S
-tools/nested/run.sh "$work/script" 60 bin/launch="$work/launch" bin/instance="$work/instance" guest/large="$work/large" guest/tiny="$work/tiny" guest/tiny.json="$work/tiny.json" guest/Image.json="$work/Image.json" 2>&1 | grep -aE '^(start|instance|launch|memory|booted)|rror|not found'
+L1_MIB=4096 tools/nested/run.sh "$work/script" 90 bin/launch="$work/launch" bin/instance="$work/instance" guest/large="$work/large" guest/tiny="$work/tiny" guest/tiny.json="$work/tiny.json" guest/Image.json="$work/Image.json" 2>&1 | grep -aE '^(start|instance|launch|memory)|rror|not found'
