@@ -41,6 +41,10 @@ pub linear struct Control {
     pub boot_timer: bool
     /// The client that asked for the start, while it is under way.
     starting: Option<u64> = .None
+    /// A configuration file describes the VM, which starts at once.
+    pub from_file: bool = false
+    /// Building the VM failed, and nothing has changed since.
+    pub hopeless: bool = false
     /// When the start was asked for, and the CPU time used by then.
     start_ns: u64 = 0
     start_cpu_ns: u64 = 0
@@ -246,23 +250,51 @@ priv fn status_name(status: u16) -> str {
     match status { 405 => "Method Not Allowed", 413 => "Payload too large", _ => "Bad Request" }
 }
 
-/// Serves the API until a client asks for the start.
-pub fn Control.await_start(mut c: Control) needs { ControlHost } {
+/// Why `await_start` returned.
+@derive(Copy, Eq, Show)
+pub enum Wish {
+    /// A client asked for the start.
+    Start
+    /// The configuration is no longer the one the staged VM was built from.
+    Changed
+    /// Nothing was asked for a while, so there is time to build the VM.
+    Quiet
+}
+
+/// How long the clients must be silent before the VM is built. Requests that
+/// follow each other closely never wait for that.
+const QUIET_MS: i32 = 2
+
+/// Serves the API until a client asks for the start or, if a VM is `staged`,
+/// changes what it was built from.
+pub fn Control.await_start(mut c: Control, staged: bool) -> Wish needs { ControlHost } {
+    let stale = false
     loop {
         while c.next() is .Some((i, action)) {
             if action is .Start {
                 c.starting = .Some(i)
-                return
+                c.begin()
+                return if stale { .Changed } else { .Start }
             }
             let result = try c.configure(action)
+            if result is .Ok(_) && action.shapes_vm() {
+                stale = staged
+                c.hopeless = false
+            }
             c.answer(i, result)
         }
+        if stale { return .Changed }
         c.sweep()
-        let ready = host.wait_any(c.watches(), c.journal.wait_ms())
+        let buildable = !staged && !c.hopeless && c.config.boot_source is .Some(_)
+        let ready = host.wait_any(c.watches(), if buildable { QUIET_MS } else { c.journal.wait_ms() })
+        if buildable && !ready.any({ one => one }) { return .Quiet }
         c.exchange(ready)
         if c.journal.is_due() { c.flush_metrics() }
     }
 }
+
+/// Whether the VM should run as soon as it is built.
+pub fn Control.is_wanted(c: Control) -> bool { c.from_file || c.starting is .Some(_) }
 
 /// Remembers when the start began, for the boot timer.
 pub fn Control.begin(mut c: Control) needs { host.ClockSys } {
@@ -280,12 +312,11 @@ pub fn Control.started(mut c: Control) needs { ControlHost } {
     c.flush_metrics()
 }
 
-/// The start failed. Returns false if no client waits for the answer.
-pub fn Control.start_failed(mut c: Control, why: str) -> bool needs { ControlHost } {
-    let .Some(i) = c.starting else { return false }
+/// The start failed: tells whoever asked for it.
+pub fn Control.start_failed(mut c: Control, why: str) needs { ControlHost } {
+    let .Some(i) = c.starting else { return }
     c.starting = .None
     c.answer(i, .Err(vmm.api.Refused { why: "Start microvm error: $why" }))
-    true
 }
 
 pub fn Control.booted(c: Control, at: u64) needs { ControlHost } {

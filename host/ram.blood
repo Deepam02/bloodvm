@@ -100,6 +100,11 @@ pub fn Region.map(guest: u64, size: u64) -> Region needs { RamSys } fails { std.
     Region { guest, size, base: base.to_u64() }
 }
 
+/// Gives the memory back. The guest must be gone.
+pub fn Region.unmap(r: Region) needs { RamSys } { if r.size != 0 { let _ = try RamSys.munmap(r.base, r.size) } }
+
+pub fn Memory.unmap(m: Memory) needs { RamSys } { for r in m.regions { r.unmap() } }
+
 /// Where `len` bytes at guest address `at` live in this process.
 pub fn Region.host(r: Region, at: u64, len: u64) -> u64 fails { vmm.BadAddress } {
     if at < r.guest || len > r.size || at - r.guest > r.size - len { fail vmm.BadAddress { at, len } }

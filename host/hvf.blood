@@ -17,6 +17,8 @@ pub shareable extern service HvfSys {
     fn hv_gic_create(config: u64) -> i32 = "hv_gic_create";
     fn hv_gic_set_spi(intid: u32, level: bool) -> i32 = "hv_gic_set_spi";
     fn hv_vcpu_create(mut cpu: u64, mut exit: u64, config: u64) -> i32 = "hv_vcpu_create";
+    fn hv_vcpu_destroy(cpu: u64) -> i32 = "hv_vcpu_destroy";
+    fn hv_vm_destroy() -> i32 = "hv_vm_destroy";
     fn hv_vcpu_run(cpu: u64) -> i32 = "hv_vcpu_run";
     fn hv_vcpu_get_reg(cpu: u64, reg: u32, mut value: u64) -> i32 = "hv_vcpu_get_reg";
     fn hv_vcpu_set_reg(cpu: u64, reg: u32, value: u64) -> i32 = "hv_vcpu_set_reg";
@@ -81,6 +83,9 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
         host.Vm { nested: config.nested }
     }
     fn create_cpu(_vm: host.Vm, index: u64) -> host.Cpu fails { host.Error } { open_cpu(index)? }
+    fn close_cpu(cpu: host.Cpu) -> () { let _ = HvfSys.hv_vcpu_destroy(cpu.id) }
+    fn forget(_vm: host.Vm, _who: host.Kick) -> () {}
+    fn close_vm(_vm: host.Vm) -> () { let _ = HvfSys.hv_vm_destroy() }
     fn finish_vm(_vm: host.Vm, _cpus: u64) -> () fails { host.Error } {}
     fn start(vm: host.Vm, cpu: host.Cpu, entry: u64, context: u64) -> () fails { host.Error } {
         cpu.set(REG_CPSR, if vm.nested { BOOT_PSTATE_EL2 } else { BOOT_PSTATE })?

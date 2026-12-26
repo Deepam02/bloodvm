@@ -10,6 +10,7 @@ pub shareable extern service KvmSys {
     fn signal(number: i32, handler: std.ffi.CFn<fn(i32) -> ()>) -> u64 = "signal";
     @c_symbol("host_on_kick") fn kick_handler() -> std.ffi.CFn<fn(i32) -> ()>;
     fn eventfd(count: u32, flags: i32) -> i32 fails { std.os.Errno } = "eventfd";
+    fn close(fd: i32) -> i32 = "close";
     fn pthread_self() -> u64 = "pthread_self";
     fn pthread_kill(thread: u64, signal: i32) -> i32 = "pthread_kill";
 }
@@ -76,6 +77,9 @@ const EVENT_RESET: u32 = 2
 pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } { create_vm(config)? }
     fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu fails { host.Error } { create_cpu(vm, index)? }
+    fn close_cpu(cpu: host.Cpu) -> () { let _ = KvmSys.close(cpu.id.to_i32()) }
+    fn forget(vm: host.Vm, who: host.Kick) -> () { let _ = try host.RamSys.munmap(who.b, vm.page_size) }
+    fn close_vm(vm: host.Vm) -> () { close_vm(vm) }
     fn finish_vm(vm: host.Vm, cpus: u64) -> () fails { host.Error } { create_gic(vm, cpus)? }
     fn start(vm: host.Vm, cpu: host.Cpu, entry: u64, context: u64) -> () fails { host.Error } {
         set_reg(cpu, REG_PSTATE, BOOT_PSTATE)?
@@ -104,6 +108,11 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
 priv fn set_slot(vm: host.Vm, slot: host.Slot, size: u64) needs { KvmSys } fails { host.Error } {
     let flags = if slot.read_only { KVM_MEM_READONLY } else { 0 }
     let _ = on(.MapMemory, try KvmSys.ioctl_in(vm.fd, KVM_SET_USER_MEMORY_REGION, [slot.id | flags << 32, slot.guest, size, slot.host]))?
+}
+
+priv fn close_vm(vm: host.Vm) needs { KvmSys } {
+    let _ = KvmSys.close(vm.fd)
+    let _ = KvmSys.close(vm.kvm)
 }
 
 /// A descriptor that becomes readable when the guest stores a word at `at`.
@@ -137,7 +146,8 @@ priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { hos
         let _ = on(.MapMemory, try KvmSys.ioctl_in(fd, KVM_SET_USER_MEMORY_REGION, slot))?
     }
     let _ = KvmSys.signal(KICK_SIGNAL, KvmSys.kick_handler())
-    host.Vm { fd, kvm, nested: false, cpus: config.cpus, smt: config.smt }
+    let page_size = on(.CreateVm, try KvmSys.ioctl(kvm, KVM_GET_VCPU_MMAP_SIZE, 0))?.to_u64()
+    host.Vm { fd, kvm, nested: false, cpus: config.cpus, smt: config.smt, page_size }
 }
 
 priv fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error } {
@@ -154,8 +164,7 @@ priv fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.Ram
 /// Creates a vCPU and maps the page on which KVM describes its exits.
 priv fn open_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error } {
     let fd = on(.CreateCpu, try KvmSys.ioctl(vm.fd, KVM_CREATE_VCPU, index))?
-    let size = on(.CreateCpu, try KvmSys.ioctl(vm.kvm, KVM_GET_VCPU_MMAP_SIZE, 0))?
-    let page = on(.CreateCpu, try host.RamSys.mmap(0, size.to_u64(), 3, 1, fd, 0))?
+    let page = on(.CreateCpu, try host.RamSys.mmap(0, vm.page_size, 3, 1, fd, 0))?
     host.Cpu { index, id: fd.to_u64(), page: page.to_u64() }
 }
 
@@ -165,6 +174,8 @@ priv fn create_gic(vm: host.Vm, _cpus: u64) needs { KvmSys, host.RamSys } fails 
     let device: [u64; 2] = [DEVICE_VGIC_V3, 0]
     let _ = on(.CreateGic, try KvmSys.ioctl_out(vm.fd, KVM_CREATE_DEVICE, mut device))?
     let gic = (device[0] >> 32).to_i32()
+    // The device itself lives as long as the VM.
+    defer { let _ = KvmSys.close(gic) }
     gic_attr(gic, VGIC_ADDR, VGIC_ADDR_DIST, vmm.layout.GIC_DIST)?
     gic_attr(gic, VGIC_ADDR, VGIC_ADDR_REDIST, vmm.layout.GIC_REDIST)?
     gic_attr(gic, VGIC_NR_IRQS, 0, 128)?

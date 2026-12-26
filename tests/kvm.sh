@@ -17,11 +17,11 @@ call() { rm -f /guest/v.sock; { vsock call /guest/v.sock 1000000 8 70 && echo "[
 for n in 1 2; do
   sed -i "s/SERIAL/$serial/" /guest/vm$n.json
   call "bloodvm $n"
-  timeout 20 bloodvm --no-api --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |^bloodvm|guest done|anic' | sed "s/^/[bloodvm $n] /"
+  timeout 20 bloodvm --no-api --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |^bloodvm|guest done|anic|crash|exit_code' | sed "s/^/[bloodvm $n] /"
   call "firecracker $n"
   timeout 20 firecracker --no-api --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |guest done|anic|rror' | sed "s/^/[firecracker $n] /"
 done
 S
 tools/nested/run.sh "$work/script" 50 guest/test-initrd="$work/initrd" guest/vm1.json="$work/vm1.json" guest/vm2.json="$work/vm2.json" guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" bin/vsock=.build/vsock-guest > "$work/out"
 cat "$work/out"
-grep -c 'bloodvm.*guest done' "$work/out" | grep -qx 2 && ! grep -q 'bloodvm.*not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }
+grep -c 'bloodvm.*guest done' "$work/out" | grep -qx 2 && [ "$(grep -c 'bloodvm.*exit_code=0' "$work/out")" = 2 ] && ! grep -qE 'bloodvm.*(not ok|crash|forbidden)' "$work/out" && echo PASS || { echo FAIL; exit 1; }

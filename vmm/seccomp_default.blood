@@ -21,6 +21,8 @@ const SIGABRT: u64 = 6
 /// The signal `host.kvm` kicks a vCPU with.
 const SIGUSR1: u64 = 10
 
+const O_CREAT: u64 = 0x40
+const F_SETFD: u64 = 2
 const F_GETFL: u64 = 3
 const F_SETFL: u64 = 4
 const AF_UNIX: u64 = 1
@@ -41,6 +43,9 @@ pub fn vmm_filter(arch: Arch) -> Filter {
     f.allow_values("ioctl", 1, [KVM_IRQ_LINE, TUNSETOFFLOAD, KVM_SET_USER_MEMORY_REGION])
     for name in DEVICE_IO { f.allow(name) }
     f.allow_sockets(arch)
+    // `PATCH /drives` opens the new image; no file is ever created.
+    f.filter.push(Rule { syscall: "openat", args: .Some([Condition { index: 2, width: .Dword, op: .MaskedEq(O_CREAT), val: 0 }]) })
+    f.allow("fstat")
     // Interrupts a vCPU; at shutdown the vCPU threads are joined.
     f.allow_values("tkill", 1, [SIGUSR1, SIGABRT])
     f
@@ -79,7 +84,7 @@ priv fn allowing(arch: Arch) -> Filter {
 /// What vsock needs to accept and make connections: Unix sockets and nothing else.
 priv fn Filter.allow_sockets(mut f: Filter, arch: Arch) {
     f.allow_values("socket", 0, [AF_UNIX])
-    f.allow_values("fcntl", 1, [F_GETFL, F_SETFL])
+    f.allow_values("fcntl", 1, [F_SETFD, F_GETFL, F_SETFL])
     for name in ["connect", "accept4", "close", "epoll_ctl", "epoll_pwait", "uname", "getpid"] { f.allow(name) }
     if arch == .X86_64 { f.allow("epoll_wait") }
 }

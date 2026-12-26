@@ -119,8 +119,9 @@ pub fn Crew.hear(c: Crew) -> Event needs { host.PipeSys } {
 /// Ends every vCPU thread and waits for them.
 pub fn Crew.dismiss(move c: Crew) needs { host.PipeSys, host.Hypervisor } {
     c.order(STOP)
-    let Crew { inboxes, reports, threads, .. } = move c
+    let Crew { vm, inboxes, kicks, reports, threads } = move c
     Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+    for one in kicks { if one is .Some(kick) { host.Hypervisor.forget(vm, kick) } }
     for inbox in inboxes { inbox.close() }
     reports.close()
 }
@@ -175,6 +176,7 @@ priv fn cpu_thread(s: Seat, siblings: [host.Pipe], move devices: Board) needs { 
 /// if this thread was told to stop.
 priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board) -> Option<Stop> needs { host.Hypervisor, host.PipeSys, host.seccomp.SeccompSys, DeviceHost } fails { host.Error } {
     let cpu = host.Hypervisor.create_cpu(s.vm, s.index)?
+    defer host.Hypervisor.close_cpu(cpu)
     let kick = host.Hypervisor.kick_handle(cpu)
     if (try s.filter.install()) is .Err(e) { fail host.Error { op: .Seccomp, code: e.code.to_i64() } }
     s.reports.send(host.Message { tag: CREATED | s.index << 32, a: kick.a, b: kick.b })

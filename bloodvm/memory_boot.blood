@@ -45,6 +45,11 @@ pub fn Extras.open(mut x: Extras, c: vmm.pmem.Config) -> vmm.pmem.Pmem needs { s
     vmm.pmem.Pmem { file: vmm.DiskId { id: fd.to_u32() }, at, size }
 }
 
+pub fn Extras.unmap(x: Extras) needs { host.RamSys } {
+    for f in x.files { f.memory.unmap() }
+    if x.hotplug is .Some(r) { r.unmap() }
+}
+
 /// Shows the guest its persistent memory and returns `ram` with the memory
 /// devices may use added.
 pub fn Extras.show(x: Extras, vm: host.Vm, ram: host.Memory) -> host.Memory needs { host.Hypervisor } fails { host.Error } {

@@ -98,6 +98,21 @@ pub fn Board.release(move b: Board) {
     Vec.drain_with(move vsocks) { move one => std.sync.Shared.release_mutex(move one) }
 }
 
+/// Closes what the devices have open. The guest must be gone.
+pub fn Board.close_files(b: Board) needs { host.PipeSys } {
+    let open: Vec<i32> = b.doorbells.clone()
+    for one in b.blocks { open.push(std.sync.Shared.with_mutex(one) { mut p => p.model.disk.id.to_i32() }) }
+    for one in b.nets { open.push(std.sync.Shared.with_mutex(one) { mut p => p.model.tap.id.to_i32() }) }
+    for one in b.memory.pmems { open.push(std.sync.Shared.with_mutex(one) { mut p => p.model.file.id.to_i32() }) }
+    for one in b.vsocks {
+        let hub = std.sync.Shared.with_mutex(one) { mut p => p.model.hub }
+        open.push(hub.listener.id.to_i32())
+        open.push(hub.queue.to_i32())
+    }
+    b.agenda.bell.close()
+    for fd in open { if fd >= 0 { let _ = host.PipeSys.close(fd) } }
+}
+
 /// The keyboard controller's data port, as x86 guests' port accesses are reported.
 const KEYBOARD: u64 = vmm.x86.PORTS + vmm.x86.KEYBOARD
 

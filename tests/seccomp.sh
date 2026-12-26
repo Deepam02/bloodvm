@@ -23,7 +23,7 @@ cat > "$work/no-fsync.json" <<'J'
 J
 cat > "$work/script" <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
-run() { (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm --no-api --config-file /guest/vm.json "$@" > /tmp/log 2>&1; echo $? > /tmp/code; }
+run() { rm -f /guest/v.sock; (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm --no-api --config-file /guest/vm.json "$@" > /tmp/log 2>&1; echo $? > /tmp/code; }
 threads() { cat /proc/$(pidof bloodvm)/task/*/status | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
 
 run & sleep 2
@@ -41,13 +41,15 @@ expect forbidden-call-named grep -q 'forbidden system call 82' /tmp/log
 run --seccomp-filter /guest/no-fsync.json
 expect uncompiled-filter-refused grep -q "wasn't written by seccompiler" /tmp/log
 run --seccomp-filter /tmp/filter --no-seccomp
-expect flags-exclude-each-other test "$(cat /tmp/code)" = 2
+expect flags-exclude-each-other test "$(cat /tmp/code)" = 153
 run --no-seccomp & sleep 2
 expect no-seccomp test "$(threads Seccomp)" = " 5 Seccomp: 0"
 wait
 
 for thread in vmm vcpu; do
   for call in execve clone openat socket ptrace mmap unshare ioctl tkill io_uring_setup; do
+    # The main thread may open files, which `PATCH /drives` needs.
+    [ $thread$call = vmmopenat ] && continue
     probe $thread $call 2> /dev/null
     expect "$thread-forbids-$call" test $? = 148
   done

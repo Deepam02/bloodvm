@@ -37,7 +37,7 @@ pub struct VmConfig {
 
 /// A created VM. Linux names it by descriptors; the framework has one VM per process.
 @derive(Copy)
-pub struct Vm { pub fd: i32 = -1, pub kvm: i32 = -1, pub nested: bool = false, pub cpus: u64 = 1, pub smt: bool = false }
+pub struct Vm { pub fd: i32 = -1, pub kvm: i32 = -1, pub nested: bool = false, pub cpus: u64 = 1, pub smt: bool = false, pub page_size: u64 = 0 }
 
 /// Memory the guest reaches at `guest`. Linux knows each piece by its `id`.
 @derive(Copy)
@@ -50,6 +50,12 @@ pub struct Kick { pub a: u64, pub b: u64 }
 pub shareable service Hypervisor {
     fn create_vm(config: VmConfig) -> Vm fails { Error, vmm.BadAddress }
     fn create_cpu(vm: Vm, index: u64) -> Cpu fails { Error }
+    /// Ends a vCPU, on its own thread. It may still be kicked.
+    fn close_cpu(cpu: Cpu) -> ()
+    /// Frees what kicking the vCPU needed. Its thread must be gone.
+    fn forget(vm: Vm, who: Kick) -> ()
+    /// Ends a VM whose vCPUs are closed. Its memory may be unmapped afterwards.
+    fn close_vm(vm: Vm) -> ()
     /// Completes the VM once every vCPU exists.
     fn finish_vm(vm: Vm, cpus: u64) -> () fails { Error }
     /// Points a vCPU at `entry` with `context` in its first argument register.

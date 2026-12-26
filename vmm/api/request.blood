@@ -76,6 +76,16 @@ pub fn Action.phase(a: Action) -> Phase {
     }
 }
 
+/// Whether the action, before the start, changes the VM that will be built.
+pub fn Action.shapes_vm(a: Action) -> bool {
+    match a {
+        .SetMachine { .. } | .PatchMachine { .. } | .SetBootSource { .. } | .SetDrive { .. } | .SetNetwork { .. } | .SetPmem { .. } => true
+        .SetEntropy { .. } | .SetSerial { .. } | .SetVsock { .. } | .SetBalloon { .. } | .SetMemoryHotplug { .. } | .SetCpuConfig { .. } => true
+        .SetMmdsConfig { .. } => true
+        _ => false
+    }
+}
+
 /// Refuses an action that comes too early or too late.
 pub fn Action.check_phase(a: Action, started: bool) fails { Refused } {
     match a.phase() {

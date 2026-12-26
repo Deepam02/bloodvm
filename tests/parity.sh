@@ -16,6 +16,7 @@ for vmm in bloodvm firecracker; do
   $vmm --api-sock $sock --id my-vm --log-path /tmp/$vmm/log --show-level --boot-timer < /dev/null > stdout 2>&1 & pid=$!
   usleep 300000
   . /guest/api-requests
+  grep -a forbidden stdout | sed "s|^|$vmm |"
   # The guest reacts to the power button, reports and powers off.
   for _ in $(seq 50); do kill -0 $pid 2>/dev/null || break; usleep 100000; done
   wait $pid; echo "$vmm exit status $?"

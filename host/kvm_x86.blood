@@ -54,6 +54,9 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
         prepare_cpu(vm, cpu)?
         cpu
     }
+    fn close_cpu(cpu: host.Cpu) -> () { let _ = KvmSys.close(cpu.id.to_i32()) }
+    fn forget(vm: host.Vm, who: host.Kick) -> () { let _ = try host.RamSys.munmap(who.b, vm.page_size) }
+    fn close_vm(vm: host.Vm) -> () { close_vm(vm) }
     fn finish_vm(_vm: host.Vm, _cpus: u64) -> () fails { host.Error } {}
     fn start(_vm: host.Vm, cpu: host.Cpu, entry: u64, context: u64) -> () fails { host.Error } {
         let protocol = vmm.x86.protocol_of(context)

@@ -46,6 +46,7 @@ priv fn app() -> u8 needs { Host, std.sys.Env } {
 /// Brings up one microVM, from the file or through the API, and runs it.
 priv fn serve(mut c: Control, filters: host.seccomp.Filters, o: Options) -> u8 needs { Host } {
     if o.config_file is .Some(path) {
+        c.from_file = true
         try { c.load(std.sys.Fs.read_text(path)?)? } catch {
             vmm.api.Refused { why, .. } => return refuse(why, EXIT_FAILED)
             std.Malformed { .. } => return refuse("the configuration isn't UTF-8", EXIT_FAILED)
@@ -53,20 +54,27 @@ priv fn serve(mut c: Control, filters: host.seccomp.Filters, o: Options) -> u8 n
         }
     }
     loop {
-        if o.config_file is .None { c.await_start() }
+        // Without a client waiting, this builds the VM ahead of the start.
+        if !c.is_wanted() { let _ = c.await_start(false) }
         try {
-            let stop = start(mut c, filters, o.nested)?
+            let .Some(stop) = start(mut c, filters, o.nested)? else { continue }
             c.log("Vmm is stopping.")
             c.flush_metrics()
             return if stop is .Failed { .. } { EXIT_FAILED } else { 0 }
         } catch {
-            vmm.api.Refused { why, .. } => if !c.start_failed(why) { return refuse(why, EXIT_FAILED) }
+            vmm.api.Refused { why, .. } => {
+                if c.from_file { return refuse(why, EXIT_FAILED) }
+                // The start tries again and reports what is wrong.
+                c.hopeless = true
+                c.start_failed(why)
+            }
         }
     }
 }
 
-/// Runs the microVM, and says in words why it couldn't.
-priv fn start(mut c: Control, filters: host.seccomp.Filters, nested: bool) -> Stop needs { Host } fails { vmm.api.Refused } {
+/// Runs the microVM, or returns `.None` if its configuration changed before it
+/// started. Says in words why it couldn't.
+priv fn start(mut c: Control, filters: host.seccomp.Filters, nested: bool) -> Option<Stop> needs { Host } fails { vmm.api.Refused } {
     let why = try { return run_vm(mut c, filters, nested)? } catch {
         std.sys.IoError { path, kind, .. } => "$path: ${kind.message()}"
         std.os.Errno { code } => "the host refused with errno $code"
