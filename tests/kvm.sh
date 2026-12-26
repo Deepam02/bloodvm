@@ -8,7 +8,9 @@ python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys
   dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init
 for n in 1 2; do python3 -I tests/config.py "$work" /guest/Image /guest/test-initrd $n /guest > "$work/vm$n.json"; done
 cat > "$work/script" <<'S'
+serial=$(stat -c '%d0%i' /guest/disk.img | cut -c1-20)
 for n in 1 2; do
+  sed -i "s/SERIAL/$serial/" /guest/vm$n.json
   timeout 20 bloodvm --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |^bloodvm|guest done|anic' | sed "s/^/[bloodvm $n] /"
   timeout 20 firecracker --no-api --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |guest done|anic|rror' | sed "s/^/[firecracker $n] /"
 done

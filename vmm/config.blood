@@ -6,6 +6,7 @@ namespace vmm.config
 pub struct Config {
     @std.Json(rename: "boot-source") pub boot_source: BootSource
     pub drives: Vec<Drive> = []
+    @std.Json(rename: "network-interfaces") pub network: Vec<NetworkInterface> = []
     @std.Json(rename: "machine-config") pub machine: Machine = Machine {}
     pub entropy: Option<Entropy> = .None
 }
@@ -27,6 +28,7 @@ pub struct Drive {
     pub partuuid: Option<str> = .None
     pub is_read_only: Option<bool> = .None
     pub cache_type: Option<str> = .None
+    pub rate_limiter: Option<RateLimiter> = .None
 }
 
 @derive(std.Json)
@@ -38,4 +40,6 @@ pub struct Machine {
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-pub struct Entropy {}
+pub struct Entropy {
+    pub rate_limiter: Option<RateLimiter> = .None
+}

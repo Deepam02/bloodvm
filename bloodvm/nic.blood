@@ -1,0 +1,74 @@
+/// Network interfaces on the board.
+namespace bloodvm
+
+pub fn Board.add_net(mut b: Board, move model: vmm.net.Net) {
+    let device = vmm.virtio.Device.new(vmm.virtio.ID_NET, b.next_line(), model.features(), model.config(), [256, 256])
+    b.slots.push(.Net { index: b.nets.len() })
+    b.agenda.add_slot()
+    b.nets.push_linear(std.sync.Shared.new_mutex(Part { device, model }))
+    b.doorbells.push(-1)
+}
+
+/// Has the guest's queue notifications wake the main thread, which does all
+/// network work. Frames then go out in batches while the guest runs on, where
+/// a vCPU would leave the guest for each one.
+pub fn Board.connect_doorbells(mut b: Board, vm: host.Vm) needs { host.Hypervisor } fails { host.Error } {
+    for i in 0..b.slots.len() {
+        if b.slots[i] is .Net { index } {
+            let at = b.places.virtio + i * vmm.layout.MMIO_SLOT + vmm.virtio.NOTIFY
+            b.doorbells[index] = host.Hypervisor.doorbell(vm, at)?
+        }
+    }
+}
+
+/// Builds the model of one configured interface.
+pub fn open_net(c: vmm.config.NetworkInterface) -> vmm.net.Net needs { host.TapSys } fails { host.TapOpenError, vmm.config.NetworkError } {
+    let now = std.perf.now_ns()
+    let mac: Option<[u8; 6]> = .None
+    if c.guest_mac is .Some(text) { mac = .Some(vmm.config.parse_mac(text)?) }
+    let net = vmm.net.Net.new(host.open_tap(c.host_dev_name)?, mac, c.mtu.map { move m => m.to_u16() })
+    net.rx_limiter = vmm.RateLimiter.new(c.rx_rate_limiter, now)
+    net.tx_limiter = vmm.RateLimiter.new(c.tx_rate_limiter, now)
+    net
+}
+
+priv bundle NetHost = { vmm.Ram, vmm.Irq, vmm.Tap, vmm.Clock }
+
+priv fn store_net(mut p: Part<vmm.net.Net>, reg: u64, size: u8, value: u64) needs { NetHost } {
+    match p.device.store(reg, size, value) {
+        .Activate => {
+            if (try vmm.Tap.set_offloads(p.model.tap, vmm.net.offloads(p.device.acked))) is .Err(_) { p.device.stop() }
+        }
+        .Reset => p.model.reset()
+        _ => {}
+    }
+}
+
+priv fn tend_net(mut p: Part<vmm.net.Net>, bell: i32) needs { NetHost, host.PipeSys } {
+    // Emptied before the queues are looked at, so no later ring is lost.
+    let rings: [u8; 8] = [0; 8]
+    let _ = try host.PipeSys.read(bell, mut rings)
+    if !p.model.tx_limiter.is_blocked() { transmit(mut p.device, mut p.model) }
+    receive(mut p.device, mut p.model)
+}
+
+/// MMDS plugs in here: it answers a frame by returning true for it, and hands
+/// its own frames to `receive`, to be called after a frame was taken.
+priv fn transmit(mut d: vmm.virtio.Device, mut n: vmm.net.Net) needs { NetHost } {
+    d.serve(vmm.net.TX) { mut q => try { n.transmit(mut q, { _ => false })?; false } }
+}
+
+priv fn receive(mut d: vmm.virtio.Device, mut n: vmm.net.Net) needs { NetHost } {
+    let accepted = d.acked
+    d.serve(vmm.net.RX) { mut q => try { n.receive(mut q, accepted, { => .None })?; false } }
+}
+
+priv fn net_errand(p: Part<vmm.net.Net>, bell: i32) -> Errand {
+    if !p.device.is_active() { return Errand {} }
+    let tap = if p.model.wants_frames() { p.model.tap.id.to_i32() } else { -1 }
+    let at = if p.model.unsent { 0 } else { std.num.min(due(p.model.rx_limiter), due(p.model.tx_limiter)) }
+    Errand { at, fds: [tap, bell] }
+}
+
+/// When a limited queue must be served again.
+priv fn due(l: vmm.RateLimiter) -> u64 { if l.blocked_until == 0 { std.u64.MAX } else { l.blocked_until } }

@@ -1,3 +1,4 @@
-.toolchain/
-.assets/
-.build/
+.toolchain
+.assets
+.build
+__pycache__

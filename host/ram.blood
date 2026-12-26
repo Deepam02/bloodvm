@@ -4,13 +4,13 @@ namespace host
 pub const PROT_READ: i32 = 1
 pub const PROT_WRITE: i32 = 2
 const MAP_PRIVATE: i32 = 0x02
-const MAP_FIXED: i32 = 0x10
 
 /// Bulk copies reuse libc: with Blood's slice ABI, `memcpy(dst, src[])` and
 /// `bcopy(src, dst[])` have exactly C's argument order.
 pub shareable extern service RamSys {
     fn mmap(at: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> i64 fails { std.os.Errno } = "mmap";
     fn munmap(at: u64, len: u64) -> i32 fails { std.os.Errno } = "munmap";
+    fn pread(fd: i32, at: u64, len: u64, off: i64) -> i64 fails { std.os.Errno } = "pread";
     fn copy_in(dst: u64, src: [u8]) -> u64 = "memcpy";
     fn copy_out(src: u64, mut dst: [u8]) = "bcopy";
     fn load16(at: u64) -> u16 = "host_load16";
@@ -99,16 +99,20 @@ pub fn Region.host(r: Region, at: u64, len: u64) -> u64 fails { vmm.BadAddress }
     r.base + (at - r.guest)
 }
 
-/// Shows the first `len` bytes of the file open as `fd` at guest address `at`,
-/// copy-on-write. The page cache backs every page the guest only reads, so
-/// loading costs no copy and VMs booted from one file share its memory.
-pub fn Region.overlay(r: Region, at: u64, fd: i32, len: u64) needs { RamSys } fails { vmm.BadAddress, std.os.Errno } {
-    show_file(r.host(at, len)?, fd, 0, len)?
-}
-
-/// Maps `len` bytes of a file over this process's memory at `to`, copy-on-write.
-priv fn show_file(to: u64, fd: i32, from: u64, len: u64) needs { RamSys } fails { std.os.Errno } {
-    let _ = RamSys.mmap(to, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, from.to_i64())?
+/// Reads the first `len` bytes of the file open as `fd` into guest memory at
+/// `at`. Mapping the file instead looks cheaper but made guests boot eight times
+/// slower on nested KVM, and truncating the file would have killed the VM.
+pub fn Region.fill(r: Region, at: u64, fd: i32, len: u64) needs { RamSys } fails { vmm.BadAddress, std.os.Errno } {
+    let to = r.host(at, len)?
+    let done: u64 = 0
+    while done < len {
+        match try RamSys.pread(fd, to + done, len - done, done.to_i64()) {
+            .Ok(n) if n > 0 => { done += n.to_u64() }
+            // The file shrank since its size was read.
+            .Ok(_) => fail std.os.Errno { code: std.os.EIO }
+            .Err(e) => if e.code != std.os.EINTR { fail e }
+        }
+    }
 }
 
 /// All memory a device may reach: up to `MAX_REGIONS` ranges, unused ones empty.

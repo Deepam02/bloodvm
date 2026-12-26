@@ -71,3 +71,13 @@ priv fn vectors(m: Memory, segments: [vmm.virtio.Segment]) -> Vec<u64> fails { v
     }
     out
 }
+
+/// The serial number the guest sees on a disk: its device, special device and
+/// inode numbers run together, as kvmtool and Firecracker do. Empty if the host
+/// won't say.
+pub fn disk_serial(file: std.os.Fd) -> str needs { std.os.Libc } {
+    try {
+        let s = file.fstat()?
+        "${std.sys.stat_dev(s)}${std.sys.stat_rdev(s)}${std.sys.stat_ino(s)}"
+    } catch { std.os.Errno { .. } => "" }
+}

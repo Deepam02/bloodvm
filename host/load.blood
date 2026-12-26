@@ -2,15 +2,10 @@
 namespace host
 
 /// The page size of every x86-64 host.
-const PAGE: u64 = 4096
-
 /// Puts `p` in guest memory: exactly its bytes, whatever surrounds them in the
-/// file. Whole pages are mapped copy-on-write if the file's layout allows it.
+/// file.
 pub fn Memory.load(m: Memory, fd: i32, p: vmm.x86.Piece) needs { RamSys, IoSys } fails { vmm.BadAddress, vmm.DiskError, std.os.Errno } {
-    let to = m.host(p.at, p.len)?
-    let mapped = if p.at % PAGE == 0 && p.from % PAGE == 0 { p.len - p.len % PAGE } else { 0 }
-    if mapped > 0 { show_file(to, fd, p.from, mapped)? }
-    let done = mapped
+    let done: u64 = 0
     while done < p.len {
         let n = std.num.min(p.len - done, 1 << 30)
         move_all(m, fd, p.from + done, [vmm.virtio.Segment { at: p.at + done, len: n.to_u32() }], false)?

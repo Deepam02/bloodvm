@@ -85,6 +85,7 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
     fn kick(who: host.Kick) -> () { let _ = HvfSys.hv_vcpus_exit([who.a]) }
     fn complete_read(cpu: host.Cpu, value: u64) -> () fails { host.Error } { cpu.finish_load(value)? }
     fn starts_cpus() -> bool { false }
+    fn doorbell(_vm: host.Vm, _at: u64) -> i32 fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
     fn raise(_vm: host.Vm, line: u32) -> () {
         let _ = HvfSys.hv_gic_set_spi(vmm.layout.SPI_BASE + line, true)
         let _ = HvfSys.hv_gic_set_spi(vmm.layout.SPI_BASE + line, false)

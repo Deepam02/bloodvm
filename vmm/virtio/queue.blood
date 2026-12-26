@@ -91,12 +91,28 @@ pub fn Queue.undo_pop(mut q: Queue) { q.next_avail = q.next_avail.wrapping_sub(1
 
 /// Returns request `head` to the driver with `written` bytes filled in.
 pub fn Queue.push(mut q: Queue, head: u16, written: u32) needs { vmm.Ram } fails { Broken } {
+    q.fill(0, head, written)?
+    q.publish(1)?
+}
+
+/// Writes the used entry `ahead` places past the last published one. The
+/// driver sees it after `publish`.
+pub fn Queue.fill(q: Queue, ahead: u16, head: u16, written: u32) needs { vmm.Ram } fails { Broken } {
     try {
-        let slot = (q.next_used & (q.size - 1)).to_u64()
+        let slot = (q.next_used.wrapping_add(ahead) & (q.size - 1)).to_u64()
         vmm.Ram.store32(at(q.used, 4 + slot * 8)?, head.to_u32())?
         vmm.Ram.store32(at(q.used, 8 + slot * 8)?, written)?
-        q.next_used = q.next_used.wrapping_add(1)
-        // A release store: the driver sees the entry before the index.
+    } catch {
+        vmm.BadAddress { at, len } => fail Broken.Address { at, len }
+        e => fail e
+    }
+}
+
+/// Shows the driver the next `count` used entries, all at once.
+pub fn Queue.publish(mut q: Queue, count: u16) needs { vmm.Ram } fails { Broken } {
+    try {
+        q.next_used = q.next_used.wrapping_add(count)
+        // A release store: the driver sees the entries before the index.
         vmm.Ram.store16(at(q.used, 2)?, q.next_used)?
     } catch {
         vmm.BadAddress { at, len } => fail Broken.Address { at, len }

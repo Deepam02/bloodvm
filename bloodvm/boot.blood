@@ -7,9 +7,9 @@ pub enum BootError { BadConfig { why: str } }
 const DEFAULT_BOOT_ARGS: str = "reboot=k panic=1 nomodule swiotlb=noforce console=ttyS0"
 
 /// Every service a running VM needs from the process.
-pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, host.RamSys, host.IoSys, host.PipeSys, host.seccomp.SeccompSys, host.Hypervisor }
+pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, host.RamSys, host.IoSys, host.PipeSys, host.TapSys, std.os.Libc, host.seccomp.SeccompSys, host.Hypervisor }
 
-pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool) -> Stop needs { Host } fails { BootError, vmm.BadAddress, host.Error, std.sys.IoError, std.os.Errno, vmm.image.Error } {
+pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool) -> Stop needs { Host } fails { BootError, vmm.BadAddress, host.Error, std.sys.IoError, std.os.Errno, vmm.image.Error, vmm.config.NetworkError, vmm.config.DriveError, host.TapOpenError } {
     let started = std.perf.now_ns()
     let cpus = c.machine.vcpu_count
     if cpus == 0 || cpus > 32 { fail BootError.BadConfig { why: "vcpu_count must be 1 to 32" } }
@@ -32,7 +32,7 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool)
         let header = std.bytes.Bytes.new()
         let _ = std.sys.Fs.read_at(kernel, 0, vmm.image.HEADER_SIZE, mut header)?
         let place = vmm.image.place(header.view_of(), kernel_size, vmm.layout.DRAM_START, ram_size)?
-        ram.overlay(place.load, kernel.borrow().raw_fd(), kernel_size)?
+        ram.fill(place.load, kernel.borrow().raw_fd(), kernel_size)?
         entry = place.load
         fdt_at = vmm.layout.DRAM_START + ram_size - vmm.layout.FDT_MAX_SIZE
     }
@@ -42,40 +42,46 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool)
         defer std.sys.Fs.close_quiet(move file)
         let size = std.sys.Fs.size(file)?
         if size > ram.size / 2 { fail BootError.BadConfig { why: "the initrd doesn't fit in guest memory" } }
-        // Aligned for the largest page size arm64 has, so it can be mapped too.
         let at = (fdt_at - size) & ~0xffff
-        ram.overlay(at, file.borrow().raw_fd(), size)?
+        ram.fill(at, file.borrow().raw_fd(), size)?
         initrd = .Some((at, size))
     }
 
-    let board = Board.new(if x86 { vmm.Places.x86() } else { vmm.Places.arm64() })
+    let board = Board.new(if x86 { vmm.Places.x86() } else { vmm.Places.arm64() })?
     defer board.release()
     let args = (c.boot_source.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
-    for d in c.drives {
+    let drives: Vec<vmm.config.Drive> = []
+    for d in c.drives { vmm.config.add_drive(mut drives, d.clone())? }
+    for d in drives {
         let path = d.path_on_host ?? ""
         let read_only = d.is_read_only ?? false
         let file = std.sys.Fs.open(path, if read_only { .Read } else { .ReadWrite })?
         // The disk stays open as long as the process.
         let size = try std.sys.Fs.size(file)
+        let id = host.disk_serial(file)
         let fd = std.os.into_raw(move file)
         let model = vmm.block.Block {
             disk: vmm.DiskId { id: fd.to_u32() }
             size: size?
             read_only
             writeback: (d.cache_type ?? "Unsafe") == "Writeback"
-            id: d.drive_id.clone()
+            id
         }
-        if d.is_root_device { args.push(" root=/dev/vda${if read_only { " ro" } else { " rw" }}") }
-        board.add_block(model)
+        if d.is_root_device { args.push(d.root_args()) }
+        board.add_block(model, vmm.RateLimiter.new(d.rate_limiter, std.perf.now_ns()))
     }
-    if c.entropy is .Some(_) { board.add_rng() }
+    let interfaces: Vec<vmm.config.NetworkInterface> = []
+    for n in c.network { vmm.config.add_interface(mut interfaces, n.clone())? }
+    for n in interfaces { board.add_net(open_net(n)?) }
+    if c.entropy is .Some(e) { board.add_rng(vmm.RateLimiter.new(e.rate_limiter, std.perf.now_ns())) }
 
     let seed: [u8; 64] = [0; 64]
     let random = std.sys.Random.bytes(64)?
     for i in 0..64 { seed[i] = random[i] }
     let memory = if x86 { with_x86_high_memory(host.Memory.new(ram), ram_size)? } else { host.Memory.new(ram) }
     let vm = host.Hypervisor.create_vm(host.VmConfig { ram: memory, cpus, nested })?
-    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm) } {
+    board.connect_doorbells(vm)?
+    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Clock.Monotonic } {
         let context = match x86_kernel {
             .Some(k) => {
                 entry = k.entry
@@ -99,15 +105,22 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool)
 }
 
 /// Serves everything that happens outside the guest until the VM stops.
-priv fn attend(board: Board, crew: Crew) -> Stop needs { host.PipeSys, vmm.Irq } {
+priv fn attend(board: Board, crew: Crew) -> Stop needs { DeviceHost } {
     let typing = true
     loop {
         // `poll` ignores a negative descriptor.
-        let ready = host.wait_readable([crew.reports.out, if typing { 0 } else { -1 }], -1)
+        let errands = board.agenda.errands()
+        let fds: Vec<i32> = [crew.reports.out, if typing { 0 } else { -1 }, board.agenda.bell.out]
+        let own = fds.len()
+        for e in errands { for fd in e.fds { fds.push(fd) } }
+        let ready = host.wait_readable(fds, wait_time(errands))
         if ready[0] {
             if crew.ended() is .Some(why) { return why }
         }
         if ready[1] { typing = type_from_stdin(board) }
+        if ready[2] { board.agenda.hush() }
+        let now = std.perf.now_ns()
+        for i in 0..errands.len() { if ready[own + 2 * i] || ready[own + 2 * i + 1] || errands[i].at <= now { board.tend(i) } }
     }
 }
 

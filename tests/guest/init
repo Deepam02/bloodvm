@@ -17,7 +17,7 @@ if [ -n "$(arg t.disk)" ]; then
   echo 3 > /proc/sys/vm/drop_caches
   dd if=/dev/vda of=/back.bin bs=64k skip=1 count=32 2>/dev/null
   check disk-write-read cmp /tmp.bin /back.bin
-  check disk-serial test "$(cat /sys/block/vda/serial)" = data
+  check disk-serial test "$(cat /sys/block/vda/serial)" = "$(arg t.serial)"
 fi
 if [ -e /sys/class/misc/hw_random/rng_available ]; then
   check rng-present grep -q virtio /sys/class/misc/hw_random/rng_available

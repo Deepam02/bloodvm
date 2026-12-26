@@ -8,7 +8,7 @@ namespace host
 pub struct Error { pub op: Op, pub code: i64 }
 
 @derive(Copy, Eq, Show)
-pub enum Op { OpenHypervisor, CreateVm, MapMemory, CreateGic, CreateIrqChip, CreateCpu, SetCpuid, SetRegister, GetRegister, Run, Seccomp, UnhandledExit }
+pub enum Op { OpenHypervisor, CreateVm, MapMemory, CreateGic, CreateIrqChip, CreateCpu, SetCpuid, SetRegister, GetRegister, Run, Seccomp, UnhandledExit, Doorbell }
 
 /// One vCPU, used only by the thread that created it.
 pub struct Cpu {
@@ -60,6 +60,9 @@ pub shareable service Hypervisor {
     /// Whether the hypervisor itself starts vCPUs the guest turns on. If not,
     /// `run` returns `StartCpu`.
     fn starts_cpus() -> bool
+    /// A new descriptor that turns readable whenever the guest stores 32 bits at
+    /// `at`, which no longer stops the vCPU. Only `host.kvm` supports it.
+    fn doorbell(vm: Vm, at: u64) -> i32 fails { Error }
 }
 
 pub layer vmm.Irq.Vm(vm: Vm): vmm.Irq needs { Hypervisor } {

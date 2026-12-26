@@ -78,12 +78,14 @@ pub fn Device.serve(mut d: Device, index: u64, serve: |mut Queue| -> Result<bool
         }
         if d.queues[index].should_interrupt()? { d.signal(INTERRUPT_QUEUE) }
     } catch {
-        // Virtio 1.2, 2.1.2: the device stops until the driver resets it.
-        _ => {
-            d.status |= NEEDS_RESET
-            d.signal(INTERRUPT_CONFIG)
-        }
+        _ => d.stop()
     }
+}
+
+/// Stops the device until the driver resets it (virtio 1.2, 2.1.2).
+pub fn Device.stop(mut d: Device) needs { vmm.Irq } {
+    d.status |= NEEDS_RESET
+    d.signal(INTERRUPT_CONFIG)
 }
 
 /// Replaces configuration space and tells the driver.

@@ -2,11 +2,11 @@
 namespace bloodvm
 
 /// A virtio device and the model behind it.
-pub struct Part<M> { pub device: vmm.virtio.Device, pub model: M }
+pub struct Part<M> { pub device: vmm.virtio.Device, pub model: M, pub limiter: vmm.RateLimiter = vmm.RateLimiter.none() }
 
 /// Which device answers in each virtio slot.
 @derive(Copy)
-pub enum Slot { Block { index: u64 }, Rng }
+pub enum Slot { Block { index: u64 }, Net { index: u64 }, Rng }
 
 /// A handle to the devices. Each thread owns one, made by `share`. Every device
 /// has its own lock, so a vCPU doing disk I/O never holds up another device.
@@ -16,45 +16,61 @@ pub linear struct Board {
     pub slots: Vec<Slot>
     pub uart: std.sync.Shared<std.sync.Mutex<vmm.serial.Uart>>
     pub blocks: Vec<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>
-    pub rng: std.sync.Shared<std.sync.Mutex<vmm.virtio.Device>>
+    pub nets: Vec<std.sync.Shared<std.sync.Mutex<Part<vmm.net.Net>>>>
+    pub rng: std.sync.Shared<std.sync.Mutex<Part<()>>>
+    /// What each network device's guest driver rings, by index in `nets`.
+    pub doorbells: Vec<i32>
+    pub agenda: Agenda
     /// Only x86 guests can reach this one.
     pub keyboard: std.sync.Shared<std.sync.Mutex<vmm.x86.Keyboard>>
 }
 
-pub fn Board.new(places: vmm.Places) -> Board {
+pub fn Board.new(places: vmm.Places) -> Board needs { host.PipeSys } fails { std.os.Errno } {
     Board {
         places
+        agenda: Agenda.new(places.virtio_irq)?
+        doorbells: []
         slots: []
         uart: std.sync.Shared.new_mutex(vmm.serial.Uart.new())
         blocks: Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>()
-        rng: std.sync.Shared.new_mutex(vmm.virtio.Device.new(vmm.virtio.ID_RNG, 0, 0, [], [256]))
+        nets: Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.net.Net>>>>()
+        rng: std.sync.Shared.new_mutex(Part { device: vmm.virtio.Device.new(vmm.virtio.ID_RNG, 0, 0, [], [256]), model: () })
         keyboard: std.sync.Shared.new_mutex(vmm.x86.Keyboard.new())
     }
 }
 
 /// The interrupt line for the next device added.
-priv fn Board.next_line(b: Board) -> u32 { b.places.virtio_irq + b.slots.len().to_u32() }
+pub fn Board.next_line(b: Board) -> u32 { b.places.virtio_irq + b.slots.len().to_u32() }
 
-pub fn Board.add_block(mut b: Board, move model: vmm.block.Block) {
+pub fn Board.add_block(mut b: Board, move model: vmm.block.Block, limiter: vmm.RateLimiter) {
     let device = vmm.virtio.Device.new(vmm.virtio.ID_BLOCK, b.next_line(), model.features(), model.config(), [256])
     b.slots.push(.Block { index: b.blocks.len() })
-    b.blocks.push_linear(std.sync.Shared.new_mutex(Part { device, model }))
+    b.agenda.add_slot()
+    b.blocks.push_linear(std.sync.Shared.new_mutex(Part { device, model, limiter }))
 }
 
-pub fn Board.add_rng(mut b: Board) {
+pub fn Board.add_rng(mut b: Board, limiter: vmm.RateLimiter) {
     let line = b.next_line()
-    std.sync.Shared.with_mutex(b.rng) { mut d => d.line = line }
+    std.sync.Shared.with_mutex(b.rng) { mut p =>
+        p.device.line = line
+        p.limiter = limiter
+    }
     b.slots.push(.Rng)
+    b.agenda.add_slot()
 }
 
 pub fn Board.share(b: Board) -> Board {
     let blocks = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>()
     for i in 0..b.blocks.len() { blocks.push_linear(b.blocks[i].share()) }
-    Board { slots: b.slots.clone(), uart: b.uart.share(), blocks, rng: b.rng.share(), places: b.places, keyboard: b.keyboard.share() }
+    let nets = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.net.Net>>>>()
+    for i in 0..b.nets.len() { nets.push_linear(b.nets[i].share()) }
+    Board { slots: b.slots.clone(), uart: b.uart.share(), blocks, nets, rng: b.rng.share(), doorbells: b.doorbells.clone(), agenda: b.agenda.share(), places: b.places, keyboard: b.keyboard.share() }
 }
 
 pub fn Board.release(move b: Board) {
-    let Board { uart, blocks, rng, keyboard, .. } = move b
+    let Board { uart, blocks, nets, rng, agenda, keyboard, .. } = move b
+    agenda.release()
+    Vec.drain_with(move nets) { move one => std.sync.Shared.release_mutex(move one) }
     std.sync.Shared.release_mutex(move uart)
     std.sync.Shared.release_mutex(move rng)
     std.sync.Shared.release_mutex(move keyboard)
@@ -65,7 +81,7 @@ pub fn Board.release(move b: Board) {
 const KEYBOARD: u64 = vmm.x86.PORTS + vmm.x86.KEYBOARD
 
 /// Every service the devices need.
-pub bundle DeviceHost = { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Random, std.sys.Stdio }
+pub bundle DeviceHost = { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Random, vmm.Tap, vmm.Clock, std.sys.Stdio, host.PipeSys }
 
 /// Answers a guest load. An address nothing claims reads as zero.
 pub fn Board.load(b: Board, at: u64, size: u8) -> u64 needs { DeviceHost } {
@@ -78,7 +94,8 @@ pub fn Board.load(b: Board, at: u64, size: u8) -> u64 needs { DeviceHost } {
     let .Some((slot, reg)) = b.find(at) else { return 0 }
     match slot {
         .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p => p.device.load(reg, size) }
-        .Rng => std.sync.Shared.with_mutex(b.rng) { mut d => d.load(reg, size) }
+        .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p => p.device.load(reg, size) }
+        .Rng => std.sync.Shared.with_mutex(b.rng) { mut p => p.device.load(reg, size) }
     }
 }
 
@@ -95,8 +112,36 @@ pub fn Board.store(b: Board, at: u64, size: u8, value: u64) needs { DeviceHost }
     }
     let .Some((slot, reg)) = b.find(at) else { return }
     match slot {
-        .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p => store_block(mut p, reg, size, value) }
-        .Rng => std.sync.Shared.with_mutex(b.rng) { mut d => store_rng(mut d, reg, size, value) }
+        .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
+            store_block(mut p, reg, size, value)
+            b.agenda.post(p.device.line, limiter_errand(p))
+        }
+        .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
+            store_net(mut p, reg, size, value)
+            b.agenda.post(p.device.line, net_errand(p, b.doorbells[index]))
+        }
+        .Rng => std.sync.Shared.with_mutex(b.rng) { mut p =>
+            store_rng(mut p, reg, size, value)
+            b.agenda.post(p.device.line, limiter_errand(p))
+        }
+    }
+}
+
+/// Serves the device in `slot`, whose errand has come up.
+pub fn Board.tend(b: Board, slot: u64) needs { DeviceHost } {
+    match b.slots[slot] {
+        .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
+            if !p.limiter.is_blocked() { serve_block(mut p, 0) }
+            b.agenda.post(p.device.line, limiter_errand(p))
+        }
+        .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
+            tend_net(mut p, b.doorbells[index])
+            b.agenda.post(p.device.line, net_errand(p, b.doorbells[index]))
+        }
+        .Rng => std.sync.Shared.with_mutex(b.rng) { mut p =>
+            if !p.limiter.is_blocked() { serve_rng(mut p, 0) }
+            b.agenda.post(p.device.line, limiter_errand(p))
+        }
     }
 }
 
@@ -112,13 +157,28 @@ priv fn Board.find(b: Board, at: u64) -> Option<(Slot, u64)> {
     if i < b.slots.len() { .Some((b.slots[i], offset % vmm.layout.MMIO_SLOT)) } else { .None }
 }
 
-priv fn store_block(mut p: Part<vmm.block.Block>, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk } {
-    if p.device.store(reg, size, value) is .Notify { queue } {
-        let model = p.model.clone()
-        p.device.serve(queue) { mut q => try model.serve(mut q) }
-    }
+priv fn store_block(mut p: Part<vmm.block.Block>, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Clock } {
+    if p.device.store(reg, size, value) is .Notify { queue } { serve_block(mut p, queue) }
 }
 
-priv fn store_rng(mut d: vmm.virtio.Device, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Random } {
-    if d.store(reg, size, value) is .Notify { queue } { d.serve(queue) { mut q => try vmm.rng.serve(mut q) } }
+priv fn serve_block(mut p: Part<vmm.block.Block>, queue: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Clock } {
+    let limiter = p.limiter
+    let model = p.model.clone()
+    p.device.serve(queue) { mut q => try model.serve(mut q, mut limiter) }
+    p.limiter = limiter
+}
+
+priv fn store_rng(mut p: Part<()>, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Random, vmm.Clock } {
+    if p.device.store(reg, size, value) is .Notify { queue } { serve_rng(mut p, queue) }
+}
+
+priv fn serve_rng(mut p: Part<()>, queue: u64) needs { vmm.Ram, vmm.Irq, vmm.Random, vmm.Clock } {
+    let limiter = p.limiter
+    p.device.serve(queue) { mut q => try vmm.rng.serve(mut q, mut limiter) }
+    p.limiter = limiter
+}
+
+/// A stopped device's limiter has nothing left to wake.
+priv fn limiter_errand<M>(p: Part<M>) -> Errand {
+    if p.device.is_active() { Errand { at: due(p.limiter) } } else { Errand {} }
 }

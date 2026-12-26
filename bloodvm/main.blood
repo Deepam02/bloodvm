@@ -1,7 +1,7 @@
 namespace bloodvm
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random } {
-    provide { host.RamSys, host.IoSys, host.PipeSys, host.seccomp.SeccompSys } {
+    provide { host.RamSys, host.IoSys, host.PipeSys, host.TapSys, std.os.Libc, host.seccomp.SeccompSys } {
         if std.os.target() is .Linux {
             if std.os.host_cpu() is .X86_64 {
                 provide { host.kvm.KvmSys, host.kvm.ArchSys, host.Hypervisor.KvmX86 } { app() }
@@ -31,6 +31,13 @@ priv fn app() -> u8 needs { Host, std.sys.Env } {
         vmm.image.Error.NotAnImage => refuse("the kernel is not an arm64 Image")
         vmm.image.Error.TooLarge { need, have } => refuse("the kernel needs $need bytes of memory, the guest has $have")
         BootError.BadConfig { why } => refuse(why)
+        vmm.config.DriveError.SecondRoot => refuse("A root block device already exists!")
+        vmm.config.NetworkError.BadMac { mac } => refuse("$mac is not a MAC address")
+        vmm.config.NetworkError.MacInUse { mac } => refuse("The MAC address is already in use: $mac")
+        vmm.config.NetworkError.BadMtu { mtu } => refuse("the MTU $mtu is not 68 to 65535")
+        host.TapOpenError.Unsupported => refuse("network interfaces need a Linux host")
+        host.TapOpenError.BadName { name } => refuse("$name is too long for an interface name")
+        host.TapOpenError.Refused { name, errno } => refuse("the host refused tap interface $name with errno $errno")
     }
 }
 

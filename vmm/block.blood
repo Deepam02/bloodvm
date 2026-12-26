@@ -39,39 +39,52 @@ pub fn Block.config(b: Block) -> Vec<u8> {
     out.into_vec()
 }
 
-/// Serves every queued request.
-pub fn Block.serve(b: Block, mut q: vmm.virtio.Queue) -> bool needs { vmm.Ram, vmm.Disk } fails { vmm.virtio.Broken } {
+/// Serves queued requests until none is left or `limiter` runs dry.
+pub fn Block.serve(b: Block, mut q: vmm.virtio.Queue, mut limiter: vmm.RateLimiter) -> bool needs { vmm.Ram, vmm.Disk, vmm.Clock } fails { vmm.virtio.Broken } {
     loop {
         let .Some(chain) = q.pop()? else { return true }
-        let written = b.request(chain)
+        let .Some(written) = b.request(chain, mut limiter) else {
+            q.undo_pop()
+            return false
+        }
         q.push(chain.head, written)?
     }
 }
 
-/// Runs one request and returns how many bytes it wrote to the guest.
-priv fn Block.request(b: Block, chain: vmm.virtio.Chain) -> u32 needs { vmm.Ram, vmm.Disk } {
+/// Runs one request and returns how many bytes it wrote to the guest, or
+/// `.None` if the rate limiter puts it off.
+priv fn Block.request(b: Block, chain: vmm.virtio.Chain, mut limiter: vmm.RateLimiter) -> Option<u32> needs { vmm.Ram, vmm.Disk, vmm.Clock } {
     // The last writable byte is the status. Without one there is no way to answer.
     let room = chain.writable_len()
-    if room == 0 { return 0 }
+    if room == 0 { return .Some(0) }
     let data_room = room - 1
     let status = S_OK
     let filled: u64 = 0
-    try { filled = b.transfer(chain, data_room)? } catch {
+    try { filled = b.transfer(chain, data_room, mut limiter)? } catch {
+        Throttled {} => return .None
         Refused { status: s } => { status = s }
     }
     let put = try vmm.virtio.scatter(chain.writable, data_room, [status])
-    match put {
+    .Some(match put {
         // Reported length covers the whole buffer only if the data was filled.
         .Ok(1) => (if filled == data_room { room } else { filled }).to_u32()
         _ => 0
-    }
+    })
 }
 
 /// The request failed with virtio block `status`.
 @derive(Copy)
 priv struct Refused { pub status: u8 }
 
-priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64) -> u64 needs { vmm.Ram, vmm.Disk } fails { Refused } {
+/// The request must wait. Nothing was done yet.
+@derive(Copy)
+priv struct Throttled {}
+
+priv fn charge(mut limiter: vmm.RateLimiter, bytes: u64) needs { vmm.Clock } fails { Throttled } {
+    if !limiter.take(bytes) { fail Throttled {} }
+}
+
+priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64, mut limiter: vmm.RateLimiter) -> u64 needs { vmm.Ram, vmm.Disk, vmm.Clock } fails { Refused, Throttled } {
     try {
         let header = vmm.virtio.gather(chain.readable, HEADER_SIZE)?
         if header.len() != HEADER_SIZE { fail Refused { status: S_IOERR } }
@@ -80,6 +93,7 @@ priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64) -> u64
         match kind {
             T_IN => {
                 let offset = b.extent(sector, data_room)?
+                charge(mut limiter, data_room)?
                 vmm.Disk.read(b.disk, offset, vmm.virtio.first(chain.writable, data_room))?
                 data_room
             }
@@ -87,26 +101,33 @@ priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64) -> u64
                 let len = chain.readable_len() - HEADER_SIZE
                 if b.read_only { fail Refused { status: S_IOERR } }
                 let offset = b.extent(sector, len)?
+                charge(mut limiter, len)?
                 vmm.Disk.write(b.disk, offset, vmm.virtio.cut(chain.readable, HEADER_SIZE, len))?
                 0
             }
             T_FLUSH => {
+                charge(mut limiter, 0)?
                 if b.writeback { vmm.Disk.flush(b.disk)? }
                 0
             }
             T_GET_ID => {
+                charge(mut limiter, 0)?
                 if data_room < ID_SIZE { fail Refused { status: S_IOERR } }
                 let id = std.bytes.Bytes.zeroed(ID_SIZE)
                 id.copy_from_str(0, b.id, 0, std.num.min(b.id.len(), ID_SIZE))
                 vmm.virtio.scatter(chain.writable, 0, id.view_of())?
             }
-            _ => fail Refused { status: S_UNSUPP }
+            _ => {
+                charge(mut limiter, 0)?
+                fail Refused { status: S_UNSUPP }
+            }
         }
     } catch {
         vmm.BadAddress { .. } => fail Refused { status: S_IOERR }
         vmm.DiskError.Failed => fail Refused { status: S_IOERR }
         vmm.DiskError.Address { .. } => fail Refused { status: S_IOERR }
         Refused { status } => fail Refused { status }
+        Throttled {} => fail Throttled {}
     }
 }
 
