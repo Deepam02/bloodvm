@@ -1,0 +1,107 @@
+/// The devices of a running microVM, shared by every thread that drives it.
+namespace bloodvm
+
+/// A virtio device and the model behind it.
+pub struct Part<M> { pub device: vmm.virtio.Device, pub model: M }
+
+/// Which device answers in each virtio slot.
+@derive(Copy)
+pub enum Slot { Block { index: u64 }, Rng }
+
+/// A handle to the devices. Each thread owns one, made by `share`. Every device
+/// has its own lock, so a vCPU doing disk I/O never holds up another device.
+pub linear struct Board {
+    pub slots: Vec<Slot>
+    pub uart: std.sync.Shared<std.sync.Mutex<vmm.serial.Uart>>
+    pub blocks: Vec<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>
+    pub rng: std.sync.Shared<std.sync.Mutex<vmm.virtio.Device>>
+}
+
+pub fn Board.new() -> Board {
+    Board {
+        slots: []
+        uart: std.sync.Shared.new_mutex(vmm.serial.Uart.new())
+        blocks: Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>()
+        rng: std.sync.Shared.new_mutex(vmm.virtio.Device.new(vmm.virtio.ID_RNG, 0, 0, [], [256]))
+    }
+}
+
+/// The interrupt line for the next device added.
+priv fn Board.next_line(b: Board) -> u32 { vmm.layout.VIRTIO_IRQ + b.slots.len().to_u32() }
+
+pub fn Board.add_block(mut b: Board, move model: vmm.block.Block) {
+    let device = vmm.virtio.Device.new(vmm.virtio.ID_BLOCK, b.next_line(), model.features(), model.config(), [256])
+    b.slots.push(.Block { index: b.blocks.len() })
+    b.blocks.push_linear(std.sync.Shared.new_mutex(Part { device, model }))
+}
+
+pub fn Board.add_rng(mut b: Board) {
+    let line = b.next_line()
+    std.sync.Shared.with_mutex(b.rng) { mut d => d.line = line }
+    b.slots.push(.Rng)
+}
+
+pub fn Board.share(b: Board) -> Board {
+    let blocks = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.block.Block>>>>()
+    for i in 0..b.blocks.len() { blocks.push_linear(b.blocks[i].share()) }
+    Board { slots: b.slots.clone(), uart: b.uart.share(), blocks, rng: b.rng.share() }
+}
+
+pub fn Board.release(move b: Board) {
+    let Board { uart, blocks, rng, .. } = move b
+    std.sync.Shared.release_mutex(move uart)
+    std.sync.Shared.release_mutex(move rng)
+    Vec.drain_with(move blocks) { move one => std.sync.Shared.release_mutex(move one) }
+}
+
+/// Every service the devices need.
+pub bundle DeviceHost = { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Random, std.sys.Stdio }
+
+/// Answers a guest load. An address nothing claims reads as zero.
+pub fn Board.load(b: Board, at: u64, size: u8) -> u64 needs { DeviceHost } {
+    if at >= vmm.layout.SERIAL && at < vmm.layout.SERIAL + 8 {
+        return std.sync.Shared.with_mutex(b.uart) { mut u => u.read(at - vmm.layout.SERIAL, vmm.layout.SERIAL_IRQ).to_u64() }
+    }
+    let .Some((slot, reg)) = b.find(at) else { return 0 }
+    match slot {
+        .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p => p.device.load(reg, size) }
+        .Rng => std.sync.Shared.with_mutex(b.rng) { mut d => d.load(reg, size) }
+    }
+}
+
+/// Carries out a guest store, including any device work it sets off.
+pub fn Board.store(b: Board, at: u64, size: u8, value: u64) needs { DeviceHost } {
+    if at >= vmm.layout.SERIAL && at < vmm.layout.SERIAL + 8 {
+        let sent = std.sync.Shared.with_mutex(b.uart) { mut u => u.write(at - vmm.layout.SERIAL, (value & 0xff).to_u8(), vmm.layout.SERIAL_IRQ) }
+        if sent is .Some(byte) { let _ = try std.sys.Stdio.write_out([byte]) }
+        return
+    }
+    let .Some((slot, reg)) = b.find(at) else { return }
+    match slot {
+        .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p => store_block(mut p, reg, size, value) }
+        .Rng => std.sync.Shared.with_mutex(b.rng) { mut d => store_rng(mut d, reg, size, value) }
+    }
+}
+
+/// Types `data` on the serial console and returns how much fitted.
+pub fn Board.type_in(b: Board, data: [u8]) -> u64 needs { vmm.Irq } {
+    std.sync.Shared.with_mutex(b.uart) { mut u => u.type_in(data, vmm.layout.SERIAL_IRQ) }
+}
+
+priv fn Board.find(b: Board, at: u64) -> Option<(Slot, u64)> {
+    if at < vmm.layout.VIRTIO_START { return .None }
+    let offset = at - vmm.layout.VIRTIO_START
+    let i = offset / vmm.layout.MMIO_SLOT
+    if i < b.slots.len() { .Some((b.slots[i], offset % vmm.layout.MMIO_SLOT)) } else { .None }
+}
+
+priv fn store_block(mut p: Part<vmm.block.Block>, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk } {
+    if p.device.store(reg, size, value) is .Notify { queue } {
+        let model = p.model.clone()
+        p.device.serve(queue) { mut q => try model.serve(mut q) }
+    }
+}
+
+priv fn store_rng(mut d: vmm.virtio.Device, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Random } {
+    if d.store(reg, size, value) is .Notify { queue } { d.serve(queue) { mut q => try vmm.rng.serve(mut q) } }
+}

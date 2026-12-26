@@ -1,0 +1,21 @@
+#!/bin/sh
+# Blood's C driver for Linux targets on macOS (set BLOOD_CC to this file).
+# Apple clang generates Linux objects but has no ELF linker, so only the final
+# link goes through Zig, which bundles lld and a musl for each architecture.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+for arg in "$@"; do
+  case "$arg" in -c | -S | -E | --version | -v | -print* | -dump*) exec /usr/bin/clang "$@" ;; esac
+done
+n=$#
+while [ "$n" -gt 0 ]; do
+  arg=$1; shift; n=$((n - 1))
+  case "$arg" in
+    --target=*-linux-musl) arg="--target=$(printf '%s' "${arg#--target=}" | sed 's/-unknown//')" ;;
+    # Zig's driver has no spelling for these; none changes a static musl link.
+    -fuse-ld=* | -- | -Wl,--push-state | -Wl,--pop-state | -Wl,-z,nopack-relative-relocs) continue ;;
+  esac
+  set -- "$@" "$arg"
+done
+[ -z "${BLOODVM_CC_TRACE:-}" ] || printf '%s\n' "$*" >> "$BLOODVM_CC_TRACE"
+ZIG_GLOBAL_CACHE_DIR="$root/.toolchain/cache/zig" exec "$root/.toolchain/zig/zig" cc "$@"

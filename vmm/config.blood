@@ -1,0 +1,41 @@
+/// The machine a user asks for, in Firecracker's JSON vocabulary.
+namespace vmm.config
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Config {
+    @std.Json(rename: "boot-source") pub boot_source: BootSource
+    pub drives: Vec<Drive> = []
+    @std.Json(rename: "machine-config") pub machine: Machine = Machine {}
+    pub entropy: Option<Entropy> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BootSource {
+    pub kernel_image_path: str
+    pub initrd_path: Option<str> = .None
+    pub boot_args: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Drive {
+    pub drive_id: str
+    pub is_root_device: bool
+    pub path_on_host: Option<str> = .None
+    pub partuuid: Option<str> = .None
+    pub is_read_only: Option<bool> = .None
+    pub cache_type: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Machine {
+    pub vcpu_count: u64 = 1
+    pub mem_size_mib: u64 = 128
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Entropy {}

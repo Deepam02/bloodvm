@@ -1,0 +1,39 @@
+namespace bloodvm
+
+/// `bloodvm --config-file FILE [--nested]`
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random } {
+    provide { host.RamSys, host.IoSys, host.PipeSys } {
+        if std.os.target() is .Linux {
+            provide { host.kvm.KvmSys, host.Hypervisor.Kvm } { app() }
+        } else {
+            provide { host.hvf.HvfSys, host.Hypervisor.Hvf } { app() }
+        }
+    }
+}
+
+priv fn app() -> u8 needs { Host, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 || args[0] != "--config-file" {
+        std.sys.Stdio.eprintln("usage: bloodvm --config-file FILE [--nested]")
+        return 2
+    }
+    try {
+        let c = std.json.decode<vmm.config.Config>(std.sys.Fs.read_text(args[1])?)?
+        match run_vm(c, args.len() > 2 && args[2] == "--nested")? { .Failed { .. } => 1, _ => 0 }
+    } catch {
+        std.json.Bad { .. } => refuse("the configuration isn't valid JSON of the expected shape")
+        std.Malformed { .. } => refuse("the configuration isn't UTF-8")
+        std.sys.IoError { path, kind, .. } => refuse("$path: $kind")
+        std.os.Errno { code } => refuse("the host refused with errno $code")
+        host.Error { op, code } => refuse("the hypervisor refused $op with $code")
+        vmm.BadAddress { at, len } => refuse("guest memory has no $len bytes at $at")
+        vmm.image.Error.NotAnImage => refuse("the kernel is not an arm64 Image")
+        vmm.image.Error.TooLarge { need, have } => refuse("the kernel needs $need bytes of memory, the guest has $have")
+        BootError.BadConfig { why } => refuse(why)
+    }
+}
+
+priv fn refuse(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodvm: $why")
+    1
+}

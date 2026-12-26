@@ -1,0 +1,18 @@
+#!/bin/sh
+# Runs the integration guest under BloodVM and under Firecracker, both on
+# Linux/KVM inside a nested host, so differences show up side by side.
+set -eu
+cd "$(dirname -- "$0")/.."
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
+  dev/console=@node:5:1 bin/busybox=.assets/nested/bb/bin/busybox.static init=tests/guest/init
+for n in 1 2; do python3 -I tests/config.py "$work" /guest/Image /guest/test-initrd $n /guest > "$work/vm$n.json"; done
+cat > "$work/script" <<'S'
+for n in 1 2; do
+  timeout 20 bloodvm --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |^bloodvm|guest done|anic' | sed "s/^/[bloodvm $n] /"
+  timeout 20 firecracker --no-api --config-file /guest/vm$n.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(ok|not ok) |guest done|anic|rror' | sed "s/^/[firecracker $n] /"
+done
+S
+tools/nested/run.sh "$work/script" 50 guest/test-initrd="$work/initrd" guest/vm1.json="$work/vm1.json" guest/vm2.json="$work/vm2.json" guest/disk.img="$work/disk.img" > "$work/out"
+cat "$work/out"
+grep -c 'bloodvm.*guest done' "$work/out" | grep -qx 2 && ! grep -q 'bloodvm.*not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }

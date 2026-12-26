@@ -1,0 +1,14 @@
+/// The virtio entropy device (virtio 1.2, section 5.4).
+namespace vmm.rng
+
+/// The most one request may draw, so a guest can't tie up the host.
+const MAX_REQUEST: u64 = 0x1_0000
+
+pub fn serve(mut q: vmm.virtio.Queue) -> bool needs { vmm.Ram, vmm.Random } fails { vmm.virtio.Broken } {
+    loop {
+        let .Some(chain) = q.pop()? else { return true }
+        let into = vmm.virtio.first(chain.writable, MAX_REQUEST)
+        let written = try { vmm.Random.fill(into)?; vmm.virtio.total(into) } catch { vmm.BadAddress { .. } => 0 }
+        q.push(chain.head, written.to_u32())?
+    }
+}

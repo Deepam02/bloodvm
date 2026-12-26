@@ -1,0 +1,188 @@
+/// The vCPU threads and the orders the main thread gives them.
+///
+/// Every vCPU thread owns an inbox. To interrupt a running vCPU, the main
+/// thread first puts an order there and then kicks it, so an order is never
+/// missed and a stray kick does nothing.
+namespace bloodvm
+
+/// Why the VM stopped by itself.
+@derive(Copy, Eq, Show)
+pub enum Stop { Shutdown, Reset, Failed { error: host.Error } }
+
+// Orders. START carries an entry point and its argument.
+const START: u64 = 1
+const PAUSE: u64 = 2
+const RESUME: u64 = 3
+const STOP: u64 = 4
+
+// Reports to the main thread. The vCPU's index is in the tag's upper half.
+const CREATED: u64 = 1
+const PAUSED: u64 = 2
+const ENDED: u64 = 3
+
+/// One vCPU thread's place in the VM.
+@derive(Copy)
+pub struct Seat {
+    pub vm: host.Vm
+    pub ram: host.Memory
+    pub index: u64
+    pub inbox: host.Pipe
+    pub reports: host.Pipe
+}
+
+/// The main thread's side: how to reach every vCPU.
+pub linear struct Crew {
+    vm: host.Vm
+    inboxes: Vec<host.Pipe>
+    kicks: Vec<host.Kick>
+    /// Readable when a vCPU reports; `Crew.ended` then says whether the VM stopped.
+    pub reports: host.Pipe
+    threads: Vec<std.sys.Thread<()>>
+}
+
+/// Starts one thread per vCPU and returns once every vCPU exists, all of them off.
+pub fn Crew.assemble(vm: host.Vm, ram: host.Memory, cpus: u64, board: Board) -> Crew needs { Host } fails { BootError, host.Error, std.os.Errno } {
+    let none = host.Kick { a: 0, b: 0 }
+    let crew = Crew { vm, inboxes: [], kicks: [], reports: host.Pipe.new()?, threads: Vec.new_linear<std.sys.Thread<()>>() }
+    errdefer crew.dismiss()
+    for _ in 0..cpus { crew.inboxes.push(host.Pipe.new()?) }
+    for index in 0..cpus {
+        let seat = Seat { vm, ram, index, inbox: crew.inboxes[index], reports: crew.reports }
+        crew.threads.push_linear(spawn_cpu(seat, crew.inboxes.clone(), board.share())?)
+        crew.kicks.push(none)
+    }
+    for _ in 0..cpus {
+        let report = crew.reports.receive()
+        match report.tag & 0xffff_ffff {
+            CREATED => { crew.kicks[report.tag >> 32] = host.Kick { a: report.a, b: report.b } }
+            _ => fail BootError.BadConfig { why: "the hypervisor refused a vCPU" }
+        }
+    }
+    host.Hypervisor.finish_vm(vm, cpus)?
+    crew
+}
+
+/// Powers on the boot vCPU. KVM starts the others itself when the guest asks.
+pub fn Crew.start(c: Crew, entry: u64, context: u64) needs { host.PipeSys, host.Hypervisor } {
+    c.inboxes[0].send(host.Message { tag: START, a: entry, b: context })
+    if host.Hypervisor.starts_cpus() {
+        for i in 1..c.inboxes.len() { c.inboxes[i].send(host.Message { tag: RESUME }) }
+    }
+}
+
+/// Stops every vCPU at an instruction boundary. Returns `.Some` if the VM
+/// ended instead.
+pub fn Crew.pause(c: Crew) -> Option<Stop> needs { host.PipeSys, host.Hypervisor } {
+    c.order(PAUSE)
+    for _ in 0..c.inboxes.len() {
+        let report = c.reports.receive()
+        if report.tag & 0xffff_ffff == ENDED { return .Some(decode_stop(report)) }
+    }
+    .None
+}
+
+/// Lets paused vCPUs run on.
+pub fn Crew.resume(c: Crew) needs { host.PipeSys } {
+    for inbox in c.inboxes { inbox.send(host.Message { tag: RESUME }) }
+}
+
+/// Reads one report; `.Some` once the VM has ended.
+pub fn Crew.ended(c: Crew) -> Option<Stop> needs { host.PipeSys } {
+    let report = c.reports.receive()
+    if report.tag & 0xffff_ffff == ENDED { .Some(decode_stop(report)) } else { .None }
+}
+
+/// Ends every vCPU thread and waits for them.
+pub fn Crew.dismiss(move c: Crew) needs { host.PipeSys, host.Hypervisor } {
+    c.order(STOP)
+    let Crew { inboxes, reports, threads, .. } = move c
+    Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+    for inbox in inboxes { inbox.close() }
+    reports.close()
+}
+
+priv fn Crew.order(c: Crew, tag: u64) needs { host.PipeSys, host.Hypervisor } {
+    for inbox in c.inboxes { inbox.send(host.Message { tag }) }
+    for kick in c.kicks { if kick.a != 0 { host.Hypervisor.kick(kick) } }
+}
+
+priv fn decode_stop(m: host.Message) -> Stop {
+    match m.tag >> 32 {
+        0 => .Shutdown
+        1 => .Reset
+        _ => .Failed { error: host.Error { op: .Run, code: m.a.to_i64() } }
+    }
+}
+
+/// Starts one vCPU thread.
+priv fn spawn_cpu(seat: Seat, move siblings: Vec<host.Pipe>, move board: Board) -> std.sys.Thread<()> needs { Host } fails { BootError } {
+    let thread = std.sys.Thread.spawn((seat, siblings, board), { move a =>
+        let (s, others, devices) = move a
+        cpu_thread(s, others, move devices)
+    })
+    match move thread {
+        .Ok(t) => t
+        .Err(refused) => {
+            let (_, _, devices) = move refused.arg
+            devices.release()
+            fail BootError.BadConfig { why: "the host refused a vCPU thread" }
+        }
+    }
+}
+
+/// Provides the guest-facing services afresh: a thread can't reach layers that
+/// live on another thread's stack.
+priv fn cpu_thread(s: Seat, siblings: [host.Pipe], move devices: Board) needs { Host } {
+    provide { vmm.Ram.Mapped(s.ram), vmm.Irq.Vm(s.vm), vmm.Disk.Files(s.ram), vmm.Random.Host(s.ram) } {
+        let stop: Option<Stop> = try { run_cpu(s, siblings, devices)? } catch {
+            host.Error { op, code } => .Some(.Failed { error: host.Error { op, code } })
+        }
+        match stop {
+            .None => {}
+            .Some(.Shutdown) => s.reports.send(host.Message { tag: ENDED })
+            .Some(.Reset) => s.reports.send(host.Message { tag: ENDED | 1 << 32 })
+            .Some(.Failed { error }) => s.reports.send(host.Message { tag: ENDED | 2 << 32, a: std.num.max(error.code, -error.code).to_u64() })
+        }
+    }
+    devices.release()
+}
+
+/// Creates the seat's vCPU and runs it. Returns why the VM ended, or `.None`
+/// if this thread was told to stop.
+priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board) -> Option<Stop> needs { host.Hypervisor, host.PipeSys, DeviceHost } fails { host.Error } {
+    let cpu = host.Hypervisor.create_cpu(s.vm, s.index)?
+    let kick = host.Hypervisor.kick_handle(cpu)
+    s.reports.send(host.Message { tag: CREATED | s.index << 32, a: kick.a, b: kick.b })
+    if !s.wait_for_go(cpu, true)? { return .None }
+    loop {
+        match host.Hypervisor.run(mut cpu)? {
+            .Read { at, size } => host.Hypervisor.complete_read(cpu, board.load(at, size))?
+            .Write { at, size, value } => board.store(at, size, value)
+            .StartCpu { cpu: other, entry, context } => {
+                if other < siblings.len() { siblings[other].send(host.Message { tag: START, a: entry, b: context }) }
+            }
+            .StopCpu => if !s.wait_for_go(cpu, true)? { return .None }
+            .Shutdown => return .Some(.Shutdown)
+            .Reset => return .Some(.Reset)
+            .Kicked => if s.inbox.has_message() && !s.wait_for_go(cpu, false)? { return .None }
+        }
+    }
+}
+
+/// Follows orders until one lets the vCPU run. Returns false if it must stop.
+/// `off` means the guest hasn't turned this vCPU on, so only START may run it,
+/// unless the hypervisor tracks that itself.
+priv fn Seat.wait_for_go(s: Seat, cpu: host.Cpu, off: bool) -> bool needs { host.Hypervisor, host.PipeSys } fails { host.Error } {
+    loop {
+        let order = s.inbox.receive()
+        match order.tag {
+            START => {
+                host.Hypervisor.start(s.vm, cpu, order.a, order.b)?
+                return true
+            }
+            PAUSE => s.reports.send(host.Message { tag: PAUSED | s.index << 32 })
+            RESUME => if !off || host.Hypervisor.starts_cpus() { return true }
+            _ => return false
+        }
+    }
+}

@@ -1,0 +1,73 @@
+/// Host I/O for device models, straight to and from guest memory.
+namespace host
+
+pub shareable extern service IoSys {
+    fn preadv(fd: i32, @ptr iov: [u64], count: i32, offset: i64) -> i64 fails { std.os.Errno } = "preadv";
+    fn pwritev(fd: i32, @ptr iov: [u64], count: i32, offset: i64) -> i64 fails { std.os.Errno } = "pwritev";
+    fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync";
+    fn getentropy(at: u64, len: u64) -> i32 fails { std.os.Errno } = "getentropy";
+}
+
+/// The most buffers one vectored call takes, on Linux and macOS alike.
+const IOV_MAX: u64 = 1024
+/// The most bytes one `getentropy` call gives.
+const ENTROPY_MAX: u64 = 256
+
+/// Disk images as open file descriptors; a `DiskId` is the descriptor.
+pub layer vmm.Disk.Files(m: Memory): vmm.Disk needs { IoSys } {
+    fn read(disk: vmm.DiskId, offset: u64, into: [vmm.virtio.Segment]) -> () fails { vmm.DiskError } {
+        move_all(m, disk.id.to_i32(), offset, into, false)?
+    }
+    fn write(disk: vmm.DiskId, offset: u64, from: [vmm.virtio.Segment]) -> () fails { vmm.DiskError } {
+        move_all(m, disk.id.to_i32(), offset, from, true)?
+    }
+    fn flush(disk: vmm.DiskId) -> () fails { vmm.DiskError } {
+        if (try IoSys.fsync(disk.id.to_i32())) is .Err(_) { fail vmm.DiskError.Failed }
+    }
+}
+
+pub layer vmm.Random.Host(m: Memory): vmm.Random needs { IoSys } {
+    fn fill(into: [vmm.virtio.Segment]) -> () fails { vmm.BadAddress } {
+        for s in into {
+            let at = m.host(s.at, s.len.to_u64())?
+            let left = s.len.to_u64()
+            while left > 0 {
+                let n = std.num.min(left, ENTROPY_MAX)
+                // It fails only for bad arguments, and these were checked.
+                let _ = try IoSys.getentropy(at, n)
+                at += n
+                left -= n
+            }
+        }
+    }
+}
+
+/// Moves every byte of `segments`, resuming after short transfers.
+priv fn move_all(m: Memory, fd: i32, offset: u64, segments: [vmm.virtio.Segment], out: bool) needs { IoSys } fails { vmm.DiskError } {
+    let total = vmm.virtio.total(segments)
+    let done: u64 = 0
+    while done < total {
+        let iov = vectors(m, vmm.virtio.cut(segments, done, total - done))?
+        let count = std.num.min(iov.len() / 2, IOV_MAX).to_i32()
+        let at = (offset + done).to_i64()
+        let moved = if out { try IoSys.pwritev(fd, iov, count, at) } else { try IoSys.preadv(fd, iov, count, at) }
+        match moved {
+            .Ok(n) if n > 0 => { done += n.to_u64() }
+            .Err(e) if e.code == std.os.EINTR => {}
+            // End of file: the image shrank under the guest.
+            _ => fail vmm.DiskError.Failed
+        }
+    }
+}
+
+/// `struct iovec` entries for `segments`: address, length, address, length...
+priv fn vectors(m: Memory, segments: [vmm.virtio.Segment]) -> Vec<u64> fails { vmm.DiskError } {
+    let out: Vec<u64> = []
+    for s in segments {
+        match try m.host(s.at, s.len.to_u64()) {
+            .Ok(at) => { out.push(at); out.push(s.len.to_u64()) }
+            .Err(bad) => fail vmm.DiskError.Address { bad }
+        }
+    }
+    out
+}

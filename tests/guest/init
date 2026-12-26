@@ -1,0 +1,29 @@
+#!/bin/busybox sh
+# PID 1 of the integration-test guest. Checks each device from the inside and
+# prints one "ok NAME" or "not ok NAME" line per check.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys
+dmesg -n 1
+check() { name=$1; shift; if "$@" >/dev/null 2>&1; then echo "ok $name"; else echo "not ok $name"; fi; }
+arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^$1=//p"; }
+
+check cpus test "$(nproc)" = "$(arg t.cpus)"
+if [ -n "$(arg t.disk)" ]; then
+  check disk-size test "$(cat /sys/block/vda/size)" = "$(arg t.disk)"
+  check disk-read sh -c 'dd if=/dev/vda bs=16 count=1 2>/dev/null | grep -q BLOODVM-DISK-OK'
+  dd if=/dev/urandom of=/tmp.bin bs=64k count=32 2>/dev/null
+  dd if=/tmp.bin of=/dev/vda bs=64k seek=1 conv=fsync 2>/dev/null
+  echo 3 > /proc/sys/vm/drop_caches
+  dd if=/dev/vda of=/back.bin bs=64k skip=1 count=32 2>/dev/null
+  check disk-write-read cmp /tmp.bin /back.bin
+  check disk-serial test "$(cat /sys/block/vda/serial)" = data
+fi
+if [ -e /sys/class/misc/hw_random/rng_available ]; then
+  check rng-present grep -q virtio /sys/class/misc/hw_random/rng_available
+  check rng-read sh -c 'test $(dd if=/dev/hwrng bs=512 count=1 2>/dev/null | wc -c) = 512'
+fi
+[ -x /extra.sh ] && . /extra.sh
+echo "guest done"
+[ "$(arg t.end)" = reboot ] && reboot -f
+poweroff -f
