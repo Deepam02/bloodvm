@@ -24,4 +24,5 @@ json.dump({
                 "path_on_host": f"{seen_as}/disk.img"}],
     "machine-config": {"vcpu_count": int(cpus), "mem_size_mib": 256},
     "entropy": {},
+    "vsock": {"guest_cid": 3, "uds_path": f"{seen_as}/v.sock"},
 }, sys.stdout)

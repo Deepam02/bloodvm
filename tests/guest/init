@@ -23,6 +23,12 @@ if [ -e /sys/class/misc/hw_random/rng_available ]; then
   check rng-present grep -q virtio /sys/class/misc/hw_random/rng_available
   check rng-read sh -c 'test $(dd if=/dev/hwrng bs=512 count=1 2>/dev/null | wc -c) = 512'
 fi
+if [ -x /bin/vsock ]; then
+  vsock serve 70 8 & served=$!
+  check vsock-to-host vsock call 52 1000000 8
+  check vsock-refused sh -c '! timeout 5 vsock call 53 1 1'
+  check vsock-from-host wait $served
+fi
 [ -x /extra.sh ] && . /extra.sh
 echo "guest done"
 [ "$(arg t.end)" = reboot ] && reboot -f

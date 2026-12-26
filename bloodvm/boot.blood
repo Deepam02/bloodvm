@@ -7,7 +7,7 @@ pub enum BootError { BadConfig { why: str } }
 const DEFAULT_BOOT_ARGS: str = "reboot=k panic=1 nomodule swiotlb=noforce console=ttyS0"
 
 /// Every service a running VM needs from the process.
-pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, host.RamSys, host.IoSys, host.PipeSys, host.TapSys, std.os.Libc, host.seccomp.SeccompSys, host.Hypervisor }
+pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, host.RamSys, host.IoSys, host.PipeSys, host.TapSys, host.SocketHost, std.os.Libc, host.seccomp.SeccompSys, host.Hypervisor }
 
 pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool) -> Stop needs { Host } fails { BootError, vmm.BadAddress, host.Error, std.sys.IoError, std.os.Errno, vmm.image.Error, vmm.config.NetworkError, vmm.config.DriveError, host.TapOpenError } {
     let started = std.perf.now_ns()
@@ -73,6 +73,7 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool)
     let interfaces: Vec<vmm.config.NetworkInterface> = []
     for n in c.network { vmm.config.add_interface(mut interfaces, n.clone())? }
     for n in interfaces { board.add_net(open_net(n)?) }
+    if c.vsock is .Some(v) { board.add_vsock(vmm.vsock.Vsock.new(v.guest_cid, v.uds_path.clone(), host.open_hub(v.uds_path)?)) }
     if c.entropy is .Some(e) { board.add_rng(vmm.RateLimiter.new(e.rate_limiter, std.perf.now_ns())) }
 
     let seed: [u8; 64] = [0; 64]
@@ -81,7 +82,7 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool)
     let memory = if x86 { with_x86_high_memory(host.Memory.new(ram), ram_size)? } else { host.Memory.new(ram) }
     let vm = host.Hypervisor.create_vm(host.VmConfig { ram: memory, cpus, nested })?
     board.connect_doorbells(vm)?
-    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Clock.Monotonic } {
+    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic } {
         let context = match x86_kernel {
             .Some(k) => {
                 entry = k.entry
@@ -106,11 +107,12 @@ pub fn run_vm(c: vmm.config.Config, filters: host.seccomp.Filters, nested: bool)
 
 /// Serves everything that happens outside the guest until the VM stops.
 priv fn attend(board: Board, crew: Crew) -> Stop needs { DeviceHost } {
+    let vsock = board.vsock_fd()
     let typing = true
     loop {
         // `poll` ignores a negative descriptor.
         let errands = board.agenda.errands()
-        let fds: Vec<i32> = [crew.reports.out, if typing { 0 } else { -1 }, board.agenda.bell.out]
+        let fds: Vec<i32> = [crew.reports.out, if typing { 0 } else { -1 }, board.agenda.bell.out, vsock]
         let own = fds.len()
         for e in errands { for fd in e.fds { fds.push(fd) } }
         let ready = host.wait_readable(fds, wait_time(errands))
@@ -119,6 +121,7 @@ priv fn attend(board: Board, crew: Crew) -> Stop needs { DeviceHost } {
         }
         if ready[1] { typing = type_from_stdin(board) }
         if ready[2] { board.agenda.hush() }
+        if ready[3] { board.serve_vsock() }
         let now = std.perf.now_ns()
         for i in 0..errands.len() { if ready[own + 2 * i] || ready[own + 2 * i + 1] || errands[i].at <= now { board.tend(i) } }
     }

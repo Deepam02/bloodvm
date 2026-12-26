@@ -9,6 +9,10 @@ priv const COMMON: [str; 17] = [
     "sigaltstack", "rt_sigprocmask", "rt_sigreturn", "restart_syscall", "getrandom", "exit", "exit_group"
 ]
 
+/// Moving guest data to disks, taps and vsock streams. Any thread may serve a
+/// device, so every thread has these.
+priv const DEVICE_IO: [str; 4] = ["preadv", "pwritev", "readv", "fsync"]
+
 // Argument values from the Linux UAPI headers.
 const PROT_EXEC: u64 = 4
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x22
@@ -16,6 +20,11 @@ const MADV_DONTNEED: u64 = 4
 const SIGABRT: u64 = 6
 /// The signal `host.kvm` kicks a vCPU with.
 const SIGUSR1: u64 = 10
+
+const F_GETFL: u64 = 3
+const F_SETFL: u64 = 4
+const AF_UNIX: u64 = 1
+const TUNSETOFFLOAD: u64 = 0x4004_54d0
 
 const KVM_RUN: u64 = 0xae80
 const KVM_IRQ_LINE: u64 = 0x4008_ae61
@@ -27,8 +36,9 @@ const KVM_SET_SREGS: u64 = 0x4138_ae84
 /// The main thread waits for events and types on the guest's console.
 pub fn vmm_filter(arch: Arch) -> Filter {
     let f = allowing(arch)
-    f.allow("close")
-    f.allow_values("ioctl", 1, [KVM_IRQ_LINE])
+    f.allow_values("ioctl", 1, [KVM_IRQ_LINE, TUNSETOFFLOAD])
+    for name in DEVICE_IO { f.allow(name) }
+    f.allow_sockets(arch)
     // Interrupts a vCPU; at shutdown the vCPU threads are joined.
     f.allow_values("tkill", 1, [SIGUSR1, SIGABRT])
     f
@@ -41,8 +51,10 @@ pub fn vcpu_filter(arch: Arch) -> Filter {
     f.allow_values("ioctl", 1, [KVM_RUN, KVM_IRQ_LINE])
     let start: Vec<u64> = if arch == .X86_64 { [KVM_SET_REGS, KVM_GET_SREGS, KVM_SET_SREGS] } else { [KVM_SET_ONE_REG] }
     f.allow_values("ioctl", 1, start)
-    for name in ["preadv", "pwritev", "fsync"] { f.allow(name) }
+    f.allow_values("ioctl", 1, [TUNSETOFFLOAD])
+    for name in DEVICE_IO { f.allow(name) }
     f.filter.append_move(move allowing(arch).filter)
+    f.allow_sockets(arch)
     f.allow_values("tkill", 1, [SIGABRT])
     f
 }
@@ -60,6 +72,14 @@ priv fn allowing(arch: Arch) -> Filter {
     f.filter.push(Rule { syscall: "mprotect", args: .Some([access]) })
     f.filter.push(Rule { syscall: "mmap", args: .Some([flags, access]) })
     f
+}
+
+/// What vsock needs to accept and make connections: Unix sockets and nothing else.
+priv fn Filter.allow_sockets(mut f: Filter, arch: Arch) {
+    f.allow_values("socket", 0, [AF_UNIX])
+    f.allow_values("fcntl", 1, [F_GETFL, F_SETFL])
+    for name in ["connect", "accept4", "close", "epoll_ctl", "epoll_pwait", "uname"] { f.allow(name) }
+    if arch == .X86_64 { f.allow("epoll_wait") }
 }
 
 priv fn Filter.allow(mut f: Filter, name: str) { f.filter.push(Rule { syscall: name.clone() }) }

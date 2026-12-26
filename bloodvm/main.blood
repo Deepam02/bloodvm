@@ -1,7 +1,7 @@
 namespace bloodvm
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random } {
-    provide { host.RamSys, host.IoSys, host.PipeSys, host.TapSys, std.os.Libc, host.seccomp.SeccompSys } {
+    provide { host.RamSys, host.IoSys, host.PipeSys, host.TapSys, host.StreamSys, std.os.Libc, std.os.KqueueSys, std.os.EpollSys, host.seccomp.SeccompSys } {
         if std.os.target() is .Linux {
             if std.os.host_cpu() is .X86_64 {
                 provide { host.kvm.KvmSys, host.kvm.ArchSys, host.Hypervisor.KvmX86 } { app() }

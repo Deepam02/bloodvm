@@ -176,7 +176,7 @@ test "the built-in filters allow the guest's work and little else" {
         for f in [vmm_filter(arch), vcpu_filter(arch)] {
             for name in ["read", "write", "futex", "exit_group"] { assert verdict(f, arch, name, none)? == ALLOW }
             for name in [
-                "execve", "execveat", "clone", "clone3", "openat", "openat2", "socket", "connect", "ptrace", "process_vm_writev", "bpf",
+                "execve", "execveat", "clone", "clone3", "openat", "openat2", "ptrace", "process_vm_writev", "bpf",
                 "mount", "setns", "unshare", "seccomp", "prctl", "kill", "tgkill", "memfd_create", "io_uring_setup", "userfaultfd"
             ] { assert verdict(f, arch, name, none)? == TRAP }
             assert verdict(f, arch, "mmap", [0, 4096, 3, 0x22, 0, 0])? == ALLOW
@@ -186,13 +186,15 @@ test "the built-in filters allow the guest's work and little else" {
             assert verdict(f, arch, "mprotect", [0, 4096, 3, 0, 0, 0])? == ALLOW
             assert verdict(f, arch, "mprotect", [0, 4096, 5, 0, 0, 0])? == TRAP
             assert verdict(f, arch, "ioctl", [3, KVM_IRQ_LINE, 0, 0, 0, 0])? == ALLOW
+            // Unix sockets for vsock, but no way onto the network.
+            assert verdict(f, arch, "socket", [1, 1, 0, 0, 0, 0])? == ALLOW
+            for family in [2, 10, 16, 17, 40] { assert verdict(f, arch, "socket", [family, 1, 0, 0, 0, 0])? == TRAP }
             // KVM_CREATE_VM, and TIOCSTI, which types into the terminal.
             assert verdict(f, arch, "ioctl", [3, 0xae01, 0, 0, 0, 0])? == TRAP
             assert verdict(f, arch, "ioctl", [0, 0x5412, 0, 0, 0, 0])? == TRAP
         }
         assert verdict(vcpu_filter(arch), arch, "ioctl", [3, KVM_RUN, 0, 0, 0, 0])? == ALLOW
         assert verdict(vmm_filter(arch), arch, "ioctl", [3, KVM_RUN, 0, 0, 0, 0])? == TRAP
-        assert verdict(vmm_filter(arch), arch, "pwritev", none)? == TRAP
     }
 }
 
