@@ -9,6 +9,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir \
   dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init
 python3 -I tests/config.py "$work" /guest/Image /guest/test-initrd 2 /guest > "$work/vm.json"
+python3 -I tests/tiny_kernel.py "$work/loop" $ARCH forever
 
 # Runs in the jail in place of a monitor and describes what it got.
 cat > "$work/show" <<'S'
@@ -128,11 +129,44 @@ jailer --id vm-2 --exec-file /bin/bloodvm --uid 123 --gid 456 > /tmp/log 2>&1
 expect used-jail-refused test $? = 1
 jailer --id ../x --exec-file /bin/bloodvm --uid 123 --gid 456 > /tmp/log 2>&1
 expect bad-id-refused grep -q 'Invalid instance ID' /tmp/log
+
+# A working set made outside a jail serves inside, where none can be made.
+# request SOCKET METHOD PATH BODY
+request() { { printf '%s %s HTTP/1.1\r\nContent-Length: %d\r\n\r\n%s' "$2" "$3" ${#4} "$4"; usleep 100000; } | timeout 5 nc local:$1 > /tmp/answer; }
+answered() { grep -q "$1" /tmp/answer || { cat /tmp/answer /tmp/log | head -c 2000; false; }; }
+until_ready() { for _ in $(seq 400); do [ -S $1 ] && break; usleep 5000; done; }
+load='"snapshot_path": "guest/state", "mem_backend": {"backend_path": "guest/memory", "backend_type": "File"}, "resume_vm": true'
+if [ $(uname -m) = aarch64 ]; then
+  jail=/srv/jailer/bloodvm/vm-3/root; mkdir -p $jail/guest; cd $jail
+  echo '{"boot-source": {"kernel_image_path": "/guest/loop"}, "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 128}}' > /tmp/loop.json
+  bloodvm --api-sock /tmp/1.sock --config-file /tmp/loop.json < /dev/null > /dev/null 2>&1 & pid=$!
+  until_ready /tmp/1.sock; usleep 200000
+  request /tmp/1.sock PATCH /vm '{"state": "Paused"}'
+  request /tmp/1.sock PUT /snapshot/create '{"snapshot_path": "guest/state", "mem_file_path": "guest/memory"}'
+  kill $pid
+  bloodvm --api-sock /tmp/2.sock < /dev/null > /dev/null 2>&1 & pid=$!
+  until_ready /tmp/2.sock
+  request /tmp/2.sock PUT /snapshot/load "{$load}"
+  request /tmp/2.sock PUT /snapshot/working-set '{"path": "guest/list"}'
+  expect list-made-outside answered ' 204 '
+  kill $pid
+  chown -R 123:456 guest; cd /
+  jailer --id vm-3 --exec-file /bin/bloodvm --uid 123 --gid 456 -- --api-sock /guest/sock < /dev/null > /tmp/log 2>&1 & pid=$!
+  until_ready $jail/guest/sock
+  request $jail/guest/sock PUT /snapshot/load "{$load, \"working_set_path\": \"guest/list\"}"
+  expect jailed-load-with-list answered ' 204 '
+  usleep 200000
+  expect jailed-list-used sh -c '! grep -a "ignoring the working set" /tmp/log'
+  expect jailed-clone-runs test $(wc -c < /tmp/log) -gt 100
+  request $jail/guest/sock PUT /snapshot/working-set '{"path": "guest/other"}'
+  expect jailed-list-refused answered 'Working set error: Cannot read /proc/self/pagemap: No such file'
+  kill $pid
+fi
 echo finished
 poweroff -f
 S
 L1_MIB=2048 tools/nested/run.sh "$work/script" 90 inside.sh="$work/inside.sh" guest/show="$work/show" bin/jailer=.build/jailer-$ARCH \
   bin/fc-jailer="$FIRECRACKER/jailer-v1.19.0-$ARCH" guest/test-initrd="$work/initrd" guest/vm.json="$work/vm.json" \
-  guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" > "$work/out"
+  guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" guest/loop="$work/loop" > "$work/out"
 cat "$work/out"
 grep -q '^finished' "$work/out" && ! grep -q '^not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }

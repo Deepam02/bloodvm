@@ -4,9 +4,13 @@ namespace host
 pub shareable extern service IoSys {
     fn preadv(fd: i32, @ptr iov: [u64], count: i32, offset: i64) -> i64 fails { std.os.Errno } = "preadv";
     fn pwritev(fd: i32, @ptr iov: [u64], count: i32, offset: i64) -> i64 fails { std.os.Errno } = "pwritev";
+    fn pread_words(fd: i32, @ptr mut words: [u64], len: u64, offset: i64) -> i64 fails { std.os.Errno } = "pread";
     fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { std.os.Errno } = "lseek";
     fn ftruncate(fd: i32, size: i64) -> i32 fails { std.os.Errno } = "ftruncate";
     fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync";
+    /// Only Linux has these two.
+    fn fallocate(fd: i32, mode: i32, offset: i64, size: i64) -> i32 fails { std.os.Errno } = "fallocate";
+    fn sysinfo(@ptr mut info: [u64]) -> i32 fails { std.os.Errno } = "sysinfo";
     fn getentropy(at: u64, len: u64) -> i32 fails { std.os.Errno } = "getentropy";
 }
 

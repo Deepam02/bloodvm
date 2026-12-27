@@ -30,7 +30,8 @@ if [ "${1:-}" = kvm ]; then
 # One address for both: the guest won't ask again which its neighbour has.
 for t in 0 1; do tunctl -t tap$t > /dev/null; ifconfig tap$t hw ether 06:00:ac:10:00:01; ip link set tap$t up; done
 mkdir -p /tmp/w; mv /guest/*.img /guest/vm*.json /tmp/w; cd /tmp/w; BLOODVM=bloodvm VSOCK=vsock UFFD=/guest/uffd
-use_tap() { ip addr flush dev tap$((1 - $1)); ip addr add 172.16.0.1/24 dev tap$1; }
+use_tap() { ip addr flush dev tap$((1 - $1)); ip link set tap$1 up; ip addr add 172.16.0.1/24 dev tap$1; }
+silence_tap() { ip link set tap$1 down; }
 request() { printf '%s %s HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "$2" "$3" "${#4}" "${4:-}" | { cat; usleep 40000; } | timeout 20 nc local:$1.sock | tr -d '\r'; echo; }
 S
     cat tests/snapshot-steps.sh; } > "$work/script"
@@ -42,7 +43,7 @@ else
 cd "$work"; BLOODVM="$PWD/.build/bloodvm" VSOCK="$PWD/.build/vsock-host"
 S
     cat <<'S'
-use_tap() { :; }
+use_tap() { :; }; silence_tap() { :; }
 request() { curl -s -i -m 20 --unix-socket $1.sock -X $2 "http://localhost$3" ${4:+-d "$4"} | tr -d '\r'; echo; }
 S
     cat tests/snapshot-steps.sh; } > "$work/script"

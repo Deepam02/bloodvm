@@ -17,6 +17,7 @@ priv const DEVICE_IO: [str; 4] = ["preadv", "pwritev", "readv", "fsync"]
 const PROT_EXEC: u64 = 4
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x22
 const MADV_DONTNEED: u64 = 4
+const MADV_POPULATE_WRITE: u64 = 23
 const SIGABRT: u64 = 6
 /// The signal `host.kvm` kicks a vCPU with.
 const SIGUSR1: u64 = 10
@@ -29,6 +30,9 @@ const F_GETFL: u64 = 3
 const F_SETFL: u64 = 4
 const AF_UNIX: u64 = 1
 const TUNSETOFFLOAD: u64 = 0x4004_54d0
+
+/// `FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE`.
+const PUNCH_HOLE: u64 = 3
 
 const KVM_RUN: u64 = 0xae80
 /// For memory hotplug.
@@ -89,7 +93,8 @@ priv fn Filter.allow_snapshots(mut f: Filter, arch: Arch) {
     f.allow_values("ioctl", 1, [KVM_GET_DIRTY_LOG])
     f.allow_values("ioctl", 1, state)
     f.allow_open(arch, O_CREAT | O_ACCMODE, O_CREAT | O_WRONLY)
-    for name in ["ftruncate", "mincore"] { f.allow(name) }
+    for name in ["ftruncate", "mincore", "sysinfo", "pread64"] { f.allow(name) }
+    f.allow_values("fallocate", 1, [PUNCH_HOLE])
 }
 
 /// Allows opening files if the bits `mask` of the flags are `val`.
@@ -112,6 +117,8 @@ pub fn vcpu_filter(arch: Arch) -> Filter {
     f.filter.append_move(move allowing(arch).filter)
     f.allow_sockets(arch)
     f.allow_values("tkill", 1, [SIGABRT])
+    // For the working set of a snapshot.
+    f.allow_values("madvise", 2, [MADV_POPULATE_WRITE])
     f
 }
 

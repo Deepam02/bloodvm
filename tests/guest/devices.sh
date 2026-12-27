@@ -16,3 +16,5 @@ now() { cut -d' ' -f1 /proc/uptime; }
 a=$(now); dd if=/dev/zero bs=1000 count=400 2>/dev/null | nc 172.16.0.1 5001
 while grep -q ':1389 0[^56]' /proc/net/tcp; do usleep 5000; done
 check net-limited awk "BEGIN{d = $(now) - $a; exit !(d > 1.0 && d < 3)}"
+# The host still has a request to send.
+sleep 1

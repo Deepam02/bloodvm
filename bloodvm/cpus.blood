@@ -21,6 +21,10 @@ const LOAD: u64 = 6
 /// guest time should catch up with that.
 const CLOCK: u64 = 7
 
+/// Copies the pages in `Saved.ahead` before the vCPU next runs. Orders that come
+/// meanwhile go first, so nobody waits for it.
+const COPY: u64 = 8
+
 // Reports to the main thread. The vCPU's index is in the tag's upper half.
 const CREATED: u64 = 1
 const PAUSED: u64 = 2
@@ -69,6 +73,8 @@ pub struct Saved {
     pub taken_at: Option<u64> = .None
     /// Whether guest time then goes on as if it had never stood still.
     pub catch_up: bool = false
+    /// Guest memory to copy before the guest runs: host address and length.
+    pub ahead: Vec<(u64, u64)> = []
 }
 
 /// Starts one thread per vCPU and returns once every vCPU exists, all of them off.
@@ -148,6 +154,14 @@ pub fn Crew.save(c: Crew) -> (Vec<vmm.snapshot.Cpu>, u64) needs { host.PipeSys, 
 pub fn Crew.load(c: Crew, move cpus: Vec<vmm.snapshot.Cpu>, taken_at: u64, catch_up: bool) needs { host.PipeSys } fails { host.Error } {
     std.sync.Shared.with_mutex(c.desk) { mut d => d.cpus = cpus.clone(); d.taken_at = .Some(taken_at); d.catch_up = catch_up }
     for inbox in c.inboxes { told(try inbox.send(host.Message { tag: LOAD }))? }
+}
+
+/// Has the boot vCPU give these ranges their private copies before it next runs.
+/// This returns at once, and so does resuming: a VM loaded long before it runs has
+/// them for free, and any other can still be paused.
+pub fn Crew.copy_ahead(c: Crew, move ahead: Vec<(u64, u64)>) needs { host.PipeSys } fails { std.os.Errno } {
+    std.sync.Shared.with_mutex(c.desk) { mut d => d.ahead = ahead.clone() }
+    c.inboxes[0].send(host.Message { tag: COPY })?
 }
 
 /// Waits until every vCPU has done what `Crew.load` asked.
@@ -278,7 +292,7 @@ priv fn cpu_thread(s: Seat, siblings: [host.Pipe], move devices: Board, move des
 
 /// Creates the seat's vCPU and runs it. Returns why the VM ended, or `.None`
 /// if this thread was told to stop.
-priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board, desk: std.sync.Shared<std.sync.Mutex<Saved>>) -> Option<Stop> needs { host.Hypervisor, host.PipeSys, host.seccomp.SeccompSys, DeviceHost } fails { host.Error, std.os.Errno } {
+priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board, desk: std.sync.Shared<std.sync.Mutex<Saved>>) -> Option<Stop> needs { host.Hypervisor, host.PipeSys, host.RamSys, host.seccomp.SeccompSys, DeviceHost } fails { host.Error, std.os.Errno } {
     let cpu = host.Hypervisor.create_cpu(s.vm, s.index)?
     defer host.Hypervisor.close_cpu(cpu)
     let kick = host.Hypervisor.kick_handle(cpu)
@@ -347,10 +361,17 @@ priv fn Board.power_off(b: Board, index: u64) {
 /// A paused vCPU only runs on RESUME, even if another one started it meanwhile.
 /// `off` means the guest hasn't turned this vCPU on, so only START may run it,
 /// unless the hypervisor tracks that itself.
-priv fn Seat.wait_for_go(s: Seat, cpu: host.Cpu, desk: std.sync.Shared<std.sync.Mutex<Saved>>, off: bool) -> bool needs { host.Hypervisor, host.PipeSys } fails { host.Error, std.os.Errno } {
+priv fn Seat.wait_for_go(s: Seat, cpu: host.Cpu, desk: std.sync.Shared<std.sync.Mutex<Saved>>, off: bool) -> bool needs { host.Hypervisor, host.PipeSys, host.RamSys } fails { host.Error, std.os.Errno } {
     let off = off
     let paused = false
+    let go = false
+    let ahead: Vec<(u64, u64)> = []
     loop {
+        if ahead.is_empty() && go { return true }
+        if !ahead.is_empty() && !s.inbox.has_message()? {
+            host.copy_ahead(mut ahead)
+            continue
+        }
         let order = s.inbox.receive()?
         match order.tag {
             START => {
@@ -361,6 +382,7 @@ priv fn Seat.wait_for_go(s: Seat, cpu: host.Cpu, desk: std.sync.Shared<std.sync.
             PAUSE => {
                 paused = true
                 host.Hypervisor.note_pause(cpu)
+                go = false
                 s.reports.send(host.Message { tag: PAUSED | s.index << 32 })?
             }
             SAVE => s.report(try s.save(cpu, desk, off))?
@@ -369,10 +391,11 @@ priv fn Seat.wait_for_go(s: Seat, cpu: host.Cpu, desk: std.sync.Shared<std.sync.
                 off = saved.off
                 s.report(try host.Hypervisor.restore_cpu(s.vm, cpu, saved.registers))?
             }
+            COPY => { ahead = std.sync.Shared.with_mutex(desk) { mut d => std.mem.take(mut d.ahead) } }
             CLOCK => s.report(try host.Hypervisor.restore_clock(s.vm, cpu, saved_cpu(desk, s.index).clock, order.a, order.b == 1))?
             RESUME => {
                 paused = false
-                if !off || host.Hypervisor.starts_cpus() { return true }
+                go = !off || host.Hypervisor.starts_cpus()
             }
             _ => return false
         }

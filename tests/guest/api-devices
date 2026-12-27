@@ -93,5 +93,5 @@ req PATCH /hotplug/memory '{"requested_size_mib": 0}'
 until_has /hotplug/memory '"plugged_size_mib":0'
 req GET /hotplug/memory
 req PUT /hotplug/memory '{"total_size_mib": 512}'
-for _ in $(seq 100); do grep -q 'guest done' "$out" && break; usleep 100000; done
+for _ in $(seq 100); do grep -q 'net-limited' "$out" && break; usleep 100000; done
 req PUT /actions '{"action_type": "FlushMetrics"}'

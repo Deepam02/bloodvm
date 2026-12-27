@@ -83,6 +83,8 @@ pub struct LoadSnapshot {
     pub pmem_overrides: Vec<PmemOverride> = []
     pub clock_realtime: bool = false
     pub huge_pages: SnapshotPages = .Snapshot
+    /// Not in Firecracker: a list from `PUT /snapshot/working-set`.
+    pub working_set_path: Option<str> = .None
 }
 
 /// Where the memory is, whichever field said so.

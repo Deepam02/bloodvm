@@ -1,7 +1,7 @@
 # The snapshot checks, for tests/snapshot.sh on a Mac and in the nested host.
 # Needs: BLOODVM and VSOCK, the programs; `request SOCKET METHOD PATH [BODY]`,
-# which prints the answer with its headers; `use_tap N`; and in the current
-# directory vm1.json, vm2.json and what they name.
+# which prints the answer with its headers; `use_tap N` and `silence_tap N`; and
+# in the current directory vm1.json, vm2.json and what they name.
 
 fail() { echo "not ok $1"; shift; for f; do echo "== $f"; tail -n 40 "$f"; done; }
 check() { name=$1; shift; if "$@" > check.out 2>&1; then echo "ok $name"; else fail "$name" check.out $logs; fi; }
@@ -52,11 +52,20 @@ uffd() {
   until [ -S uffd.sock ]; do sleep 0.02; done
   run $1
   check $1-load is 204 $1 PUT /snapshot/load "{\"snapshot_path\": \"$2\", \"mem_backend\": {\"backend_path\": \"uffd.sock\", \"backend_type\": \"Uffd\"}, \"resume_vm\": true}"
+  check $1-has-no-list refused "Working set error: the microVM's memory doesn't come from a file" $1 PUT /snapshot/working-set '{"path": "list.uffd"}'
   finish $1
   kill $handler 2> /dev/null || true
 }
 answers() { want=$1; shift; request "$@" > answer; cat answer; grep -q "$want" answer; }
 refused() { why=$1; shift; is 400 "$@" && grep -qF "$why" answer; }
+
+kib() { du -k $1 | cut -f1; }
+# At most $1 pages differ between two files of memory.
+alike() { cmp -l $2 $3 | awk -v most=$1 '{ page = int(($1 - 1) / 4096); if (page != last || !n) n++; last = page } END { print n + 0 " pages differ"; exit !(n <= most) }'; }
+
+le32() { printf "\\$(printf %03o $(($1 & 255)))\\$(printf %03o $(($1 >> 8 & 255)))\\$(printf %03o $(($1 >> 16 & 255)))\\$(printf %03o $(($1 >> 24 & 255)))"; }
+# A working set that says the guest wrote to all of a memory of $1 pages.
+all_written() { printf 'BLOODWS\0'; le32 1; le32 $1; le32 0; le32 1; le32 0; le32 0; le32 $1; }
 
 $VSOCK serve ./v.sock_52 & echo1=$!
 $VSOCK serve ./w.sock_52 & echo2=$!
@@ -72,12 +81,30 @@ for cpus in 1 2; do
   wait $call
   check $a-create-running refused 'Create snapshot error: Cannot save the microVM state: Operation not allowed: snapshot requires a paused microVM' \
     $a PUT /snapshot/create '{"snapshot_path": "state1", "mem_file_path": "memory"}'
+  check $a-has-no-list refused "Working set error: the microVM wasn't restored from a snapshot" $a PUT /snapshot/working-set '{"path": "list.good"}'
   check $a-hotplug is 204 $a PATCH /hotplug/memory '{"requested_size_mib": 200}'
   check $a-counts wait_for 'count 0 5' $a.log
   pause $a; before=$bytes
   check $a-create-nowhere refused 'Create snapshot error: Cannot perform open on the snapshot backing file: No such file or directory (os error 2)' \
     $a PUT /snapshot/create '{"snapshot_path": "no/state", "mem_file_path": "memory"}'
+  # A frame would change the paused guest's memory.
+  silence_tap 0
   create $a Full state1
+  # Over an old file it must clear what the guest's empty pages would leave.
+  size=$(wc -c < memory); head -c $size /dev/urandom > full
+  check $a-create-over is 204 $a PUT /snapshot/create '{"snapshot_path": "state0", "mem_file_path": "full"}'
+  # Each snapshot tells the guest anew that vsock connections ended: some 20 bytes.
+  # A page left as it was would differ in some 4000.
+  check $a-same-memory test $(cmp -l memory full | wc -l) -le 32
+  check $a-sparse test $(kib memory) -lt $((size / 2048))
+  rm full
+  # Without tracking, a `Diff` has every page in memory, also the zeroes: a hole
+  # would mean that the page hasn't changed.
+  if [ $cpus = 1 ]; then
+    check $a-create-apart is 204 $a PUT /snapshot/create '{"snapshot_type": "Diff", "snapshot_path": "state0", "mem_file_path": "diff"}'
+    check $a-diff-keeps-zeroes test $(kib diff) -gt $(kib memory)
+    rm diff
+  fi
 
   # Two copies of one VM: the second needs its own disk, network and socket.
   use_tap 1
@@ -111,15 +138,50 @@ for cpus in 1 2; do
   resume $c
   for cpu in $(seq 0 $((cpus - 1))); do check $c-cpu$cpu-counts wait_for "count $cpu " $c.log; done
   sleep 0.2; pause $c; second=$bytes
-  create $c Diff state3
+  # Either way it writes to the file it runs from.
+  create $c $([ $cpus = 1 ] && echo Full || echo Diff) state3
   resume $c
   finish $c
   check $c-goes-on goes_on $c $a $before
 
   rm -f v.sock; run $d
   check $d-load load $d state3 true
+  if [ -e /proc/self/pagemap ]; then
+    check $d-count wait_for 'count 0 ' $d.log
+    check $d-list is 204 $d PUT /snapshot/working-set '{"path": "list.good"}'
+  else
+    check $d-list refused 'Working set error: Cannot read /proc/self/pagemap' $d PUT /snapshot/working-set '{"path": "list.good"}'
+    all_written 1 > list.good
+  fi
   finish $d
   check $d-goes-on goes_on $d $c $second
+
+  # A snapshot of a clone leaves the holes in the file it runs from, even if
+  # nothing is restored as huge pages. Restoring changes a few pages of devices.
+  e=aside$cpus before=$(kib memory); rm -f v.sock; run $e
+  check $e-load load $e state3 false "$([ $cpus = 2 ] || echo ', "huge_pages": "None"')"
+  check $e-create is 204 $e PUT /snapshot/create '{"snapshot_path": "state0", "mem_file_path": "full"}'
+  echo "$e: the file took $before KiB and takes $(kib memory)"
+  check $e-leaves-holes test $(kib memory) -lt $((before + 1024))
+  check $e-sparse test $(kib full) -lt $((before + 1024))
+  check $e-same-memory alike 32 memory full
+  eval "kill \$pid_$e"; rm full
+
+  # Whatever a list says, the guest goes on the same.
+  head -c 5000 /dev/urandom > list.noise
+  all_written 1 > list.other
+  all_written $(($(wc -c < memory) / 4096)) > list.all
+  rm -f list.pipe; mkfifo list.pipe
+  for kind in good all noise other pipe missing; do
+    e=$kind$cpus; rm -f v.sock; run $e
+    check $e-load load $e state3 true ", \"working_set_path\": \"list.$kind\""
+    # Perhaps while it still copies what the list names.
+    pause $e; resume $e
+    finish $e
+    check $e-goes-on goes_on $e $c $second
+    want=1; case $kind in all) want=0;; good) [ ! -e /proc/self/pagemap ] || want=0;; esac
+    check $e-warns test $(grep -c 'ignoring the working set' $e.err) = $want
+  done
 
   # The nested host's kernel has no userfaultfd, so this waits for one that has.
   [ ! -e /proc/sys/vm/unprivileged_userfaultfd ] || uffd uffd$cpus state3

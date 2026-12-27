@@ -1,0 +1,143 @@
+# Benchmarks
+
+All of them compare with Firecracker's own release binary on the same machine, with the same guest, taking turns, and with both monitors' seccomp filters on. Losses are listed too. Nothing has been measured on bare metal or on Intel processors yet.
+
+`tests/compare.sh BLOODVM FIRECRACKER` measures the start of a VM on any Linux machine with KVM in half a minute. The others run there from a Mac, as [status.md](status.md#checks) describes.
+
+## x86-64
+
+Against the official Firecracker 1.19.0 binary on 2026-12-27, in a cloud virtual machine: 4 vCPUs of an AMD EPYC 9355P, 8 GB, Ubuntu 24.04, Linux 7.0. KVM is therefore **nested, and the processor is shared** with other customers, so times vary from round to round. Seccomp is on and the two take turns. Raw output: [results/2026-12-27-x86_64](results/2026-12-27-x86_64).
+
+| Measure | BloodVM | Firecracker | |
+| --- | --- | --- | --- |
+| `InstanceStart` to first guest instruction, configured 50 ms before, 36 MB kernel | 0.8-1.0 ms | 14-15 ms | 15-20x faster |
+| The same without a pause, from launching the monitor | 14-15 ms | 16-18 ms | about level; exactly level in `compare.sh` |
+| Launch to first guest instruction, config file, 4 KB kernel | 2.4-4.8 ms | 2.1-4.3 ms | level |
+| Private memory per monitor | 323 kB | 261 kB | 1.2x more |
+| Read 4 KiB | 31 us | 52 us | 1.7x faster |
+| Write 4 KiB | 35 us | 49 us | 1.4x faster |
+| Read 1 MiB into contiguous memory | 140 us | 171 us | 1.2x faster |
+| Read 1 MiB into scattered pages | 209 us | 718 us | 3.4x faster |
+| Ping | 49 us | 83 us | 1.7x faster |
+| Smallest frames sent | 437,000/s | 282,000/s | 1.6x faster |
+| Smallest frames received | 430,000/s | 419,000/s | level |
+| Vsock round trip | 101 us | 99 us | level |
+| Vsock connection, from the guest or the host | 309, 134 us | 367, 158 us | 1.2x faster, within the noise |
+| `PUT /snapshot/load` to the first byte of a restored bare loop, 128 MiB | 6.5-11.6 ms | 8.1-13.7 ms | about 1.2x faster; not in every round |
+| The same, 512 MiB | 6.4-13.6 ms | 7.5-16.9 ms | about 1.2x faster; not in every round |
+| The same, Linux printing from a shell, 128 and 512 MiB | 10.2-28.0 ms | 10.1-34.7 ms | level: it varies more than the two differ |
+| Load of a device register | 0.3 us | 10 us | no exit |
+| Store to a device register | 11 us | 10 us | 0.9x: slower |
+
+### Snapshots of a Linux guest
+
+`tests/bench-restore.sh 11`: a guest of 512 MiB with 113 MiB in use, files on `tmpfs` unless it says otherwise, huge pages on request (`madvise`). Ranges are those of the rounds' medians: [first run](results/2026-12-27-x86_64/bench-snapshots.txt) and [four more rounds, each from new snapshots](results/2026-12-27-x86_64/bench-snapshots-again.txt).
+
+| Measure | BloodVM | Firecracker | |
+| --- | --- | --- | --- |
+| First write to 256 MiB of memory that was free in the snapshot | 0.50-0.59 s | 3.70-3.73 s | 6-7x faster |
+| `Full` snapshot to a new file | 33-41 ms | 121-137 ms | 3-4x faster |
+| The same over an old file | 15-20 ms | 55-57 ms | 3-4x faster |
+| `Full` snapshot to a new file on ext4 | 163-220 ms | 564-670 ms | 3x faster |
+| Its size on disk | 114 MiB | 512 MiB | 4.5x smaller |
+| Load until the API answers | 3.1-4.3 ms | 2.9-3.6 ms | level, or up to 1.4x slower |
+| Load until the guest answers | 26-35 ms | 33-35 ms | about level |
+| Then 800 runs of 2 or 3 scattered pages, a third written | 61-69 ms | 66-71 ms | level |
+| Then writing 16 MiB of old memory | 212-215 ms | 211-214 ms | level |
+| Memory of an idle clone, with its share of the file (Pss) | 1.9 MB | 2.0 MB | level |
+
+With a working set that lists exactly this work, which is the best case, the 16 MiB take 5.6 ms. From a cold page cache on ext4 the first three steps together take 0.25 s instead of 0.72 s, and 0.72 s in Firecracker. In return the load answers after 8 ms instead of 4, or 150 ms instead of 10 with a cold cache, and an idle clone has 25 MB of private memory instead of 0.8 MB. For pages that aren't on the list nothing gets faster.
+
+The raw output also has a guest of 128 MiB whose shell prints without end. Its first byte comes after some 4 ms or some 57 ms with either monitor, depending on the moment its snapshot was taken. Each run restores one snapshot many times, so a single run says nothing there, even where one monitor seems 15 times faster.
+
+### Restore of small guests
+
+The restore rows above give the range of the medians of 18 rounds of `tests/bench-restore.sh 30`. For the bare loop the ratio is the median of the rounds' ratios, and BloodVM had the lower median in 17 of the 18 at either size. 95th percentiles were 10-48 ms for BloodVM and 15-55 ms for Firecracker, Linux included. Six more rounds are not in the raw output: three were set aside because a test suite ran beside them, and in those 512 MiB was about level; three were a separate check of the first ones. With them it is 22 of 24 rounds at 128 MiB and 21 of 24 at 512 MiB.
+
+With 32 requests at a time Firecracker's disk rate varied fourfold between rounds, so there is no result to give for that.
+
+## arm64
+
+Against the official Firecracker 1.19.0 binary, on 2026-12-26 with nothing else running. Both run in the same Linux guest, **nested on an M5 MacBook Air**, with seccomp on and taking turns. Bare-metal numbers will differ. Where a range is given, it is that of the rounds' medians. The raw output is in [results/2026-12-26](results/2026-12-26).
+
+### Startup and restore
+
+`tests/bench.sh 30` and `tests/bench-restore.sh 30`.
+
+| Measure | BloodVM | Firecracker | |
+| --- | --- | --- | --- |
+| `InstanceStart` to first guest instruction, configured 50 ms before, 36 MB kernel | 0.75-1.1 ms | 14-18 ms | 12-22x faster |
+| The same without a pause, from launching the monitor | 3.8-5.8 ms | 4.1-4.5 ms | level; BloodVM's p95 is worse, 10-11 ms against 5-8 ms |
+| Launch to first guest instruction, config file, 4 KB kernel | 0.8-1.9 ms | 0.8-1.9 ms | level |
+| `PUT /snapshot/load` to the first byte of a restored bare loop, 128 MiB | 1.1 ms | 1.5 ms | 1.4x faster |
+| The same, 512 MiB | 1.2 ms | 2.1 ms | 1.8x faster, varies |
+| The same, Linux printing from a shell, 128 MiB | 14.6 ms | 15.2 ms | level |
+| The same, 512 MiB | 14.6 ms | 14.9 ms | level |
+
+The first row is not work saved but work done earlier: BloodVM builds the VM while the API is quiet. It helps whoever configures a VM ahead of its start, and nobody else. The pause before `InstanceStart` also seems to slow Firecracker down on this machine, so part of the ratio may come from that.
+
+### Memory
+
+Private memory of each of ten monitors beside idle 128 MiB guests, six rounds. What one more VM costs is this and its guest's memory; the program's code, 2.1 MB for BloodVM, is shared.
+
+| | BloodVM | Firecracker |
+| --- | --- | --- |
+| Without a stray huge page | 272 kB | 164 kB |
+| With one | 2.3 MB | 2.2 MB |
+| Processes that got one, where Linux hands them out freely (`transparent_hugepage/enabled` is `always`) | 9 of 60, between 0 and 7 of 10 per round | 52 of 60 |
+
+So BloodVM takes less on average on such a host, and more where huge pages must be asked for (`madvise`).
+
+A bare C program that makes only the KVM calls every monitor needs takes 0.9 ms from launch to the first guest instruction, so no monitor can be much faster than 1.4 ms at that on this machine.
+
+A restored Linux takes some 400 page faults before it prints, and nested KVM makes each one slow. Without a working set, neither monitor controls that time.
+
+### Snapshots of a Linux guest
+
+`tests/bench-restore.sh 11` on nested arm64: a guest of 512 MiB with 112 MiB in use, files on `tmpfs` unless it says otherwise. Medians; the laptop was shared, so small differences mean nothing. [The raw output](results/2026-12-27-snapshots/bench-restore.txt) has the spread, and an older BloodVM.
+
+| | BloodVM | with a working set | Firecracker 1.19 |
+| --- | --- | --- | --- |
+| Full snapshot to a new file, three rounds | 14-16 ms | | 44-47 ms |
+| The same on ext4, four rounds | 25-99 ms | | 68-384 ms |
+| Its size on disk | 112 MiB | | 512 MiB |
+| Load until the API answers | 0.7 ms | 2.5 ms | 1.2 ms |
+| The same from ext4 with a cold page cache | 1.8 ms | 21 ms | 3.6 ms |
+| Load until the guest answers | 19 ms | 13 ms | 26 ms |
+| The same from ext4 with a cold page cache | 31 ms | 32 ms | 42 ms |
+| Resume 100 ms after the load until the guest answers | 28 ms | 18 ms | 30 ms |
+| Then 800 runs of 2 or 3 scattered pages, a third written | 62 ms | 57 ms | 65 ms |
+| The same, but on other pages than the list's | 62 ms | 61 ms | 62 ms |
+| Then writing 16 MiB of old memory | 136 ms | 6.0 ms | 124 ms |
+| Then writing 256 MiB of free memory | 229 ms | 115 ms | 2016 ms |
+| Private memory of an idle clone | 0.5 MB | 27 MB | 2.8 MB |
+| Shell guest of 128 MiB: load until it prints | 16 ms | 9 ms | 16 ms |
+
+**The working set is the best case.** Except in the row that says otherwise, each clone repeats exactly the accesses the list was made from, page by page. Work whose pages change from request to request gains nothing for them and still pays for the list: in that row 5.8 MB of private memory instead of 3.2 MB. An idle clone has the whole list for nothing. The load answers later because dense blocks are copied first; the scattered pages no longer delay it: with a list of 255 pages in every 512, [the answer takes 0.8 to 0.9 ms instead of 24 to 25](results/2026-12-27-snapshots/resume-with-list.txt). A list is for clones that do the work it describes. [What else was tried](results/2026-12-27-snapshots/working-set-variants.txt) didn't pay.
+
+On ext4 the times for a `Full` depend on what the disk was doing: in two of the four rounds BloodVM was the slower one, 95 against 68 ms and 99 against 92 ms.
+
+### Device I/O
+
+`tests/bench-io.sh 5`: medians of five boots each. Disk requests are `O_DIRECT` in the guest and hit the host's page cache.
+
+| Measure | BloodVM | Firecracker | |
+| --- | --- | --- | --- |
+| Read 4 KiB, one at a time | 108 us | 171 us | 1.6x faster |
+| Write 4 KiB, one at a time | 109 us | 172 us | 1.6x faster |
+| Read 4 KiB, 32 at a time | 170,000/s | 106,000/s | 1.6x faster |
+| Write 4 KiB, 32 at a time | 171,000/s | 107,000/s | 1.6x faster |
+| Read 1 MiB into contiguous memory | 139 us | 207 us | 1.5x faster |
+| Read 1 MiB into scattered pages | 258 us | 1464 us | 5.7x faster |
+| Vsock, first round trip on a connection | 420 us | 441 us | level |
+| Vsock round trip | 151 us | 206 us | 1.4x faster |
+| Vsock connection from the guest | 213 us | 385 us | 1.8x faster |
+| Vsock connection from the host | 302 us | 457 us | 1.5x faster |
+| Ping | 105 us | 171 us | 1.6x faster |
+| Smallest frames sent | 1,820,000/s | 298,000/s | 6.1x faster |
+| Smallest frames received | 1,860,000/s | 1,500,000/s | 1.2x faster |
+| Load of a device register | under 0.1 us | 41 us | no exit |
+| Store to a device register | 45 us | 41 us | 0.9x: slower |
+| An exit the kernel handles | 21 us | 21 us | level: the same kernel code |
+
+An exit costs far more nested than on bare metal, and most of these gains come from fewer exits, so expect smaller ones there. Firecracker's PCI transport, not measured here, also avoids the register accesses.

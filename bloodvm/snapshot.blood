@@ -60,21 +60,22 @@ priv fn write_memory(p: vmm.api.CreateSnapshot, crew: Crew, size: u64) needs { s
     defer { let _ = host.PipeSys.close(file) }
     let step = "get_metadata"
     try {
-        if host.file_size(file)? != size {
+        let empty = host.file_size(file)? != size
+        if empty {
             step = "truncate"
             host.resize(file, 0)?
             step = "set_length"
             host.resize(file, size)?
         }
         step = "flush"
-        crew.ram.save(crew.vm, file, p.snapshot_type == .Diff, p.sync_snapshot_files)?
+        crew.ram.save(crew.vm, file, host.Saving { changed_only: p.snapshot_type == .Diff, sync: p.sync_snapshot_files, empty })?
     } catch {
         std.os.Errno { code } => fail unwritten("memory", step, std.os.Errno { code })
         e => fail e
     }
 }
 
-priv fn create_file(path: str, what: str, more: i32) -> i32 needs { std.os.Libc } fails { vmm.api.Refused } {
+pub fn create_file(path: str, what: str, more: i32) -> i32 needs { std.os.Libc } fails { vmm.api.Refused } {
     match move (try std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | more, 0o666)) {
         .Ok(fd) => std.os.into_raw(move fd)
         .Err(e) => fail unwritten(what, "open", e)
@@ -104,9 +105,13 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     let ran = false
     let _ = board.attach(c, mut extras)?
     defer { if !ran && c.vsock is .Some(v) { let _ = try std.sys.Fs.remove(v.uds_path) } }
-    let memory = extras.with(ram)
-    if extents(memory) != state.memory { fail misfit() }
-    fill_memory(memory, state.memory_size(), p)?
+    let blank = extras.with(ram)
+    if extents(blank) != state.memory { fail misfit() }
+    // KVM logs changes by small pages, and a client may insist on those.
+    let huge = !track_dirty && !(p.huge_pages is .None)
+    let (file, ahead) = fill_memory(blank, state.memory_size(), p, huge)?
+    defer { if file >= 0 { let _ = host.PipeSys.close(file) } }
+    let memory = blank.restored(file)
 
     let cpus = state.cpus.len()
     let vm = host.Hypervisor.create_vm(host.VmConfig { blank: std.mem.replace(mut control.blank, .None), ram, cpus, track_dirty })?
@@ -131,6 +136,7 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
             host.Hypervisor.restore_gic(vm, cpus, state.gic)?
             if vmm.x86.CpuState.vendor(state.cpus[0].registers) != vm.vendor { control.warn("Host CPU vendor ID differs from the snapshotted one") }
         }
+        if !ahead.is_empty() { crew.copy_ahead(move ahead)? }
         if c.mmds is .Some(service) { control.mmds.configure(service, control.journal.format.id) }
         if (try board.restore(state, mut control.mmds)) is .Err(_) { fail misfit() }
         if x86 {
@@ -166,29 +172,35 @@ priv fn read_state(path: str) -> vmm.snapshot.State needs { std.sys.Fs, std.os.L
     fail vmm.api.Refused { why: "Failed to get snapshot state from file: $why" }
 }
 
-/// Puts the saved contents behind memory nothing has touched yet.
-priv fn fill_memory(memory: host.Memory, size: u64, p: vmm.api.LoadSnapshot) needs { Host } fails { vmm.api.Refused, vmm.BadAddress } {
+/// Puts the saved contents behind memory nothing has touched yet. Returns the open
+/// memory file, if there is one, or -1, and what is left for `Crew.copy_ahead`.
+priv fn fill_memory(memory: host.Memory, size: u64, p: vmm.api.LoadSnapshot, huge: bool) -> (i32, Vec<(u64, u64)>) needs { Host } fails { vmm.api.Refused, vmm.BadAddress } {
     let from = p.backend()
     match from.backend_type {
-        .File => map_memory(memory, size, from.backend_path)?
+        .File => return map_memory(memory, size, from.backend_path, huge, read_working_set(p, size))?
         .Uffd => try { host.Hypervisor.serve_faults(memory, from.backend_path)? } catch {
             host.Error { code, .. } => fail vmm.api.Refused { why: "Failed to load guest memory: Error creating guest memory from uffd: ${os_error(std.os.Errno { code: code.to_i32() })}" }
             e => fail e
         }
         .SharedMemfd => fail vmm.api.not_built("the SharedMemfd memory backend")
     }
+    (-1, [])
 }
 
 /// Touching a mapped page past the end of its file kills the process, so the
 /// size must match first.
-priv fn map_memory(memory: host.Memory, size: u64, path: str) needs { std.os.Libc, host.RamSys, host.IoSys } fails { vmm.api.Refused } {
+priv fn map_memory(memory: host.Memory, size: u64, path: str, huge: bool, list: Option<vmm.working_set.WorkingSet>) -> (i32, Vec<(u64, u64)>) needs { std.os.Libc, host.RamSys, host.IoSys, host.PipeSys } fails { vmm.api.Refused } {
     let why = try {
         let file = std.os.open(path, std.os.O_RDONLY, 0)?
-        defer std.os.close_quiet(move file)
-        let fd = file.borrow().raw_fd()
+        let blocks = try file.fstat()
+        let fd = std.os.into_raw(move file)
+        let kept = false
+        defer { if !kept { let _ = host.PipeSys.close(fd) } }
         if host.file_size(fd)? == size {
-            memory.map_file(fd)?
-            return
+            let empty = memory.map_file(fd, std.sys.stat_blocks(blocks?).to_u64() * 512 < size, huge)?
+            let ahead = if list is .Some(set) { memory.prepare(fd, set, empty, huge)? } else { [] }
+            kept = true
+            return (fd, move ahead)
         }
         "Failed to restore guest memory: the file doesn't have the guest's size"
     } catch {

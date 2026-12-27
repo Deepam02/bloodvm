@@ -42,6 +42,7 @@ pub enum Action {
     ResizeMemory { size: MemorySize }
     CreateSnapshot { create: CreateSnapshot }
     LoadSnapshot { load: LoadSnapshot }
+    SaveWorkingSet { path: str }
     /// `json` is a custom CPU template.
     SetCpuConfig { json: str }
     Unplug { kind: Hotpluggable, id: str, force: bool }
@@ -193,6 +194,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
                     }
                     Action.LoadSnapshot { load }
                 }
+                "working-set" => Action.SaveWorkingSet { path: decode<WorkingSetBody>(body)?.path }
                 _ => fail r.no_such_path("/snapshot/$id")
             }
             "cpu-config" => Action.SetCpuConfig { json: document(body)? }
@@ -358,6 +360,9 @@ priv enum ActionType { FlushMetrics, InstanceStart, SendCtrlAltDel }
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct ActionBody { pub action_type: ActionType }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct WorkingSetBody { pub path: str }
 @derive(std.Json)
 priv enum VmState { Paused, Resumed }
 @derive(std.Json)

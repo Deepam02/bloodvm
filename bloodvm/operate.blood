@@ -30,6 +30,13 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             for prefix in ["", "vmm_"] { c.meters.set(vmm.metrics.slot("latencies_us.$prefix${kind}_create_snapshot"), us) }
             c.log("'create $kind snapshot' VMM action took $us us.")
         }
+        .SaveWorkingSet { path } => {
+            let loaded = c.loading
+            let .Some(load) = loaded else { fail vmm.api.Refused { why: "Working set error: the microVM wasn't restored from a snapshot" } }
+            // Behind a fault handler, pages only read look like pages written.
+            if !(load.backend().backend_type is .File) { fail vmm.api.Refused { why: "Working set error: the microVM's memory doesn't come from a file" } }
+            save_working_set(path, crew.ram)?
+        }
         .FlushMetrics => c.flush_metrics()
         .SendCtrlAltDel => if std.os.host_cpu() is .X86_64 {
             let typed = std.sync.Shared.with_mutex(board.keyboard) { mut k => k.ctrl_alt_del() }
