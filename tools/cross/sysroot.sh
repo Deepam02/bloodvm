@@ -13,7 +13,8 @@ mkdir -p "$dest"
 echo 'int main(void){return 0;}' > "$work/t.c"
 : > "$work/empty.c"
 (cd "$work" && "$zig" cc "--target=$arch-linux-musl" -static t.c -o t -v 2> log)
-link=$(grep '^ld.lld' "$work/log" | tr ' ' '\n')
+# On Linux it first links a few times to try things out.
+link=$(grep '^ld.lld' "$work/log" | tail -n 1 | tr ' ' '\n')
 cp "$(printf '%s\n' "$link" | grep '/crt1\.o$')" "$dest/crt1.o"
 # Zig splits musl over three archives; Blood names only libc.a, so join them.
 {

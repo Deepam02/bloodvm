@@ -45,6 +45,8 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Benchmarks next to Firecracker | `tests/bench.sh`, `tests/bench-restore.sh`, `tests/bench-io.sh` |
 | Snapshots on this Mac, and on KVM | `tests/snapshot.sh`, `tests/snapshot.sh kvm` |
 | Snapshots of a busy guest, on KVM next to Firecracker | `tests/live.sh` |
+| Python and Node.js on Ubuntu, on Linux next to Firecracker | `tests/workload/image.sh`, `tests/workload/run.py` |
+| The README's quickstart, and the terminal, on Linux | `tests/quickstart.sh`, `tests/terminal.sh` |
 | On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
 The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `tar` and `unshare`:
@@ -55,6 +57,8 @@ PROGRAMS="bloodvm seccompiler jailer probe" tools/build-linux.sh x86_64
 ARCH=x86_64 LINUX_HOST="ssh root@machine" tests/kvm.sh
 ```
 
+On that machine itself, `tests/ci.sh kvm net` runs them. GitHub Actions does so for every commit on x86-64, together with the unit tests and the quickstart; the arm64 suites run on a Mac by hand.
+
 `tests/hugepages.sh` reserves huge pages on that machine. On x86-64 `tests/snapshot.sh kvm` also restores a guest of 3.5 GiB, which takes 8 GB of memory and 7 GB of disk there.
 
 ## Outstanding
@@ -63,4 +67,4 @@ ARCH=x86_64 LINUX_HOST="ssh root@machine" tests/kvm.sh
 - Metrics count frames and bytes per interface, but not queue events, missing buffers or the latency of tap writes.
 - A configuration file is refused in the words of a bad request, not in Firecracker's.
 - Serial output has no rate limit. What a stalled reader leaves no room for is lost, as in Firecracker.
-- One run on bare-metal Linux before any published claim.
+- Runs on bare-metal Linux and on Intel processors.
