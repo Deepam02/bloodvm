@@ -41,7 +41,8 @@ test "machine limits" {
     assert refusal(MachineUpdate { vcpu_count: .Some(0) }).starts_with("Machine config error: The number of vCPUs")
     assert refusal(MachineUpdate { mem_size_mib: .Some(0) }).starts_with("Machine config error: The memory size")
     assert refusal(MachineUpdate { mem_size_mib: .Some(18446744073709551615) }).starts_with("Machine config error: The memory size")
-    assert refusal(MachineUpdate { smt: .Some(true) }) == "Machine config error: Enabling simultaneous multithreading is not supported on aarch64."
+    // One vCPU may have SMT on x86-64: Firecracker allows it, too.
+    assert refusal(MachineUpdate { smt: .Some(true) }) == (if std.os.host_cpu() is .X86_64 { "" } else { "Machine config error: Enabling simultaneous multithreading is not supported on aarch64." })
     assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(1) }).starts_with("Machine config error: PCIe")
     for pages in [HugePages.Huge2M, .Transparent] {
         assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(255) }).contains("page size")

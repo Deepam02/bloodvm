@@ -61,7 +61,7 @@ refused() { why=$1; shift; is 400 "$@" && grep -qF "$why" answer; }
 
 kib() { du -k $1 | cut -f1; }
 # At most $1 pages differ between two files of memory.
-alike() { cmp -l $2 $3 | awk -v most=$1 '{ page = int(($1 - 1) / 4096); if (page != last || !n) n++; last = page } END { print n + 0 " pages differ"; exit !(n <= most) }'; }
+alike() { cmp -l $2 $3 | awk -v most=$1 '{ page = int(($1 - 1) / 4096); if (page != last || !n) { n++; if (n < 9) print "page " page }; last = page } END { print n + 0 " pages differ"; exit !(n <= most) }'; }
 
 le32() { printf "\\$(printf %03o $(($1 & 255)))\\$(printf %03o $(($1 >> 8 & 255)))\\$(printf %03o $(($1 >> 16 & 255)))\\$(printf %03o $(($1 >> 24 & 255)))"; }
 # A working set that says the guest wrote to all of a memory of $1 pages.
@@ -109,7 +109,9 @@ for cpus in 1 2; do
   # Each snapshot tells the guest anew that vsock connections ended: some 20 bytes.
   # A page left as it was would differ in some 4000.
   check $a-same-memory test $(cmp -l memory full | wc -l) -le 32
-  check $a-sparse test $(kib memory) -lt $((size / 2048))
+  echo "$a: the file takes $(kib memory) of $((size / 1024)) KiB, the full one $(kib full)"
+  # A `Diff` has zeroes for the free memory that the guest gave back since the copy.
+  check $a-sparse test $(kib $([ $first = Full ] && echo memory || echo full)) -lt $((size / 2048))
   rm full
   # Without tracking, a `Diff` has every page in memory, also the zeroes: a hole
   # would mean that the page hasn't changed.
@@ -147,12 +149,13 @@ for cpus in 1 2; do
     check $a-hangup wait_for 'Gave up preparing a snapshot: .*the client hung up' $a.vmm
     check $a-survives-hangup answers '"state":"Running"' $a GET /
     rm -f dropped
+    # A frame between two snapshots would make them differ.
+    silence_tap 0
   fi
   pause $a; before=$bytes
   # This brings the memory file up to date with the second state.
   create $a Diff state2
   if [ $first = Diff ]; then
-    silence_tap 0
     check $a-create-whole is 204 $a PUT /snapshot/create '{"snapshot_path": "state0", "mem_file_path": "full"}'
     check $a-diff-misses-nothing alike 2 memory full
     rm full; use_tap 0
