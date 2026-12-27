@@ -65,6 +65,22 @@ The first line is what matters to a VM that is snapshotted once. There, most of 
 
 Each prepared snapshot was compared with a `Full` one of the same moment: no page differed, though the guest had changed up to 29,030 of them meanwhile. Firecracker can also pause briefly from its second snapshot on, with a `Diff`, but the first one needs the long pause, and each `Diff` must be merged into it. The guest's reports go through its serial console, and a few got lost: a minimum near zero in the raw output is one of those.
 
+### Python and Node.js services on Ubuntu
+
+`tests/workload/run.py KERNEL IMAGE 25 BLOODVM FIRECRACKER`, with the image that `tests/workload/image.sh` builds: Ubuntu 24.04 in 512 MiB with 2 vCPUs, running a web service in Python with NumPy and one in Node.js. Files are on `tmpfs`. Every answer was checked, also those after a restore, and all were right. The numbers are the medians of [two rounds](results/2026-12-27-workload/x86_64.txt) of 25 runs, or 3 for the cold starts.
+
+| Measure | BloodVM | Firecracker | |
+| --- | --- | --- | --- |
+| Longest a client waits for Python during a snapshot, copied ahead | 26, 32 ms | not available | 4-4.6x shorter than Firecracker's `Full` |
+| The same with a `Full` snapshot | 62, 67 ms | 121, 123 ms | 1.8-2x shorter |
+| Its size | 162 MiB | 512 MiB | 3.2x smaller |
+| Cold start until Python answers | 1.17, 1.18 s | 1.12, 1.23 s | level |
+| Cold start until Node.js answers | 1.14, 1.24 s | 1.18, 1.22 s | level |
+| Restore until Python answers | 51, 55 ms | 49, 53 ms | level |
+| Restore until Node.js answers | 69, 69 ms | 61, 69 ms | level, or 1.1x slower |
+
+Without a snapshot a client waits 3-4 ms with either. Four earlier rounds, before a delay in the Python service was fixed, had Node.js come back 1.04 to 1.4x slower with BloodVM; they are not in the raw output. So BloodVM doesn't restore such a guest faster. What it makes shorter is the pause for the snapshot.
+
 ### Restore of small guests
 
 The restore rows above give the range of the medians of 18 rounds of `tests/bench-restore.sh 30`. For the bare loop the ratio is the median of the rounds' ratios, and BloodVM had the lower median in 17 of the 18 at either size. 95th percentiles were 10-48 ms for BloodVM and 15-55 ms for Firecracker, Linux included. Six more rounds are not in the raw output: three were set aside because a test suite ran beside them, and in those 512 MiB was about level; three were a separate check of the first ones. With them it is 22 of 24 rounds at 128 MiB and 21 of 24 at 512 MiB.
