@@ -15,6 +15,15 @@ pub struct Places {
     pub slots: u64
 }
 
+/// A range of guest addresses.
+@derive(Copy, Eq, Show)
+pub struct Range { pub at: u64, pub len: u64 }
+
+/// Where `size` bytes of RAM go.
+pub fn Places.ram(p: Places, size: u64) -> Vec<Range> {
+    if p == Places.x86() { vmm.x86.ram(size) } else { [Range { at: vmm.layout.DRAM_START, len: size }] }
+}
+
 pub fn Places.arm64() -> Places {
     Places {
         boot_timer: vmm.layout.BOOT_TIMER

@@ -17,7 +17,8 @@ const STOP: u64 = 4
 // Only for paused vCPUs, or ones that never ran. Each is answered by DONE.
 const SAVE: u64 = 5
 const LOAD: u64 = 6
-/// Carries how long ago, in host clock ticks, the vCPUs were saved.
+/// Carries how long ago, in host clock ticks, the vCPUs were saved, and 1 if
+/// guest time should catch up with that.
 const CLOCK: u64 = 7
 
 // Reports to the main thread. The vCPU's index is in the tag's upper half.
@@ -66,6 +67,8 @@ pub struct Saved {
     pub cpus: Vec<vmm.snapshot.Cpu>
     /// The host clock when `cpus` were saved, until guest time runs again.
     pub taken_at: Option<u64> = .None
+    /// Whether guest time then goes on as if it had never stood still.
+    pub catch_up: bool = false
 }
 
 /// Starts one thread per vCPU and returns once every vCPU exists, all of them off.
@@ -135,25 +138,29 @@ pub fn Crew.resume(c: Crew) needs { host.PipeSys, host.Hypervisor } fails { host
 /// Saves every vCPU of a paused VM, and tells the host clock at that moment.
 pub fn Crew.save(c: Crew) -> (Vec<vmm.snapshot.Cpu>, u64) needs { host.PipeSys, host.Hypervisor } fails { host.Error } {
     c.settle_clock()?
-    c.ask(SAVE, 0)?
+    c.ask(host.Message { tag: SAVE }, c.inboxes)?
     let now = host.Hypervisor.host_clock()
     (std.sync.Shared.with_mutex(c.desk) { mut d => d.cpus.clone() }, now)
 }
 
 /// Gives vCPUs that never ran the state of those saved when the host clock was
 /// `taken_at`. They stay paused. `Crew.loaded` waits for them.
-pub fn Crew.load(c: Crew, move cpus: Vec<vmm.snapshot.Cpu>, taken_at: u64) needs { host.PipeSys } fails { host.Error } {
-    std.sync.Shared.with_mutex(c.desk) { mut d => d.cpus = cpus.clone(); d.taken_at = .Some(taken_at) }
+pub fn Crew.load(c: Crew, move cpus: Vec<vmm.snapshot.Cpu>, taken_at: u64, catch_up: bool) needs { host.PipeSys } fails { host.Error } {
+    std.sync.Shared.with_mutex(c.desk) { mut d => d.cpus = cpus.clone(); d.taken_at = .Some(taken_at); d.catch_up = catch_up }
     for inbox in c.inboxes { told(try inbox.send(host.Message { tag: LOAD }))? }
 }
 
 /// Waits until every vCPU has done what `Crew.load` asked.
-pub fn Crew.loaded(c: Crew) needs { host.PipeSys } fails { host.Error } { c.settle(LOAD)? }
+pub fn Crew.loaded(c: Crew) needs { host.PipeSys } fails { host.Error } { c.settle(LOAD, c.inboxes.len())? }
 
 /// Guest time stands still from the save to the resume, not just to the load.
 priv fn Crew.settle_clock(c: Crew) needs { host.PipeSys, host.Hypervisor } fails { host.Error } {
-    let since = std.sync.Shared.with_mutex(c.desk) { mut d => std.mem.replace(mut d.taken_at, .None) }
-    if since is .Some(then) { c.ask(CLOCK, host.Hypervisor.host_clock().wrapping_sub(then))? }
+    let (since, catch_up) = std.sync.Shared.with_mutex(c.desk) { mut d => (std.mem.replace(mut d.taken_at, .None), d.catch_up) }
+    let .Some(then) = since else { return }
+    let order = host.Message { tag: CLOCK, a: host.Hypervisor.host_clock().wrapping_sub(then), b: if catch_up { 1 } else { 0 } }
+    // The others may take their time from the first.
+    c.ask(order, c.inboxes[..1])?
+    c.ask(order, c.inboxes[1..])?
 }
 
 /// Reports a broken pipe to a vCPU as the vCPU's failure.
@@ -161,18 +168,19 @@ priv fn told<T>(move r: Result<T, std.os.Errno>) -> T fails { host.Error } {
     match move r { .Ok(it) => it, .Err(e) => fail host.Error { op: .Signal, code: e.code.to_i64() } }
 }
 
-/// Gives every vCPU an order and waits until all have carried it out.
-priv fn Crew.ask(c: Crew, tag: u64, a: u64) needs { host.PipeSys } fails { host.Error } {
-    for inbox in c.inboxes { told(try inbox.send(host.Message { tag, a }))? }
-    c.settle(tag)?
+/// Gives the vCPUs behind `inboxes` an order and waits until all have carried
+/// it out.
+priv fn Crew.ask(c: Crew, order: host.Message, inboxes: [host.Pipe]) needs { host.PipeSys } fails { host.Error } {
+    for inbox in inboxes { told(try inbox.send(order))? }
+    c.settle(order.tag, inboxes.len())?
 }
 
-/// Waits until every vCPU has carried out order `tag`.
-priv fn Crew.settle(c: Crew, tag: u64) needs { host.PipeSys } fails { host.Error } {
+/// Waits until `count` vCPUs have carried out order `tag`.
+priv fn Crew.settle(c: Crew, tag: u64, count: u64) needs { host.PipeSys } fails { host.Error } {
     let failed: Option<host.Error> = .None
     let others: Vec<host.Message> = []
     let done: u64 = 0
-    while done < c.inboxes.len() {
+    while done < count {
         let report = told(try c.reports.receive())?
         match report.tag & 0xffff_ffff {
             DONE => {
@@ -352,15 +360,16 @@ priv fn Seat.wait_for_go(s: Seat, cpu: host.Cpu, desk: std.sync.Shared<std.sync.
             }
             PAUSE => {
                 paused = true
+                host.Hypervisor.note_pause(cpu)
                 s.reports.send(host.Message { tag: PAUSED | s.index << 32 })?
             }
             SAVE => s.report(try s.save(cpu, desk, off))?
             LOAD => {
                 let saved = saved_cpu(desk, s.index)
                 off = saved.off
-                s.report(try host.Hypervisor.restore_cpu(cpu, saved.registers))?
+                s.report(try host.Hypervisor.restore_cpu(s.vm, cpu, saved.registers))?
             }
-            CLOCK => s.report(try host.Hypervisor.restore_clock(cpu, saved_cpu(desk, s.index).clock, order.a))?
+            CLOCK => s.report(try host.Hypervisor.restore_clock(s.vm, cpu, saved_cpu(desk, s.index).clock, order.a, order.b == 1))?
             RESUME => {
                 paused = false
                 if !off || host.Hypervisor.starts_cpus() { return true }
@@ -371,7 +380,7 @@ priv fn Seat.wait_for_go(s: Seat, cpu: host.Cpu, desk: std.sync.Shared<std.sync.
 }
 
 priv fn Seat.save(s: Seat, cpu: host.Cpu, desk: std.sync.Shared<std.sync.Mutex<Saved>>, off: bool) needs { host.Hypervisor } fails { host.Error } {
-    let saved = host.Hypervisor.save_cpu(cpu)?
+    let saved = host.Hypervisor.save_cpu(s.vm, cpu)?
     saved.off = off
     std.sync.Shared.with_mutex(desk) { mut d => d.cpus[s.index] = saved.clone() }
 }

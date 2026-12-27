@@ -9,6 +9,21 @@ const DEFAULT_BOOT_ARGS: str = "reboot=k panic=1 nomodule swiotlb=noforce consol
 /// Every service a running VM needs from the process.
 pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock, host.ClockSys, host.RamSys, host.IoSys, host.PipeSys, host.TapSys, host.SocketHost, std.os.Libc, host.seccomp.SeccompSys, host.Hypervisor }
 
+/// Where this host's guests find their devices and RAM.
+priv fn host_places() -> vmm.Places { if std.os.host_cpu() is .X86_64 { vmm.Places.x86() } else { vmm.Places.arm64() } }
+
+/// Maps `size` bytes of RAM where the guest expects them.
+priv fn map_ram(size: u64, pages: vmm.config.HugePages, track_dirty: bool) -> host.Memory needs { host.RamSys } fails { std.os.Errno } {
+    let memory = host.Memory.empty()
+    errdefer memory.unmap()
+    for range in host_places().ram(size) {
+        let part = host.Region.map_pages(range.at, range.len, pages, false)?
+        errdefer part.unmap()
+        memory = memory.with(if track_dirty { part.noting()? } else { part })
+    }
+    memory
+}
+
 /// Builds the VM and runs it to its end. If nobody asked for the start yet, the
 /// VM waits, complete, one message short of running its first instruction. It is
 /// taken apart, and `.None` returned, if the configuration changes meanwhile.
@@ -23,11 +38,10 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let x86 = std.os.host_cpu() is .X86_64
     let pages = c.machine.huge_pages
     if pages != .None && std.os.target() is .MacOs { fail BootError.BadConfig { why: "huge_pages need a Linux host" } }
+    let all_ram = map_ram(ram_size, pages, c.machine.track_dirty_pages)?
+    defer all_ram.unmap()
     // On x86-64 this is only the RAM below the first hole.
-    let ram = if x86 { host.Region.map_pages(0, vmm.x86.ram(ram_size)[0].len, pages, false)? } else { host.Region.map_pages(vmm.layout.DRAM_START, ram_size, pages, false)? }
-    if c.machine.track_dirty_pages { ram = ram.noting()? }
-    let mapped = host.Memory.new(ram)
-    defer mapped.unmap()
+    let ram = all_ram.regions[0]
 
     let kernel = std.sys.Fs.open(boot.kernel_image_path, .Read)?
     defer std.sys.Fs.close_quiet(move kernel)
@@ -36,7 +50,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     // The device tree goes here, and the initrd right below.
     let fdt_at: u64 = ram.size
     if x86 {
-        x86_kernel = .Some(load_x86_kernel(kernel, host.Memory.new(ram))?)
+        x86_kernel = .Some(load_x86_kernel(kernel, all_ram)?)
     } else {
         let kernel_size = std.sys.Fs.size(kernel)?
         let header = std.bytes.Bytes.new()
@@ -57,7 +71,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
         initrd = .Some((at, size))
     }
 
-    let board = Board.new(if x86 { vmm.Places.x86() } else { vmm.Places.arm64() }, control.meters, control.console, control.boot_timer)?
+    let board = Board.new(host_places(), control.meters, control.console, control.boot_timer)?
     defer board.release()
     defer board.close_files()
     let args = (boot.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
@@ -71,14 +85,12 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let seed: [u8; 64] = [0; 64]
     let random = std.sys.Random.bytes(64)?
     for i in 0..64 { seed[i] = random[i] }
-    let ram_only = if x86 { with_x86_high_memory(host.Memory.new(ram), ram_size, pages)? } else { host.Memory.new(ram) }
-    mapped = ram_only
-    let vm = host.Hypervisor.create_vm(host.VmConfig { blank: std.mem.replace(mut control.blank, .None), ram: ram_only, cpus, smt: c.machine.smt, nested, track_dirty: c.machine.track_dirty_pages })?
+    let vm = host.Hypervisor.create_vm(host.VmConfig { blank: std.mem.replace(mut control.blank, .None), ram: all_ram, cpus, smt: c.machine.smt, nested, track_dirty: c.machine.track_dirty_pages })?
     let panel = host.Panel.none()
     defer panel.close()
     defer host.Hypervisor.close_vm(vm)
     extras.show(vm)?
-    let memory = extras.with(ram_only)
+    let memory = extras.with(all_ram)
     board.connect_doorbells(vm)?
     panel = host.Panel.open(vm, board.places, board.slots.len())?
     let generation = std.sys.Random.bytes(vmm.generation.ID_SIZE)?

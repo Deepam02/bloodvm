@@ -27,7 +27,7 @@ finish() {
   code=0; wait $pid || code=$?
   kill $timer 2> /dev/null; wait $timer 2> /dev/null
   check "$1-exit" test $code = 0
-  check "$1-guest-content" sh -c "tr -d '\r' < $1.log | grep -a 'not ok' && exit 1; [ $1 = original$cpus ] || ! grep -a time-jump $1.log || exit 1; grep -aq 'guest done' $1.log"
+  check "$1-guest-content" sh -c "tr -d '\r' < $1.log | grep -a 'not ok' && exit 1; [ $1 = original$cpus ] || [ $1 = late ] || ! grep -a time-jump $1.log || exit 1; grep -aq 'guest done' $1.log"
 }
 # The last number CPU $2 had printed whole in the first $3 bytes of log $1.
 count_at() { head -c "$3" $1.log | tr -d '\r' | awk -v cpu="$2" '{ line = last; last = $0; split(line, f, " "); if (f[1] == "count" && f[2] == cpu) at = f[3] } END { print at + 0 }'; }
@@ -46,6 +46,15 @@ resume() { check "$1-resume" is 204 $1 PATCH /vm '{"state": "Resumed"}'; }
 create() { check "$1-create-$2" is 204 $1 PUT /snapshot/create "{\"snapshot_type\": \"$2\", \"snapshot_path\": \"$3\", \"mem_file_path\": \"memory\"}"; }
 # load SOCKET STATE RESUME [MORE]
 load() { is 204 $1 PUT /snapshot/load "{\"snapshot_path\": \"$2\", \"mem_backend\": {\"backend_path\": \"memory\", \"backend_type\": \"File\"}, \"resume_vm\": $3, \"track_dirty_pages\": $track${4:-}}"; }
+# uffd NAME STATE: the memory comes from another process, page by page.
+uffd() {
+  rm -f v.sock uffd.sock; $UFFD uffd.sock memory & handler=$!
+  until [ -S uffd.sock ]; do sleep 0.02; done
+  run $1
+  check $1-load is 204 $1 PUT /snapshot/load "{\"snapshot_path\": \"$2\", \"mem_backend\": {\"backend_path\": \"uffd.sock\", \"backend_type\": \"Uffd\"}, \"resume_vm\": true}"
+  finish $1
+  kill $handler 2> /dev/null || true
+}
 answers() { want=$1; shift; request "$@" > answer; cat answer; grep -q "$want" answer; }
 refused() { why=$1; shift; is 400 "$@" && grep -qF "$why" answer; }
 
@@ -113,15 +122,52 @@ for cpus in 1 2; do
   check $d-goes-on goes_on $d $c $second
 
   # The nested host's kernel has no userfaultfd, so this waits for one that has.
-  if [ -e /proc/sys/vm/unprivileged_userfaultfd ]; then
-    rm -f v.sock uffd.sock; $UFFD uffd.sock memory & handler=$!
-    until [ -S uffd.sock ]; do sleep 0.02; done
-    e=uffd$cpus; run $e
-    check $e-load is 204 $e PUT /snapshot/load '{"snapshot_path": "state3", "mem_backend": {"backend_path": "uffd.sock", "backend_type": "Uffd"}, "resume_vm": true}'
-    finish $e
-    kill $handler
-  fi
+  [ ! -e /proc/sys/vm/unprivileged_userfaultfd ] || uffd uffd$cpus state3
 done
+
+# On x86-64, a guest with RAM on both sides of the hole below 4 GiB.
+if [ -e vm3.json ]; then
+  # Two memory files of this size don't fit in the temporary file system.
+  use_tap 0; track=true; rm -f v.sock memory; ln -s /guest/memory1 memory
+  run original2 --config-file vm3.json
+  $VSOCK call ./v.sock 1000000 8 70 & call=$!
+  # The guest has done nearly nothing yet, so the second snapshot has to add
+  # whatever the devices and the guest write from here on.
+  pause original2
+  create original2 Full state4
+  resume original2
+  check high-counts wait_for 'count 0 5' original2.log
+  wait $call
+  pause original2
+  create original2 Diff state4
+  resume original2
+  # The guest has read all its device queues by now, so from here on only the
+  # monitor knows what it writes there. The balloon has news every second.
+  sleep 2
+  # Frames would still reach the guest's memory while it is paused.
+  ip link set tap0 down
+  pause original2; before=$bytes
+  create original2 Diff state4
+  ln -sf /guest/memory2 memory
+  create original2 Full state5
+  # Each snapshot tells the guest that its vsock connections ended, so the page
+  # where the device counts such news may differ.
+  check high-diff-is-complete sh -c 'cmp -l /guest/memory1 /guest/memory2 | awk "{ pages[int((\$1 - 1) / 4096)] } END { for (p in pages) { n++; print p }; exit n > 1 }"'
+  ip link set tap0 up
+  kill -9 $pid_original2
+  sleep 4
+  rm -f v.sock; run high
+  check high-load load high state4 true
+  finish high
+  check high-goes-on goes_on high original2 $before
+  # Guest time normally stands still between the two, but can catch up.
+  rm -f v.sock; run late
+  check late-load load late state4 true ', "clock_realtime": true'
+  finish late
+  check late-goes-on goes_on late original2 $before
+  check late-caught-up grep -a time-jump late.log
+  [ ! -e /proc/sys/vm/unprivileged_userfaultfd ] || uffd highuffd state4
+fi
 kill $echo1 $echo2
 
 # reject NAME ERROR STATE MEMORY [MORE]: the load fails, and so does the process.

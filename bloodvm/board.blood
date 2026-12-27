@@ -57,6 +57,8 @@ pub fn Board.new(places: vmm.Places, meters: vmm.metrics.Meters, console: i32, b
     }
 }
 
+fn Board.is_x86(b: Board) -> bool { b.places == vmm.Places.x86() }
+
 /// The interrupt line for the next device added.
 pub fn Board.next_line(b: Board) -> u32 { b.places.virtio_irq + b.slots.len().to_u32() }
 

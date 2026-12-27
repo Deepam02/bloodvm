@@ -18,6 +18,11 @@ config() {
 }
 if [ "${1:-}" = kvm ]; then
   for n in 1 2; do config $n /guest/Image /guest/test-initrd /tmp/w; done
+  high=
+  if [ $ARCH = x86_64 ]; then
+    sed 's/"mem_size_mib": 256/"mem_size_mib": 3584/; s/ t.memory=1//' "$work/vm2.json" > "$work/vm3.json"
+    high="guest/vm3.json=$work/vm3.json"
+  fi
   module drivers/net/tun "$work/tun.ko"
   tools/cross/clang --target=$ARCH-linux-musl -static -O1 tests/uffd_handler.c -o "$work/uffd"
   { cat <<'S'
@@ -29,7 +34,7 @@ use_tap() { ip addr flush dev tap$((1 - $1)); ip addr add 172.16.0.1/24 dev tap$
 request() { printf '%s %s HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "$2" "$3" "${#4}" "${4:-}" | { cat; usleep 40000; } | timeout 20 nc local:$1.sock | tr -d '\r'; echo; }
 S
     cat tests/snapshot-steps.sh; } > "$work/script"
-  L1_MIB=5120 tools/nested/run.sh "$work/script" 150 guest/test-initrd="$work/initrd" guest/vm1.json="$work/vm1.json" guest/vm2.json="$work/vm2.json" \
+  L1_MIB=5120 tools/nested/run.sh "$work/script" 300 $high guest/test-initrd="$work/initrd" guest/vm1.json="$work/vm1.json" guest/vm2.json="$work/vm2.json" \
     guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" guest/tun.ko="$work/tun.ko" guest/uffd="$work/uffd" bin/vsock=.build/vsock-guest > "$work/out"
 else
   for n in 1 2; do config $n "$PWD/.assets/guest/vmlinux-6.1.188" "$work/initrd" .; done

@@ -4,8 +4,11 @@ namespace bloodvm
 /// No state file is larger. It grows with the vCPUs and the hotplugged memory.
 const STATE_MAX: u64 = 64 << 20
 
-/// Which hypervisor a state file fits: KVM on arm64 is 1, Hypervisor.framework 2.
-priv fn platform() -> u32 { if std.os.target() is .MacOs { 2 } else { 1 } }
+/// Which hypervisor a state file fits.
+priv fn platform() -> u32 {
+    if std.os.target() is .MacOs { return vmm.snapshot.HVF_ARM64 }
+    if std.os.host_cpu() is .X86_64 { vmm.snapshot.KVM_X86_64 } else { vmm.snapshot.KVM_ARM64 }
+}
 
 /// The version of the state files this program reads and writes.
 pub fn data_format() -> str { "v${vmm.snapshot.VERSION}.0.0" }
@@ -13,7 +16,6 @@ pub fn data_format() -> str { "v${vmm.snapshot.VERSION}.0.0" }
 /// Writes the state and memory of a paused VM. The VM can go on afterwards,
 /// whether or not this fails.
 pub fn create_snapshot(p: vmm.api.CreateSnapshot, c: vmm.config.Config, board: Board, crew: Crew) needs { DeviceHost, host.IoSys, host.RamSys, host.Hypervisor, std.sys.Fs, std.os.Libc } fails { vmm.api.Refused } {
-    if std.os.host_cpu() is .X86_64 { fail vmm.api.not_built("snapshots on x86-64") }
     // The EL2 state of a guest that may run guests isn't saved.
     if crew.vm.nested { fail vmm.api.not_built("snapshots of a microVM started with --nested") }
     let config = c.clone()
@@ -82,9 +84,9 @@ priv fn create_file(path: str, what: str, more: i32) -> i32 needs { std.os.Libc 
 /// Builds the VM a snapshot describes and runs it to its end. Guest memory is
 /// mapped, not read, so the time it takes doesn't depend on the memory's size.
 pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host.seccomp.Filters) -> Stop needs { Host } fails { BootError, vmm.BadAddress, vmm.api.Refused, host.Error, std.sys.IoError, std.os.Errno, vmm.config.NetworkError, host.TapOpenError } {
-    if std.os.host_cpu() is .X86_64 { fail vmm.api.not_built("snapshots on x86-64") }
+    let x86 = std.os.host_cpu() is .X86_64
     if !(p.huge_pages is .Snapshot | .None) { fail vmm.api.not_built("restoring onto huge pages") }
-    if p.clock_realtime { fail vmm.api.Refused { why: "Failed to build microVM from snapshot: clock_realtime is not supported on aarch64." } }
+    if p.clock_realtime && !x86 { fail vmm.api.Refused { why: "Failed to build microVM from snapshot: clock_realtime is not supported on aarch64." } }
     let state = read_state(p.snapshot_path)?
     let c = state.config.clone()
     c.redirect(p)?
@@ -93,11 +95,10 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     if p.huge_pages is .None { c.machine.huge_pages = .None }
     if c.machine.huge_pages is .Huge2M { fail vmm.api.not_built("restoring onto huge pages") }
 
-    let boot = host.Region.map(vmm.layout.DRAM_START, c.machine.mem_size_mib << 20)?
-    let ram = host.Memory.new(if track_dirty { boot.noting()? } else { boot })
+    let ram = map_ram(c.machine.mem_size_mib << 20, .None, track_dirty)?
     let extras = Extras.new(track_dirty)
     defer { extras.unmap(); ram.unmap() }
-    let board = Board.new(vmm.Places.arm64(), control.meters, control.console, control.boot_timer)?
+    let board = Board.new(host_places(), control.meters, control.console, control.boot_timer)?
     defer board.release()
     defer board.close_files()
     let ran = false
@@ -118,15 +119,27 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory) } {
         let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu)?
         defer crew.dismiss()
-        host.Hypervisor.restore_gic(vm, cpus, state.gic)?
+        // KVM on arm64 takes a GIC's state only while no vCPU is busy.
+        if !x86 { host.Hypervisor.restore_gic(vm, cpus, state.gic)? }
         for i in 0..cpus { if !state.cpus[i].off { let _ = board.power_on(i) } }
         // The vCPUs load their registers while this thread does the rest.
-        crew.load(state.cpus.clone(), state.taken_at)?
+        crew.load(state.cpus.clone(), state.taken_at, p.clock_realtime)?
+        if x86 {
+            // Interrupts wait in the vCPUs' local APICs. One raised before those
+            // have their state would be lost, so here the vCPUs come first.
+            crew.loaded()?
+            host.Hypervisor.restore_gic(vm, cpus, state.gic)?
+            if vmm.x86.CpuState.vendor(state.cpus[0].registers) != vm.vendor { control.warn("Host CPU vendor ID differs from the snapshotted one") }
+        }
         if c.mmds is .Some(service) { control.mmds.configure(service, control.journal.format.id) }
         if (try board.restore(state, mut control.mmds)) is .Err(_) { fail misfit() }
-        vmm.generation.renew(generation)?
+        if x86 {
+            vmm.generation.renew(generation, vmm.x86.SYSTEM_END, board.next_line())?
+        } else {
+            vmm.generation.renew(generation, vmm.generation.SYSTEM_END, vmm.layout.VMGENID_IRQ)?
+        }
         filters.vmm.install()?
-        crew.loaded()?
+        if !x86 { crew.loaded()? }
         if p.resume_vm { crew.resume()? }
         ran = true
         control.loaded(c.clone(), p.resume_vm)

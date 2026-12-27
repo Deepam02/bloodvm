@@ -67,16 +67,16 @@ pub fn virtio_arg(i: u64) -> str {
 const E820_RAM: u32 = 1
 const E820_RESERVED: u32 = 2
 
-priv fn memory_map(ram_size: u64) -> Vec<(Range, u32)> {
+priv fn memory_map(ram_size: u64) -> Vec<(vmm.Range, u32)> {
     let out = [
-        (Range { at: 0, len: SYSTEM_START }, E820_RAM)
-        (Range { at: SYSTEM_START, len: SYSTEM_SIZE }, E820_RESERVED)
-        (Range { at: PCI_CONFIG, len: PCI_CONFIG_SIZE }, E820_RESERVED)
+        (vmm.Range { at: 0, len: SYSTEM_START }, E820_RAM)
+        (vmm.Range { at: SYSTEM_START, len: SYSTEM_SIZE }, E820_RESERVED)
+        (vmm.Range { at: PCI_CONFIG, len: PCI_CONFIG_SIZE }, E820_RESERVED)
     ].to_vec()
     for r in ram(ram_size) {
         let at = std.num.max(r.at, HIGH_MEMORY)
         let end = r.at + r.len
-        if at < end { out.push((Range { at, len: end - at }, E820_RAM)) }
+        if at < end { out.push((vmm.Range { at, len: end - at }, E820_RAM)) }
     }
     out
 }
@@ -178,7 +178,7 @@ priv fn segment(entry: u64, index: u64) -> [u64; 3] {
 }
 
 // Word indexes in `struct kvm_sregs`.
-const SREGS_WORDS: u64 = 39
+pub const SREGS_WORDS: u64 = 39
 const SREGS_GDT: u64 = 24
 const SREGS_IDT: u64 = 26
 const SREGS_CR0: u64 = 28

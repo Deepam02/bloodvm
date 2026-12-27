@@ -1,6 +1,6 @@
 namespace vmm.snapshot
 
-priv const KVM: u32 = 1
+priv const KVM: u32 = KVM_ARM64
 priv const MIB: u64 = 1 << 20
 
 priv fn config(cpus: u16) -> vmm.config.Config {
@@ -114,6 +114,47 @@ test "parts that contradict each other are refused" {
     let none = sample()
     none.memory.clear()
     assert (try decode(none.encode(KVM), KVM)) is .Err(.Contents)
+}
+
+/// `s` as an x86-64 host would write it, with `mib` of RAM.
+priv fn on_x86(mib: u64) -> State {
+    let s = sample()
+    s.config.machine.mem_size_mib = mib
+    s.memory = [Extent { guest: r.at, size: r.len } for r in vmm.x86.ram(mib * MIB)]
+    s
+}
+
+test "x86-64 RAM goes around the hole below 4 GiB" {
+    for mib in [128u64, 3072, 3584, 300 << 10] {
+        let s = on_x86(mib)
+        assert decode(s.encode(KVM_X86_64), KVM_X86_64)?.memory_size() == mib * MIB
+        // Hotplugged memory comes after it, whatever its address.
+        s.memory.push(Extent { guest: 1 << 45, size: 128 * MIB })
+        if s.memory.len() <= MAX_EXTENTS { assert (try decode(s.encode(KVM_X86_64), KVM_X86_64)) is .Ok(_) }
+    }
+    let through = on_x86(3584)
+    through.memory = [Extent { guest: 0, size: 3584 * MIB }]
+    assert (try decode(through.encode(KVM_X86_64), KVM_X86_64)) is .Err(.Contents)
+    let low_only = on_x86(3584)
+    low_only.memory.truncate(1)
+    assert (try decode(low_only.encode(KVM_X86_64), KVM_X86_64)) is .Err(.Contents)
+    let inside = on_x86(3584)
+    inside.memory.push(Extent { guest: 1 << 30, size: 128 * MIB })
+    assert (try decode(inside.encode(KVM_X86_64), KVM_X86_64)) is .Err(.Contents)
+    for mib in [0u64, 1 << 44, u64.MAX] {
+        let forged = on_x86(256)
+        forged.config.machine.mem_size_mib = mib
+        assert (try decode(forged.encode(KVM_X86_64), KVM_X86_64)) is .Err(.Contents)
+    }
+}
+
+test "x86-64 and arm64 refuse each other's state" {
+    let x86 = on_x86(256).encode(KVM_X86_64)
+    assert (try decode(x86, KVM_ARM64)) is .Err(.Platform { found: 3 })
+    assert (try decode(x86, HVF_ARM64)) is .Err(.Platform { found: 3 })
+    assert (try decode(sample().encode(KVM), KVM_X86_64)) is .Err(.Platform { found: 1 })
+    // The platform alone doesn't make arm64's memory fit.
+    assert (try decode(sample().encode(KVM_X86_64), KVM_X86_64)) is .Err(.Contents)
 }
 
 test "a device keeps its queues and refuses another device's state" {

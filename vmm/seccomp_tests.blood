@@ -200,21 +200,28 @@ test "the built-in filters allow the guest's work and little else" {
         assert verdict(vmm_filter(arch), arch, "lseek", none)? == ALLOW
         assert verdict(vcpu_filter(arch), arch, "ioctl", [3, KVM_RUN, 0, 0, 0, 0])? == ALLOW
         assert verdict(vmm_filter(arch), arch, "ioctl", [3, KVM_RUN, 0, 0, 0, 0])? == TRAP
-        // Snapshots exist on arm64 only. Their files are created to be written.
-        let snapshots = if arch == .Aarch64 { ALLOW } else { TRAP }
-        assert verdict(vmm_filter(arch), arch, "openat", [0, 0, 0x8_0241, 0, 0, 0])? == snapshots
-        assert verdict(vmm_filter(arch), arch, "ftruncate", none)? == snapshots
-        assert verdict(vmm_filter(arch), arch, "ioctl", [3, KVM_GET_DIRTY_LOG, 0, 0, 0, 0])? == snapshots
-        assert verdict(vcpu_filter(arch), arch, "ioctl", [3, KVM_GET_REG_LIST, 0, 0, 0, 0])? == snapshots
+        // A snapshot's files are created to be written, and only so.
+        assert verdict(vmm_filter(arch), arch, "openat", [0, 0, 0x8_0241, 0, 0, 0])? == ALLOW
+        assert verdict(vmm_filter(arch), arch, "ftruncate", none)? == ALLOW
+        assert verdict(vmm_filter(arch), arch, "ioctl", [3, KVM_GET_DIRTY_LOG, 0, 0, 0, 0])? == ALLOW
+        // Each thread saves its own part, with what its architecture has.
+        for (request, has) in [(KVM_GET_REG_LIST, Arch.Aarch64), (0xc008_ae88, .X86_64), (0x5000_aea5, .X86_64)] {
+            assert verdict(vcpu_filter(arch), arch, "ioctl", [3, request, 0, 0, 0, 0])? == (if arch == has { ALLOW } else { TRAP })
+            assert verdict(vmm_filter(arch), arch, "ioctl", [3, request, 0, 0, 0, 0])? == TRAP
+        }
+        for (request, has) in [(KVM_GET_DEVICE_ATTR, Arch.Aarch64), (KVM_GET_IRQCHIP, .X86_64), (KVM_GET_PIT2, .X86_64)] {
+            assert verdict(vmm_filter(arch), arch, "ioctl", [3, request, 0, 0, 0, 0])? == (if arch == has { ALLOW } else { TRAP })
+        }
         assert verdict(vcpu_filter(arch), arch, "ftruncate", none)? == TRAP
         assert verdict(vcpu_filter(arch), arch, "openat", [0, 0, 0x8_0241, 0, 0, 0])? == TRAP
     }
 }
 
-test "on x86-64 the main thread may open images with the older call too" {
+test "on x86-64 the main thread may open files with the older call too" {
     let none: [u64; 6] = [0; 6]
     assert verdict(vmm_filter(.X86_64), .X86_64, "open", [0, 0x8_0002, 0, 0, 0, 0])? == ALLOW
     assert verdict(vmm_filter(.X86_64), .X86_64, "open", [0, 0x8_0042, 0, 0, 0, 0])? == TRAP
+    assert verdict(vmm_filter(.X86_64), .X86_64, "open", [0, 0x8_0241, 0, 0, 0, 0])? == ALLOW
     assert verdict(vcpu_filter(.X86_64), .X86_64, "open", none)? == TRAP
 }
 

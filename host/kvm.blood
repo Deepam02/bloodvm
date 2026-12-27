@@ -120,9 +120,10 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     // KVM drops a slot that is given size zero.
     fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
     fn serve_faults(ram: host.Memory, handler: str) -> () fails { host.Error, vmm.BadAddress } { serve_faults(ram, handler)? }
-    fn save_cpu(cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_cpu(cpu)? }
-    fn restore_cpu(cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_cpu(cpu, saved)? }
-    fn restore_clock(cpu: host.Cpu, saved: [u8], _elapsed: u64) -> () fails { host.Error } { restore_clock(cpu, saved)? }
+    fn note_pause(_cpu: host.Cpu) -> () {}
+    fn save_cpu(_vm: host.Vm, cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_cpu(cpu)? }
+    fn restore_cpu(_vm: host.Vm, cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_cpu(cpu, saved)? }
+    fn restore_clock(_vm: host.Vm, cpu: host.Cpu, saved: [u8], _elapsed: u64, _catch_up: bool) -> () fails { host.Error } { restore_clock(cpu, saved)? }
     fn host_clock() -> u64 { 0 }
     fn save_gic(vm: host.Vm, cpus: u64) -> Vec<u8> fails { host.Error } { save_gic(vm, cpus)? }
     fn restore_gic(vm: host.Vm, cpus: u64, saved: [u8]) -> () fails { host.Error } { restore_gic(vm, cpus, saved)? }
@@ -244,30 +245,39 @@ priv fn set_reg(cpu: host.Cpu, reg: u64, value: u64) needs { KvmSys, host.RamSys
     let _ = on(.SetRegister, try KvmSys.ioctl_in(cpu.id.to_i32(), KVM_SET_ONE_REG, [reg, host.RamSys.address(cell)]))?
 }
 
+/// Runs the guest until it needs something. Whatever it needed before is
+/// complete when this returns `Kicked`, because KVM sees to that first.
 priv fn run(cpu: host.Cpu) -> vmm.Exit needs { KvmSys, host.RamSys } fails { host.Error } {
-    let ran = try KvmSys.ioctl(cpu.id.to_i32(), KVM_RUN, 0)
-    if ran is .Err(e) {
-        if e.code == std.os.EINTR || e.code == std.os.EAGAIN {
-            let _ = host.RamSys.copy_in(cpu.page + RUN_IMMEDIATE_EXIT, [0])
-            return .Kicked
+    loop {
+        let ran = try KvmSys.ioctl(cpu.id.to_i32(), KVM_RUN, 0)
+        if ran is .Err(e) {
+            if e.code == std.os.EINTR || e.code == std.os.EAGAIN {
+                let _ = host.RamSys.copy_in(cpu.page + RUN_IMMEDIATE_EXIT, [0])
+                return .Kicked
+            }
+            fail host.Error { op: .Run, code: e.code.to_i64() }
         }
-        fail host.Error { op: .Run, code: e.code.to_i64() }
+        if explain(cpu)? is .Some(exit) { return exit }
     }
+}
+
+/// What the guest needs, if anything.
+priv fn explain(cpu: host.Cpu) -> Option<vmm.Exit> needs { host.RamSys } fails { host.Error } {
     let reason = host.RamSys.load32(cpu.page + RUN_EXIT_REASON)
     match reason {
         EXIT_MMIO => {
             let at = host.RamSys.load64(cpu.page + RUN_MMIO_AT)
             let size = host.RamSys.load32(cpu.page + RUN_MMIO_LEN).to_u8()
-            if host.RamSys.load32(cpu.page + RUN_MMIO_IS_WRITE) & 0xff == 0 { return .Read { at, size } }
+            if host.RamSys.load32(cpu.page + RUN_MMIO_IS_WRITE) & 0xff == 0 { return .Some(.Read { at, size }) }
             let value = host.RamSys.load64(cpu.page + RUN_MMIO_DATA)
             if size < 8 { value &= (1 << (size.to_u64() * 8)) - 1 }
-            .Write { at, size, value }
+            .Some(.Write { at, size, value })
         }
         EXIT_IO => port_exit(cpu)
-        EXIT_INTR => .Kicked
+        EXIT_INTR => .Some(.Kicked)
         EXIT_SYSTEM_EVENT => match host.RamSys.load32(cpu.page + RUN_EVENT_TYPE) {
-            EVENT_SHUTDOWN => .Shutdown
-            EVENT_RESET => .Reset
+            EVENT_SHUTDOWN => .Some(.Shutdown)
+            EVENT_RESET => .Some(.Reset)
             other => fail host.Error { op: .UnhandledExit, code: other.to_i64() }
         }
         _ => fail host.Error { op: .UnhandledExit, code: reason.to_i64() }

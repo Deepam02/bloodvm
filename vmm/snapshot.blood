@@ -35,12 +35,13 @@ pub struct State {
     pub config: vmm.config.Config
     pub memory: Vec<Extent>
     pub cpus: Vec<Cpu>
-    /// The interrupt controller, as the hypervisor backend wrote it.
+    /// The interrupt controllers and, on x86-64, the timer, as the hypervisor
+    /// backend wrote them.
     pub gic: Vec<u8>
-    /// The host's counter when the vCPUs were saved.
+    /// The host's clock when the vCPUs were saved.
     pub taken_at: u64
     pub serial: Vec<u8>
-    /// The other devices every machine has.
+    /// The other devices every machine has, which depend on the architecture.
     pub platform: Vec<u8>
     /// One entry per virtio slot.
     pub devices: Vec<Vec<u8>>
@@ -52,6 +53,11 @@ const MAGIC: u64 = 0x004d_5644_4f4f_4c42
 pub const VERSION: u32 = 1
 pub const HEADER_SIZE: u64 = 24
 const CRC_SIZE: u64 = 4
+
+// Which hypervisor and processor a state file fits.
+pub const KVM_ARM64: u32 = 1
+pub const HVF_ARM64: u32 = 2
+pub const KVM_X86_64: u32 = 3
 
 const MAX_CPUS: u64 = 32
 const MAX_EXTENTS: u64 = 4
@@ -106,7 +112,7 @@ pub fn decode(file: [u8], platform: u32) -> State fails { Bad } {
     if made_for != platform { fail Bad.Platform { found: made_for } }
     let r = std.bytes.Reader.new(file[HEADER_SIZE..end])
     let .Some(state) = read_state(mut r) else { fail .Contents }
-    if !r.is_empty() || !state.is_consistent() { fail .Contents }
+    if !r.is_empty() || !state.is_consistent(if platform == KVM_X86_64 { vmm.Places.x86() } else { vmm.Places.arm64() }) { fail .Contents }
     state
 }
 
@@ -128,14 +134,18 @@ priv fn read_state(mut r: std.bytes.Reader) -> Option<State> {
 }
 
 /// Whether the parts agree on a machine that can exist.
-priv fn State.is_consistent(s: State) -> bool {
+priv fn State.is_consistent(s: State, places: vmm.Places) -> bool {
     if s.cpus.is_empty() || s.cpus.len() != s.config.machine.vcpu_count.to_u64() { return false }
-    if s.memory.is_empty() || s.memory[0].guest != vmm.layout.DRAM_START { return false }
-    if s.memory[0].size >> 20 != s.config.machine.mem_size_mib { return false }
-    let free = vmm.layout.DRAM_START
-    for m in s.memory {
-        if m.size == 0 || (m.guest | m.size) & PAGE_MASK != 0 || m.guest < free || (m.guest | m.size) > MAX_ADDRESS { return false }
-        free = m.guest + m.size
+    let mib = s.config.machine.mem_size_mib
+    if mib == 0 || mib > MAX_ADDRESS >> 20 { return false }
+    // RAM comes first, then what else there is.
+    let ram = places.ram(mib << 20)
+    if s.memory.len() < ram.len() { return false }
+    for i in 0..ram.len() { if s.memory[i].guest != ram[i].at || s.memory[i].size != ram[i].len { return false } }
+    for i in 0..s.memory.len() {
+        let m = s.memory[i]
+        if m.size == 0 || (m.guest | m.size) & PAGE_MASK != 0 || (m.guest | m.size) > MAX_ADDRESS { return false }
+        for other in s.memory[..i] { if m.guest < other.guest + other.size && other.guest < m.guest + m.size { return false } }
     }
     true
 }

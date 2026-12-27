@@ -34,20 +34,22 @@ pub fn publish(id: [u8], end: u64) needs { vmm.Ram } fails { vmm.BadAddress } {
     vmm.Ram.write(end - 2 * CLOCK_SIZE, page.view_of())?
 }
 
-/// Tells a restored guest that it is a new generation. `id` is 16 fresh bytes.
-pub fn renew(id: [u8]) needs { vmm.Ram, vmm.Irq } fails { vmm.BadAddress } {
-    vmm.Ram.write(ID_AT, id)?
-    vmm.Irq.raise(vmm.layout.VMGENID_IRQ)
+/// Tells a restored guest that it is a new generation. `id` is 16 fresh bytes,
+/// `end` as for `publish`, and `line` the ID's interrupt. The clock's is the next.
+pub fn renew(id: [u8], end: u64, line: u32) needs { vmm.Ram, vmm.Irq } fails { vmm.BadAddress } {
+    let clock = end - 2 * CLOCK_SIZE
+    vmm.Ram.write(end - ID_SIZE, id)?
+    vmm.Irq.raise(line)
     // An odd sequence number marks the page as being changed, so it must be
     // visible before the changes are. The last store has release order.
-    let sequence = vmm.Ram.load32(CLOCK_AT + SEQUENCE)? | 1
-    vmm.Ram.store32(CLOCK_AT + SEQUENCE, sequence)?
+    let sequence = vmm.Ram.load32(clock + SEQUENCE)? | 1
+    vmm.Ram.store32(clock + SEQUENCE, sequence)?
     std.sync.fence(.SeqCst)
     for field in [DISRUPTIONS, GENERATION] {
         let next = std.bytes.Bytes.zeroed(8)
-        next.put_u64_le(0, vmm.Ram.load64(CLOCK_AT + field)?.wrapping_add(1))
-        vmm.Ram.write(CLOCK_AT + field, next.view_of())?
+        next.put_u64_le(0, vmm.Ram.load64(clock + field)?.wrapping_add(1))
+        vmm.Ram.write(clock + field, next.view_of())?
     }
-    vmm.Ram.store32(CLOCK_AT + SEQUENCE, sequence.wrapping_add(1))?
-    vmm.Irq.raise(vmm.layout.VMCLOCK_IRQ)
+    vmm.Ram.store32(clock + SEQUENCE, sequence.wrapping_add(1))?
+    vmm.Irq.raise(line + 1)
 }

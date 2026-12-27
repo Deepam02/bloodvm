@@ -124,9 +124,10 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
         check(.MapMemory, HvfSys.hv_vm_unmap(slot.guest, slot.size))?
     }
     fn serve_faults(_ram: host.Memory, _handler: str) -> () fails { host.Error, vmm.BadAddress } { fail host.Error { op: .UserFaults, code: 0 } }
-    fn save_cpu(cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_cpu(cpu)? }
-    fn restore_cpu(cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_cpu(cpu, saved)? }
-    fn restore_clock(cpu: host.Cpu, saved: [u8], elapsed: u64) -> () fails { host.Error } { restore_clock(cpu, saved, elapsed)? }
+    fn note_pause(_cpu: host.Cpu) -> () {}
+    fn save_cpu(_vm: host.Vm, cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_cpu(cpu)? }
+    fn restore_cpu(_vm: host.Vm, cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_cpu(cpu, saved)? }
+    fn restore_clock(_vm: host.Vm, cpu: host.Cpu, saved: [u8], elapsed: u64, _catch_up: bool) -> () fails { host.Error } { restore_clock(cpu, saved, elapsed)? }
     fn host_clock() -> u64 { HvfSys.mach_absolute_time() }
     fn save_gic(_vm: host.Vm, _cpus: u64) -> Vec<u8> fails { host.Error } {
         save_gic()?

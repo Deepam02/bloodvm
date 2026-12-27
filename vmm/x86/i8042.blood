@@ -89,6 +89,21 @@ pub fn Keyboard.ctrl_alt_del(mut k: Keyboard) -> bool needs { vmm.Irq } {
     true
 }
 
+/// The controller in a snapshot: its registers, then what was typed.
+pub fn Keyboard.save(k: Keyboard) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    for b in [k.control, k.output, if k.command is .Some(_) { 1 } else { 0 }, k.command ?? 0] { w.push_u8(b) }
+    for i in 0..k.data.len() { if k.data.get(i) is .Some(b) { w.push_u8(b) } }
+    w.into_vec()
+}
+
+pub fn Keyboard.restore(saved: [u8]) -> Keyboard fails { vmm.snapshot.Bad } {
+    if saved.len() < 4 || saved.len() > 4 + BUFFER_SIZE || saved[2] > 1 { fail .Contents }
+    let k = Keyboard { control: saved[0], output: saved[1], command: if saved[2] == 1 { .Some(saved[3]) } else { .None } }
+    for b in saved[4..] { k.data.push_back(b) }
+    k
+}
+
 /// Leaves `byte` as the only one to read.
 priv fn Keyboard.answer(mut k: Keyboard, byte: u8) {
     k.data.clear()

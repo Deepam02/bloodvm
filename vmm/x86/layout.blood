@@ -59,22 +59,18 @@ pub const PCI_CONFIG: u64 = IO_APIC - PCI_CONFIG_SIZE
 /// Three pages that KVM needs on older Intel processors.
 pub const TSS: u64 = 0xfffb_d000
 
-/// A range of guest addresses.
-@derive(Copy, Eq, Show)
-pub struct Range { pub at: u64, pub len: u64 }
-
 /// Where `size` bytes of RAM go: below, between and above the holes.
-pub fn ram(size: u64) -> Vec<Range> {
-    let out: Vec<Range> = []
+pub fn ram(size: u64) -> Vec<vmm.Range> {
+    let out: Vec<vmm.Range> = []
     let left = size
     let spaces = [
-        Range { at: 0, len: HOLE32_START }
-        Range { at: HOLE32_END, len: HOLE64_START - HOLE32_END }
-        Range { at: HOLE64_END, len: PORTS - HOLE64_END }
+        vmm.Range { at: 0, len: HOLE32_START }
+        vmm.Range { at: HOLE32_END, len: HOLE64_START - HOLE32_END }
+        vmm.Range { at: HOLE64_END, len: PORTS - HOLE64_END }
     ]
     for space in spaces {
         let len = std.num.min(left, space.len)
-        if len > 0 { out.push(Range { at: space.at, len }) }
+        if len > 0 { out.push(vmm.Range { at: space.at, len }) }
         left -= len
     }
     out

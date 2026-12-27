@@ -106,6 +106,7 @@ pub fn Control.close(move c: Control) needs { host.PipeSys } {
 }
 
 pub fn Control.log(c: Control, message: str) needs { JournalHost } { c.write(.Info, message) }
+pub fn Control.warn(c: Control, message: str) needs { JournalHost } { c.write(.Warn, message) }
 
 priv fn Control.write(c: Control, level: vmm.log.Level, message: str) needs { JournalHost } {
     if !c.journal.write(level, HERE, message) { c.meters.add(vmm.metrics.slot("logger.missed_log_count"), 1) }

@@ -197,10 +197,12 @@ pub struct Memory { pub regions: [Region; 4] }
 
 pub const MAX_REGIONS: u64 = 4
 
-pub fn Memory.new(first: Region) -> Memory {
+pub fn Memory.empty() -> Memory {
     let none = Region { guest: 0, size: 0, base: 0 }
-    Memory { regions: [first, none, none, none] }
+    Memory { regions: [none, none, none, none] }
 }
+
+pub fn Memory.new(first: Region) -> Memory { Memory.empty().with(first) }
 
 /// The same memory and `more`. At most `MAX_REGIONS` fit.
 pub fn Memory.with(m: Memory, more: Region) -> Memory {

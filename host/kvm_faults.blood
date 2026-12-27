@@ -2,8 +2,9 @@
 /// is Firecracker's: docs/snapshotting/handling-page-faults-on-snapshot-resume.md.
 namespace host.kvm
 
-/// `userfaultfd` has this number on arm64.
-const SYS_USERFAULTFD: i64 = 282
+// `userfaultfd`'s number.
+const SYS_USERFAULTFD_ARM64: i64 = 282
+const SYS_USERFAULTFD_X86_64: i64 = 323
 const USERFAULTFD_IOC_NEW: u64 = 0xaa00
 const UFFDIO_API: u64 = 0xc018_aa3f
 const UFFDIO_REGISTER: u64 = 0xc020_aa00
@@ -49,7 +50,8 @@ priv fn open_userfaultfd() -> i32 needs { KvmSys } fails { host.Error } {
     if (try KvmSys.open(c"/dev/userfaultfd", O_RDWR_CLOEXEC)) is .Ok(device) {
         return on(.UserFaults, try KvmSys.ioctl(device, USERFAULTFD_IOC_NEW, UFFD_FLAGS))?
     }
-    on(.UserFaults, try KvmSys.syscall(SYS_USERFAULTFD, UFFD_FLAGS))?.to_i32()
+    let number = if std.os.host_cpu() is .X86_64 { SYS_USERFAULTFD_X86_64 } else { SYS_USERFAULTFD_ARM64 }
+    on(.UserFaults, try KvmSys.syscall(number, UFFD_FLAGS))?.to_i32()
 }
 
 priv fn connect(path: str) -> i32 needs { KvmSys } fails { host.Error } {

@@ -9,7 +9,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | macOS, Apple silicon, Hypervisor.framework | verified |
 | Linux arm64, KVM, nested inside the above | verified |
 | Linux arm64, KVM, bare metal | not tested: no such machine |
-| Linux x86_64, KVM, AMD, in a virtual machine | verified, without snapshots |
+| Linux x86_64, KVM, AMD, in a virtual machine | verified |
 | Linux x86_64, KVM, Intel or bare metal | not tested: no such machine |
 
 ## Parity with Firecracker 1.19
@@ -24,9 +24,11 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Jailer, seccomp filters | verified. A filter file is JSON from our `seccompiler`, not Firecracker's format |
 | Metadata service (MMDS) | verified on Linux: V1 and V2 answer a guest as Firecracker does. The Mac has no network to reach it by |
 | Huge pages (`2M`, `Transparent`) | verified on Linux |
-| Snapshots: `Full` and `Diff`, all devices, overrides, memory from a file | verified on arm64, on both hypervisors |
-| Snapshots: memory from a page fault handler (`Uffd`) | built: the test host's kernel has no userfaultfd |
-| Snapshots on x86-64, with `--nested`, onto huge pages or `SharedMemfd` | missing, refused |
+| Snapshots: `Full` and `Diff`, all devices, overrides, memory from a file | verified on arm64, on both hypervisors, and on x86-64 |
+| Snapshots: memory from a page fault handler (`Uffd`) | verified on x86-64; built on arm64, where the test host's kernel has no userfaultfd |
+| Snapshots: `clock_realtime` | verified on x86-64, where it goes by the hosts' wall clocks, unlike in Firecracker: see `docs/architecture.md`; refused on arm64, as in Firecracker |
+| Snapshots: loading on another x86-64 host than the one that took them, AMX, shadow stacks, scaling the TSC | built: there is one test machine, and its KVM offers guests neither AMX nor shadow stacks |
+| Snapshots with `--nested`, onto huge pages or `SharedMemfd` | missing, refused |
 | PCI, CPU templates, vhost-user, Async I/O engine, GDB | missing |
 
 ## Benchmarks
@@ -52,8 +54,13 @@ Against the official Firecracker 1.19.0 binary on 2026-12-27, in a cloud virtual
 | Smallest frames received | 430,000/s | 419,000/s | level |
 | Vsock round trip | 101 us | 99 us | level |
 | Vsock connection, from the guest or the host | 309, 134 us | 367, 158 us | 1.2x faster, within the noise |
+| `PUT /snapshot/load` to the first byte of a restored bare loop, 128 MiB | 6.5-11.6 ms | 8.1-13.7 ms | about 1.2x faster; not in every round |
+| The same, 512 MiB | 6.4-13.6 ms | 7.5-16.9 ms | about 1.2x faster; not in every round |
+| The same, Linux printing from a shell, 128 and 512 MiB | 10.2-28.0 ms | 10.1-34.7 ms | level: it varies more than the two differ |
 | Load of a device register | 0.3 us | 10 us | no exit |
 | Store to a device register | 11 us | 10 us | 0.9x: slower |
+
+The restore rows give the range of the medians of 18 rounds of `tests/bench-restore.sh 30`. For the bare loop the ratio is the median of the rounds' ratios, and BloodVM had the lower median in 17 of the 18 at either size. 95th percentiles were 10-48 ms for BloodVM and 15-55 ms for Firecracker, Linux included. Six more rounds are not in the raw output: three were set aside because a test suite ran beside them, and in those 512 MiB was about level; three were a separate check of the first ones. With them it is 22 of 24 rounds at 128 MiB and 21 of 24 at 512 MiB.
 
 With 32 requests at a time Firecracker's disk rate varied fourfold between rounds, so there is no result to give for that.
 
@@ -126,10 +133,10 @@ An exit costs far more nested than on bare metal, and most of these gains come f
 | Guest on this Mac | `tests/boot.sh`, `tests/bare.sh` |
 | API and staging on this Mac | `tests/api.sh`, `tests/staging.sh` |
 | Benchmarks next to Firecracker | `tests/bench.sh`, `tests/bench-restore.sh`, `tests/bench-io.sh` |
-| Snapshots on this Mac, and on nested KVM | `tests/snapshot.sh`, `tests/snapshot.sh kvm` |
+| Snapshots on this Mac, and on KVM | `tests/snapshot.sh`, `tests/snapshot.sh kvm` |
 | On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
-The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH, except `tests/bench-restore.sh` and `tests/snapshot.sh` on x86-64. There they need root or `sudo`, `tar` and `unshare`:
+The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `tar` and `unshare`:
 
 ```sh
 tools/fetch-x86.sh          # once: some 60 MB into .assets/x86_64
@@ -137,7 +144,7 @@ PROGRAMS="bloodvm seccompiler jailer probe" tools/build-linux.sh x86_64
 ARCH=x86_64 LINUX_HOST="ssh root@machine" tests/kvm.sh
 ```
 
-`tests/hugepages.sh` reserves huge pages on that machine.
+`tests/hugepages.sh` reserves huge pages on that machine. On x86-64 `tests/snapshot.sh kvm` also restores a guest of 3.5 GiB, which takes 8 GB of memory and 7 GB of disk there.
 
 ## Outstanding
 

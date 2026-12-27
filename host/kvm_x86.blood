@@ -42,13 +42,13 @@ pub shareable extern service ArchSys {
     fn syscall_out(number: i64, ...a: u64, @ptr mut out: [u64]) -> i64 fails { std.os.Errno } = "syscall";
 }
 
-pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.RamSys } {
+pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.RamSys, std.sys.Clock } {
     fn create_blank() -> Option<host.Blank> { (try open_blank()).ok() }
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
         allow_tile_data()?
         let vm = create_vm(config)?
         errdefer close_vm(vm)
-        equip(vm)?
+        equip(mut vm)?
         vm
     }
     fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu fails { host.Error } {
@@ -92,26 +92,30 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
     /// The guest starts the others through their local APICs.
     fn starts_cpus() -> bool { true }
     fn raise(vm: host.Vm, line: u32) -> () { pulse(vm, line.to_u64()) }
-    // The monitor refuses snapshots on x86-64 before it gets here.
-    fn serve_faults(_ram: host.Memory, _handler: str) -> () fails { host.Error, vmm.BadAddress } { fail no_snapshots() }
-    fn save_cpu(_cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { fail no_snapshots() }
-    fn restore_cpu(_cpu: host.Cpu, _saved: [u8]) -> () fails { host.Error } { fail no_snapshots() }
-    fn restore_clock(_cpu: host.Cpu, _saved: [u8], _elapsed: u64) -> () fails { host.Error } { fail no_snapshots() }
-    fn host_clock() -> u64 { 0 }
-    fn save_gic(_vm: host.Vm, _cpus: u64) -> Vec<u8> fails { host.Error } { fail no_snapshots() }
-    fn restore_gic(_vm: host.Vm, _cpus: u64, _saved: [u8]) -> () fails { host.Error } { fail no_snapshots() }
+    fn serve_faults(ram: host.Memory, handler: str) -> () fails { host.Error, vmm.BadAddress } { serve_faults(ram, handler)? }
+    fn note_pause(cpu: host.Cpu) -> () { held_up(cpu) }
+    fn save_cpu(vm: host.Vm, cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_x86_cpu(vm, cpu)? }
+    fn restore_cpu(vm: host.Vm, cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_x86_cpu(vm, cpu, saved)? }
+    fn restore_clock(vm: host.Vm, cpu: host.Cpu, saved: [u8], elapsed: u64, catch_up: bool) -> () fails { host.Error } {
+        // This host's clock may be behind the one that took the snapshot.
+        restore_x86_clock(vm, cpu, saved, if catch_up && elapsed <= i64.MAX.to_u64() { elapsed } else { 0 })?
+    }
+    /// The time of day, which another host agrees on.
+    fn host_clock() -> u64 { std.num.max(std.time.wall_ns(), 0).to_u64() }
+    fn save_gic(vm: host.Vm, _cpus: u64) -> Vec<u8> fails { host.Error } { save_chips(vm)? }
+    fn restore_gic(vm: host.Vm, _cpus: u64, saved: [u8]) -> () fails { host.Error } { restore_chips(vm, saved)? }
     fn take_dirty(vm: host.Vm, slot: u64, pages: u64) -> Option<Vec<u64>> fails { host.Error } { take_dirty(vm, slot, pages)? }
 }
 
-priv fn no_snapshots() -> host.Error { host.Error { op: .RestoreState, code: std.os.ENOSYS.to_i64() } }
-
 /// Everything KVM must have before the first vCPU: interrupt controllers, a
 /// timer, room for its own pages, and no performance counters for the guest.
-priv fn equip(vm: host.Vm) needs { KvmSys, host.RamSys } fails { host.Error } {
+priv fn equip(mut vm: host.Vm) needs { KvmSys, host.RamSys } fails { host.Error } {
     if on(.CreateVm, try KvmSys.ioctl(vm.fd, KVM_CHECK_EXTENSION, CAP_PMU_CAPABILITY))?.to_u64() & PMU_CAP_DISABLE != 0 {
         enable(vm, CAP_PMU_CAPABILITY, PMU_CAP_DISABLE)?
     }
-    if (supported_cpuid(vm)?.vendor() catch { _ => fail host.Error { op: .SetCpuid, code: 0 } }) is .Amd { hide_amd_counters(vm)? }
+    vm.vendor = .Some(supported_cpuid(vm)?.vendor() catch { _ => fail host.Error { op: .SetCpuid, code: 0 } })
+    if vm.vendor == .Some(.Amd) { hide_amd_counters(vm)? }
+    vm.xsave_size = on(.CreateVm, try KvmSys.ioctl(vm.fd, KVM_CHECK_EXTENSION, CAP_XSAVE2))?.to_u64()
     if (try KvmSys.ioctl(vm.fd, KVM_CHECK_EXTENSION, CAP_EXCEPTION_PAYLOAD)) is .Ok(1) { enable(vm, CAP_EXCEPTION_PAYLOAD, 1)? }
     let _ = on(.CreateVm, try KvmSys.ioctl(vm.fd, KVM_SET_TSS_ADDR, vmm.x86.TSS))?
     let _ = on(.CreateIrqChip, try KvmSys.ioctl(vm.fd, KVM_CREATE_IRQCHIP, 0))?
@@ -180,8 +184,9 @@ priv fn prepare_cpu(vm: host.Vm, cpu: host.Cpu) needs { KvmSys } fails { host.Er
     let _ = on(.SetRegister, try KvmSys.ioctl_in(fd, KVM_SET_LAPIC, lapic))?
 }
 
-/// Reports a port access as one to the address `vmm.x86.PORTS` and up.
-priv fn port_exit(cpu: host.Cpu) -> vmm.Exit needs { host.RamSys } {
+/// Reports a port access as one to the address `vmm.x86.PORTS` and up, or
+/// `.None` if nobody needs to hear of it.
+priv fn port_exit(cpu: host.Cpu) -> Option<vmm.Exit> needs { host.RamSys } {
     // `direction` (1 is out), `size` and `port`.
     let what = host.RamSys.load32(cpu.page + RUN_IO_DIRECTION)
     let size = (what >> 8 & 0xff).to_u8()
@@ -190,13 +195,13 @@ priv fn port_exit(cpu: host.Cpu) -> vmm.Exit needs { host.RamSys } {
     let data = cpu.page + host.RamSys.load64(cpu.page + RUN_IO_DATA_OFFSET)
     let at = vmm.x86.PORTS + port
     if what & 0xff == 0 {
-        if count == 1 { return .Read { at, size } }
+        if count == 1 { return .Some(.Read { at, size }) }
         // No device here answers string input: it reads as zeros.
         let _ = host.RamSys.copy_in(data, std.bytes.Bytes.zeroed(count.to_u64() * size.to_u64()))
-        return .Kicked
+        return .None
     }
     // Firecracker's ports ignore string output too.
-    if count != 1 { return .Kicked }
+    if count != 1 { return .None }
     let value = host.RamSys.load32(data).to_u64() & ((1 << (size.to_u64() * 8)) - 1)
-    if vmm.x86.resets(port, size, value) { .Reset } else { .Write { at, size, value } }
+    .Some(if vmm.x86.resets(port, size, value) { .Reset } else { .Write { at, size, value } })
 }

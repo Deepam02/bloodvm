@@ -54,6 +54,11 @@ pub struct Vm {
     pub smt: bool = false
     pub page_size: u64 = 0
     pub track_dirty: bool = false
+    /// Who made the host's processor, on x86-64.
+    pub vendor: Option<vmm.x86.Vendor> = .None
+    /// How many bytes KVM has for a vCPU's extended state, on x86-64. Zero on
+    /// kernels that always have 4096.
+    pub xsave_size: u64 = 0
 }
 
 /// Memory the guest reaches at `guest`. Linux knows each piece by its `id`.
@@ -117,16 +122,22 @@ pub shareable service Hypervisor {
     /// Has the process listening on the Unix socket `handler` fill in the pages
     /// of the still empty `ram` as they are touched. Only Linux can.
     fn serve_faults(ram: Memory, handler: str) -> () fails { Error, vmm.BadAddress }
+    /// Tells a guest with a watchdog that this vCPU was held up. Its own thread
+    /// must ask.
+    fn note_pause(cpu: Cpu) -> ()
     /// Saves a vCPU. Its own thread must ask.
-    fn save_cpu(cpu: Cpu) -> vmm.snapshot.Cpu fails { Error }
+    fn save_cpu(vm: Vm, cpu: Cpu) -> vmm.snapshot.Cpu fails { Error }
     /// Restores everything but guest time. Its own thread must ask.
-    fn restore_cpu(cpu: Cpu, saved: [u8]) -> () fails { Error }
+    fn restore_cpu(vm: Vm, cpu: Cpu, saved: [u8]) -> () fails { Error }
     /// Makes guest time go on from where it was saved, `elapsed` ticks of
-    /// `host_clock` ago. Its own thread must ask.
-    fn restore_clock(cpu: Cpu, saved: [u8], elapsed: u64) -> () fails { Error }
-    /// The host counter guest time derives from, or 0 if the backend needs none.
+    /// `host_clock` ago; with `catch_up`, from where it would be by now, which
+    /// only x86-64 can. Its own thread must ask, and vCPU 0's first.
+    fn restore_clock(vm: Vm, cpu: Cpu, saved: [u8], elapsed: u64, catch_up: bool) -> () fails { Error }
+    /// The host clock that `restore_clock` needs, or 0 if it needs none.
     fn host_clock() -> u64
+    /// The interrupt controllers, and what else the VM has besides its vCPUs.
     fn save_gic(vm: Vm, cpus: u64) -> Vec<u8> fails { Error }
+    /// On x86-64 the vCPUs must be restored already.
     fn restore_gic(vm: Vm, cpus: u64, saved: [u8]) -> () fails { Error }
     /// Takes the pages of memory region `slot` written since the last call, one
     /// bit each. `.None` if the backend can't tell.

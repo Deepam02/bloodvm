@@ -2,6 +2,7 @@
  * It is the peer Firecracker documents for `mem_backend` type `Uffd`: it gets
  * the userfaultfd and the memory layout over SOCKET, then copies pages in from
  * MEMORY_FILE as they are touched. Prints how many it served. */
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/userfaultfd.h>
 #include <poll.h>
@@ -45,15 +46,27 @@ int main(int argc, char **argv) {
     }
 
     long served = 0;
+    /* The kernel copies nothing while it has news of removed memory, as from a
+     * balloon, that nobody read. So faults wait here until all is read. A page
+     * that comes back gets its old contents, which its guest doesn't rely on. */
+    unsigned long faults[64];
+    int waiting = 0;
     struct pollfd wait[2] = {{uffd, POLLIN, 0}, {peer, POLLIN, 0}};
-    while (poll(wait, 2, -1) > 0 && !wait[1].revents) {
+    while (poll(wait, 2, waiting ? 0 : -1) >= 0 && !wait[1].revents) {
         struct uffd_msg event;
-        if (read(uffd, &event, sizeof event) != sizeof event || event.event != UFFD_EVENT_PAGEFAULT) continue;
-        unsigned long at = event.arg.pagefault.address;
-        for (r = regions; at < r->base || at - r->base >= r->size;) need(++r < regions + count, "a fault outside every region");
-        unsigned long start = at & ~(r->page - 1);
-        struct uffdio_copy copy = {.dst = start, .src = (unsigned long)memory + r->offset + (start - r->base), .len = r->page};
-        if (ioctl(uffd, UFFDIO_COPY, &copy) == 0) served++;
+        if (wait[0].revents && read(uffd, &event, sizeof event) == sizeof event && event.event == UFFD_EVENT_PAGEFAULT) {
+            need(waiting < 64, "too many faults at once");
+            faults[waiting++] = event.arg.pagefault.address;
+        }
+        for (int i = waiting; i-- > 0;) {
+            unsigned long at = faults[i];
+            for (r = regions; at < r->base || at - r->base >= r->size;) need(++r < regions + count, "a fault outside every region");
+            unsigned long start = at & ~(r->page - 1);
+            struct uffdio_copy copy = {.dst = start, .src = (unsigned long)memory + r->offset + (start - r->base), .len = r->page};
+            if (ioctl(uffd, UFFDIO_COPY, &copy) == 0) served++;
+            else if (errno == EAGAIN) continue;
+            faults[i] = faults[--waiting];
+        }
     }
     printf("uffd_handler: served %ld pages\n", served);
     return 0;

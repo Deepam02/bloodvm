@@ -77,7 +77,7 @@ test "a restored guest sees a new generation" {
         assert vmm.Ram.load32(clock)? == 0x4b4c_4356
         assert vmm.Ram.load64(vmm.generation.ID_AT)? == 0x0101_0101_0101_0101
         assert vmm.Ram.load32(clock + 12)? == 0
-        vmm.generation.renew([2u8 for _ in 0..16])?
+        vmm.generation.renew([2u8 for _ in 0..16], vmm.generation.SYSTEM_END, vmm.layout.VMGENID_IRQ)?
         assert vmm.Ram.load64(vmm.generation.ID_AT + 8)? == 0x0202_0202_0202_0202
         // Even again, so the page is whole.
         assert vmm.Ram.load32(clock + 12)? == 2
@@ -85,5 +85,16 @@ test "a restored guest sees a new generation" {
         assert vmm.Ram.load64(clock + 104)? == 1
         assert vmm.testing.Interrupts.count(vmm.layout.VMGENID_IRQ) == 1
         assert vmm.testing.Interrupts.count(vmm.layout.VMCLOCK_IRQ) == 1
+    }
+}
+
+test "an x86-64 guest finds the new generation in its own place" {
+    let end = vmm.x86.SYSTEM_END
+    provide { vmm.Ram.Memory(end - 2 * vmm.generation.CLOCK_SIZE, 2 * vmm.generation.CLOCK_SIZE), vmm.testing.Irq.Count() } {
+        vmm.generation.publish([1u8 for _ in 0..16], end)?
+        vmm.generation.renew([2u8 for _ in 0..16], end, 7)?
+        assert vmm.Ram.load64(end - vmm.generation.ID_SIZE)? == 0x0202_0202_0202_0202
+        assert vmm.Ram.load64(end - 2 * vmm.generation.CLOCK_SIZE + 104)? == 1
+        assert vmm.testing.Interrupts.count(7) == 1 && vmm.testing.Interrupts.count(8) == 1
     }
 }

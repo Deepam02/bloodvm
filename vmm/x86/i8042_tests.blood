@@ -41,3 +41,30 @@ test "the keyboard acknowledges any command" {
         assert vmm.testing.Interrupts.count(KEYBOARD_IRQ) == 256
     }
 }
+
+test "a snapshot keeps what was typed and the command under way" {
+    provide { vmm.testing.Irq.Count() } {
+        let k = Keyboard.new()
+        k.write(4, 1, CMD_WRITE_CONTROL)
+        k.write(0, 1, 0x44)
+        let _ = k.ctrl_alt_del()
+        k.write(4, 1, CMD_WRITE_OUTPUT)
+        let copy = Keyboard.restore(k.save())?
+        for code in CTRL_ALT_DEL { assert copy.read(0, 1) == code }
+        copy.write(0, 1, 0x45)
+        copy.write(4, 1, CMD_READ_OUTPUT)
+        assert copy.read(0, 1) == 0x45
+        copy.write(4, 1, CMD_READ_CONTROL)
+        assert copy.read(0, 1) == 0x44
+    }
+}
+
+test "a keyboard that can't be is refused" {
+    let full = Keyboard.new().save()
+    while full.len() < 4 + BUFFER_SIZE { full.push(0) }
+    assert (try Keyboard.restore(full)) is .Ok(_)
+    full.push(0)
+    assert (try Keyboard.restore(full)) is .Err(_)
+    assert (try Keyboard.restore([0, 0, 0])) is .Err(_)
+    assert (try Keyboard.restore([0, 0, 2, 0])) is .Err(_)
+}

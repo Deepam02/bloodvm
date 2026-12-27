@@ -3,13 +3,13 @@ namespace vmm.x86
 const GIB: u64 = 1 << 30
 
 test "RAM leaves out the holes for devices" {
-    assert ram(128 << 20) == [Range { at: 0, len: 128 << 20 }]
-    assert ram(3 * GIB) == [Range { at: 0, len: 3 * GIB }]
-    assert ram(4 * GIB) == [Range { at: 0, len: 3 * GIB }, Range { at: 4 * GIB, len: GIB }]
+    assert ram(128 << 20) == [vmm.Range { at: 0, len: 128 << 20 }]
+    assert ram(3 * GIB) == [vmm.Range { at: 0, len: 3 * GIB }]
+    assert ram(4 * GIB) == [vmm.Range { at: 0, len: 3 * GIB }, vmm.Range { at: 4 * GIB, len: GIB }]
     assert ram(300 * GIB) == [
-        Range { at: 0, len: 3 * GIB }
-        Range { at: 4 * GIB, len: 252 * GIB }
-        Range { at: 1024 * GIB, len: 45 * GIB }
+        vmm.Range { at: 0, len: 3 * GIB }
+        vmm.Range { at: 4 * GIB, len: 252 * GIB }
+        vmm.Range { at: 1024 * GIB, len: 45 * GIB }
     ]
 }
 
