@@ -28,4 +28,4 @@ get busybox.apk "$alpine/$apk"
 mkdir bb; tar xzf busybox.apk -C bb 2> /dev/null
 mv bb/bin/busybox.static "$to/busybox"
 mv vmlinux initramfs.cpio "$to/"
-shasum -a 256 "$to"/* "$to"/firecracker/* 2> /dev/null
+shasum -a 256 "$to"/vmlinux "$to"/initramfs.cpio "$to"/busybox "$to"/firecracker/*
