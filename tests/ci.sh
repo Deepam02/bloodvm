@@ -11,7 +11,6 @@ for suite; do
   verdict=$(tail -n 1 ".build/$suite.out"); echo "$suite: $verdict ($(grep -c '^ok\|\] ok ' ".build/$suite.out") checks)"
   [ "$verdict" = PASS ] && continue
   failed=1; grep -A 15 'not ok' ".build/$suite.out" | head -n 60; tail -n 20 ".build/$suite.out"
-  # GitHub shows this on the page of the run.
-  [ -z "${GITHUB_ACTIONS:-}" ] || echo "::error title=$suite::$({ grep -A 3 'not ok' ".build/$suite.out"; tail -n 5 ".build/$suite.out"; } | head -c 3000 | sed 's/%/%25/g; s/$/%0A/' | tr -d '\r\n')"
+  tools/annotate.sh "$suite" ".build/$suite.out"
 done
 exit $failed
