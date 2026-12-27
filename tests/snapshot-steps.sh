@@ -142,7 +142,9 @@ for cpus in 1 2; do
     # A copy that fails, or that nobody waits for any more, hands back the
     # changes it took: the next `Diff` must have them.
     mkdir -p small; mount -t tmpfs -o size=20m none small
+    patience=800000
     check $a-prepare-full-disk refused 'Prepare snapshot error: Cannot perform flush on the memory backing file: No space left on device' $a PUT /snapshot/prepare '{"mem_file_path": "small/memory"}'
+    patience=
     umount small
     body='{"mem_file_path": "dropped"}'
     { printf 'PUT /snapshot/prepare HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' ${#body} "$body"; usleep 3000; } | timeout 20 nc local:$a.sock > /dev/null || true

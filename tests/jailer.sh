@@ -20,7 +20,9 @@ read -r me rest < /proc/self/stat
 echo "arguments $(echo "$@" | sed 's/-us [0-9]*/-us N/g')"
 echo "environment $(tr '\0' ' ' < /proc/$me/environ)"
 grep -E '^(Uid|Gid|Groups|CapEff|CapPrm):' /proc/self/status
-echo "descriptors $(ls /proc/$me/fd | tr '\n' ' ')"
+# Without a pipe, whose own descriptors may or may not be gone yet.
+ls /proc/$me/fd > /host-fds
+echo "descriptors $(tr '\n' ' ' < /host-fds)"
 echo "streams $(readlink /proc/$me/fd/0) $(readlink /proc/$me/fd/2)"
 exec >> /out 2>&1  # For a daemon, whose own output is lost.
 grep -E 'open files|file size' /proc/self/limits
@@ -57,7 +59,7 @@ describe() {
   mkdir -p $jail/proc; cp /bin/busybox $jail/sh; mount -t proc proc $jail/proc
   for f in ls grep sed tr cat cut wc pwd readlink; do ln -s /sh $jail/$f; done
   readlink /proc/self/ns/net > $jail/host-net; readlink /proc/self/ns/mnt > $jail/host-mnt
-  : > $jail/out; chmod 666 $jail/out
+  : > $jail/out; : > $jail/host-fds; chmod 666 $jail/out $jail/host-fds
   SECRET=1 $program --id $id --exec-file /guest/show --uid 123 --gid 456 "$@" -- --extra "two words" 7< /etc-file > $jail/out 2>&1
   echo "exit $?"; sleep 1
   sed -e 's/^jailer: //' -e '/^Error: /d' $jail/out
