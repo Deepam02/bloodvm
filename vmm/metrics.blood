@@ -221,6 +221,8 @@ pub fn line(now: [u64], last: [u64], drives: [str], nets: [str], head: str) -> s
         match group {
             "block" => push_copies(mut out, group, fields, now, last, drives, GROUP_SLOTS, DRIVES)
             "net" => push_copies(mut out, group, fields, now, last, nets, NET_COPIES, NETS)
+            // Firecracker leaves out these devices where guests don't have them.
+            "gpio_pl061" | "rtc" if std.os.host_cpu() is .X86_64 => {}
             _ => {
                 out.push(",\"$group\":")
                 push_group(mut out, fields, now, last, at, 1)

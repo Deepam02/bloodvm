@@ -7,7 +7,7 @@ until_has() { for _ in $(seq 100); do req GET "$1" | grep -q "$2" && return; usl
 rounded() { sed -E 's/"(free_memory|available_memory|total_memory|disk_caches|major_faults|minor_faults|swap_in|swap_out|[a-z]*_(scan|reclaim))":[0-9]+/"\1":N/g'; }
 
 req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256}'
-req PUT /boot-source '{"kernel_image_path": "/guest/Image", "initrd_path": "/guest/devices-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 quiet t.cpus=2"}'
+req PUT /boot-source '{"kernel_image_path": "/guest/Image", "initrd_path": "/guest/devices-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 i8042.dumbkbd quiet t.cpus=2"}'
 req PUT /entropy '{}'
 req PUT /serial "{\"serial_out_path\": \"$out\"}"
 req PUT /metrics "{\"metrics_path\": \"$metrics\"}"

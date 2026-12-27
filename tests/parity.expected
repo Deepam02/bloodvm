@@ -47,3 +47,12 @@ firecracker {"balloon":null,"drives":[{"drive_id":"data","partuuid":null,"is_roo
 >>> PATCH /network-interfaces/eth0 {"iface_id": "eth0", "host_dev_name": "tap0"}
 bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: unknown field `host_dev_name` at line 1 column 36."}
 firecracker {"fault_message":"An error occurred when deserializing the json body of a request: unknown field `host_dev_name`, expected one of `iface_id`, `rx_rate_limiter`, `tx_rate_limiter` at line 1 column 36."}
+>>> PUT /actions {"action_type": "InstanceStart"}
+bloodvm     {"fault_message":"Start microvm error: the kernel is neither an x86-64 ELF file nor a bzImage"}
+firecracker {"fault_message":"Start microvm error: System configuration error: Cannot load kernel due to invalid memory configuration or invalid kernel image: Kernel Loader: failed to load bzImage kernel image: Kernel Loader: Invalid bzImage"}
+>>> PUT /machine-config {"vcpu_count": 2, "mem_size_mib": 256, "cpu_template": "T2"}
+bloodvm     HTTP/1.1 400 
+bloodvm     Content-Type: application/json
+bloodvm     
+bloodvm     {"fault_message":"BloodVM does not support cpu_template yet."}
+firecracker HTTP/1.1 204 

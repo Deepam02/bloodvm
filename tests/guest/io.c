@@ -308,10 +308,18 @@ static volatile unsigned *reg;
 static void load(void) { (void)*reg; }
 static void store(void) { *reg = 0; }
 
+// The first virtio device, and a register that KVM answers: one of the interrupt
+// controller's, wherever that is.
+#ifdef __x86_64__
+enum { VIRTIO = 0xc0001000, CONTROLLER = 0xfec00000, IN_KERNEL = 0 };
+#else
+enum { VIRTIO = 0x40004000, CONTROLLER = 0x3fff0000, IN_KERNEL = 4 };
+#endif
+
 static void exits(void) {
   int mem = open("/dev/mem", O_RDWR | O_SYNC);
-  unsigned char *virtio = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, mem, 0x40004000);
-  unsigned char *gic = mmap(0, PAGE, PROT_READ, MAP_SHARED, mem, 0x3fff0000);
+  unsigned char *virtio = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, mem, VIRTIO);
+  unsigned char *gic = mmap(0, PAGE, PROT_READ, MAP_SHARED, mem, CONTROLLER);
   need(virtio != MAP_FAILED && gic != MAP_FAILED, "/dev/mem");
   // The first virtio device's magic number.
   reg = (void *)virtio;
@@ -321,7 +329,7 @@ static void exits(void) {
   reg = (void *)(virtio + 0x30);
   sample("exit-store", store);
   // A register of the interrupt controller, which KVM answers.
-  reg = (void *)(gic + 4);
+  reg = (void *)(gic + IN_KERNEL);
   sample("exit-kernel", load);
 }
 

@@ -16,13 +16,13 @@ echo "filled 100 MiB in $(($(now) - start)) ms"
 sum=$(md5sum < /tmp/fill); rm /tmp/fill
 [ "$sum" = "2f282b84e7e608d5852449ed940bfc51  -" ] && echo "ok fill" || echo "not ok fill"
 sleep 2
-poweroff -f
+reboot -f
 I
 python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir tmp=@dir \
   dev/console=@node:5:1 bin/busybox="$BUSYBOX" init="$work/init"
 for pages in None Transparent 2M; do
   cat > "$work/$pages.json" <<J
-{"boot-source": {"kernel_image_path": "/guest/Image", "initrd_path": "/guest/test-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 quiet"},
+{"boot-source": {"kernel_image_path": "/guest/Image", "initrd_path": "/guest/test-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 i8042.dumbkbd quiet"},
  "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 256, "huge_pages": "$pages"},
  "balloon": {"amount_mib": 0, "deflate_on_oom": false, "free_page_reporting": true}, "memory-hotplug": {"total_size_mib": 256}}
 J
@@ -49,7 +49,7 @@ done; done; done
 echo 100 > /proc/sys/vm/nr_hugepages
 timeout 5 bloodvm --no-api --config-file /guest/2M.json < /dev/null 2>&1 | grep Error | sed 's/^/[too few] /'
 S
-tools/nested/run.sh "$work/script" 55 guest/test-initrd="$work/initrd" guest/None.json="$work/None.json" guest/Transparent.json="$work/Transparent.json" \
+tools/nested/run.sh "$work/script" 90 guest/test-initrd="$work/initrd" guest/None.json="$work/None.json" guest/Transparent.json="$work/Transparent.json" \
   guest/2M.json="$work/2M.json" > "$work/out"
 grep -aE '^\[(blood|fire|too)' "$work/out" || cat "$work/out"
 [ "$(grep -ac '^\[.*\] ok' "$work/out")" = 24 ] && ! grep -aqE '^\[(blood|fire).*(not ok|rror|anic)' "$work/out" && grep -aq 'too few.*too few free huge pages' "$work/out" && echo PASS || { echo FAIL; exit 1; }

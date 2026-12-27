@@ -18,7 +18,7 @@ cat > "$work/script" <<'S'
 [ ! -s /guest/tun.ko ] || insmod /guest/tun.ko; mkdir -p /dev/net; [ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
 for n in 0 1; do tunctl -t tap$n >/dev/null; ip addr add 172.16.$n.1/24 dev tap$n; ip link set tap$n up; done
 . /guest/api-client
-args="console=ttyS0 reboot=k panic=1 quiet t.cpus=1"
+args="console=ttyS0 reboot=k panic=1 i8042.dumbkbd quiet t.cpus=1"
 start() { # VERSION MONITOR OPTIONS...
   dir=/tmp/$1-$2; mkdir $dir; cd $dir; sock=$dir/sock out=$dir/serial vmm=$2; shift 2
   $vmm --api-sock $sock --id my-vm --metrics-path metrics "$@" < /dev/null > stdout 2>&1 & pid=$!

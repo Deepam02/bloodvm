@@ -23,6 +23,16 @@ def load(path):
     return answers, logs
 
 
+def blocks(lines):
+    """Splits what differs by request, so that no difference hides behind another request's."""
+    out = []
+    for line in lines:
+        if line.startswith(">>> "):
+            out.append([])
+        out[-1].append(line)
+    return out
+
+
 def plain(answer):
     # The length follows from the text, which holds the monitor's name.
     text = "\n".join(l for l in answer if not l.startswith("Content-Length: ")).strip()
@@ -38,8 +48,8 @@ for (request, a), (other, b) in zip(ours, theirs):
     if a != b:
         differs = lambda x, y: [l for l in x if l not in y]
         found += [f">>> {request[:150]}", *(f"bloodvm     {l[:300]}" for l in differs(a, b)), *(f"firecracker {l[:300]}" for l in differs(b, a))]
-expected = open(sys.argv[2]).read().split("\n")[:-1]
-problems = [l for l in found if l not in expected]
+expected = blocks(open(sys.argv[2]).read().split("\n")[:-1])
+problems = [l for block in blocks(found) if block not in expected for l in block]
 print("\n".join(problems))
 print(f"{len(ours)} requests, {sum(l.startswith('>>> ') for l in found)} answered differently, {len(problems)} unexpected lines")
 

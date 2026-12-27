@@ -10,15 +10,12 @@ cd "$(dirname -- "$0")/../.."
 script=$1; limit=${2:-20}; shift; [ $# -eq 0 ] || shift
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 N=.assets/nested; . tools/arch.sh
-python3 -I tools/nested/mkcpio.py "$work/l1.cpio" bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir guest=@dir \
+set -- bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir guest=@dir \
   dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tools/nested/init run.sh="$script" \
   bin/bloodvm=.build/bloodvm-$ARCH bin/firecracker="$FIRECRACKER/firecracker-v1.19.0-$ARCH" \
   guest/Image="$KERNEL" guest/initrd="$INITRD" "$@"
-if [ -n "${LINUX_HOST:-}" ]; then
-  gzip -1 < "$work/l1.cpio" | $LINUX_HOST "$(cat tools/nested/remote.sh)
-run $limit" | tr -d '\r'
-  exit
-fi
+if [ -n "${LINUX_HOST:-}" ]; then python3 -I tools/nested/remote.py "$LINUX_HOST" "$limit" "$@"; exit; fi
+python3 -I tools/nested/mkcpio.py "$work/l1.cpio" "$@"
 cat > "$work/l1.json" <<J
 {"boot-source": {"kernel_image_path": "$PWD/$N/Image", "initrd_path": "$work/l1.cpio", "boot_args": "console=ttyS0 reboot=k panic=1 loglevel=4 ${L1_ARGS:-}"},
  "drives": [], "machine-config": {"vcpu_count": ${L1_CPUS:-4}, "mem_size_mib": ${L1_MIB:-1536}}, "entropy": {}}

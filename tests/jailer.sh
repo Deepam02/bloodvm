@@ -111,7 +111,7 @@ grep -E '^(Uid|Gid|NSpid|Seccomp|NoNewPrivs|CapEff):' /proc/$pid/status
 expect monitor-unprivileged sh -c "grep -q '^Uid:.123.123.123.123' /proc/$pid/status && grep -q '^CapEff:.0*$' /proc/$pid/status"
 expect monitor-filtered grep -q '^Seccomp:.2' /proc/$pid/status
 expect monitor-in-cgroup grep -q '0::/bloodvm/vm-1' /proc/$pid/cgroup
-expect monitor-root test "$(ls /proc/$pid/root/ | tr '\n' ' ')" = "bloodvm bloodvm.pid dev guest run sys "
+expect monitor-root test "$(ls /proc/$pid/root/ | tr '\n' ' ')" = "bloodvm bloodvm.pid dev guest run $([ $(uname -m) = x86_64 ] || echo "sys ")"
 kill -CONT $pid
 sleep 7
 expect jailed-guest-passes finished /tmp/log

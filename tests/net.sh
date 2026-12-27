@@ -21,7 +21,7 @@ open(sys.argv[1], "wb").write(disk)
 P
 python3 -I tests/net_config.py free "$bulk" > "$work/free.json"
 python3 -I tests/net_config.py limited > "$work/limited.json"
-python3 -I tests/guest/bare.py idle-net "$work/idle"
+if [ $ARCH = x86_64 ]; then python3 -I tests/tiny_kernel.py "$work/idle" $ARCH idle-net; else python3 -I tests/guest/bare.py idle-net "$work/idle"; fi
 echo '{"boot-source": {"kernel_image_path": "/guest/idle"}, "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 128},
   "network-interfaces": [{"iface_id": "eth0", "host_dev_name": "tap0"}]}' > "$work/idle.json"
 cat > "$work/script" <<S

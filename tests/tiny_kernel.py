@@ -1,6 +1,7 @@
 """Writes a kernel that prints one byte on the serial port and stops.
-Usage: tiny_kernel.py FILE aarch64|x86_64 [BYTES|forever]; BYTES makes the file
-that large, `forever` keeps printing.
+Usage: tiny_kernel.py FILE aarch64|x86_64 [BYTES|forever|idle-net]; BYTES makes the
+file that large, `forever` keeps printing, `idle-net` (x86-64) starts a network
+device without queues instead, as in tests/guest/bare.py.
 
 tests/launch.c times how long a monitor takes to get that far.
 """
@@ -10,7 +11,7 @@ import sys
 
 path, arch = sys.argv[1:3]
 forever = sys.argv[3:] == ["forever"]
-size = 4096 if forever or not sys.argv[3:] else int(sys.argv[3])
+size = 4096 if forever or sys.argv[3:] in ([], ["idle-net"]) else int(sys.argv[3])
 if arch == "aarch64":
     code = struct.pack("<5I",
         0xD2A80001,  # mov x1, #0x40000000
@@ -27,6 +28,12 @@ else:
                   0xB0, 0x01,              # mov al, 1
                   0xEE,                    # out dx, al
                   0xEB, 0xFD if forever else 0xFE])  # jmp .-1  or  jmp .
+    if sys.argv[3:] == ["idle-net"]:
+        store = lambda at, value: bytes([0xC7, 0x47, at]) + struct.pack("<I", value)  # mov dword [rdi + at], value
+        code = (bytes.fromhex("c7042518a00000830000c0")  # map the GiB at 0xc0000000 in the monitor's page table
+            + bytes.fromhex("bf001000c0")  # mov edi, 0xc0001000
+            + store(0x70, 3) + store(0x24, 1) + store(0x20, 1) + store(0x70, 11) + store(0x70, 15)
+            + bytes([0xF4, 0xEB, 0xFD]))  # hlt, again
     # A 64-bit ELF file whose one segment, the whole file, loads at 16 MiB.
     start = 16 << 20
     head = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01", 2, 62, 1, start + 120, 64, 0, 0, 64, 56, 1, 0, 0, 0)

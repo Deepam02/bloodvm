@@ -27,7 +27,8 @@ module drivers/block/loop "$work/loop.ko"
 cat > "$work/script" <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
 run() { rm -f /guest/v.sock; (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm --no-api --config-file /guest/vm.json "$@" > /tmp/log 2>&1; echo $? > /tmp/code; }
-threads() { cat /proc/$(pidof bloodvm)/task/*/status | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
+# KVM may add a thread of its own to the process.
+threads() { cat $(grep -l '^Name:.bloodvm' /proc/$(pidof bloodvm)/task/*/status) | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
 
 run & sleep 2
 expect every-thread-filtered test "$(threads Seccomp)" = " 5 Seccomp: 2"
@@ -40,7 +41,7 @@ grep -aE 'not ok|forbidden' /tmp/log
 seccompiler --target-arch $(uname -m) --input-file /guest/no-fsync.json --output-file /tmp/filter
 run --seccomp-filter /tmp/filter
 expect forbidden-call-kills test "$(cat /tmp/code)" = 148
-expect forbidden-call-named grep -q 'forbidden system call 82' /tmp/log
+expect forbidden-call-named grep -q "forbidden system call $([ $(uname -m) = x86_64 ] && echo 74 || echo 82)" /tmp/log
 run --seccomp-filter /guest/no-fsync.json
 expect uncompiled-filter-refused grep -q "wasn't written by seccompiler" /tmp/log
 run --seccomp-filter /tmp/filter --no-seccomp
@@ -60,7 +61,7 @@ request() { { printf '%s %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s'
 timeout 12 bloodvm --api-sock /tmp/sock --level Error < /dev/null > /tmp/log 2>&1 & vm=$!
 usleep 300000
 head -c 512 /dev/zero > /tmp/small.img
-request PUT /boot-source '{"kernel_image_path": "/guest/Image", "initrd_path": "/guest/test-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 quiet t.cpus=1 t.disk=8192 t.serial=SERIAL t.wait=8 t.resized=8192 t.reserial=1"}'
+request PUT /boot-source '{"kernel_image_path": "/guest/Image", "initrd_path": "/guest/test-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 i8042.dumbkbd quiet t.cpus=1 t.disk=8192 t.serial=SERIAL t.wait=8 t.resized=8192 t.reserial=1"}'
 request PUT /entropy '{}'
 request PUT /drives/a '{"drive_id": "a", "is_root_device": false, "path_on_host": "/dev/loop0"}'
 request PUT /drives/b '{"drive_id": "b", "is_root_device": false, "path_on_host": "/tmp/small.img"}'
@@ -73,6 +74,7 @@ wait $vm
 expect api-guest-exit test $? = 0
 expect api-guest-passes sh -c "grep -q 'ok disk-refreshed' /tmp/log && grep -q 'guest done' /tmp/log && ! grep -q 'not ok' /tmp/log"
 grep -aE 'not ok|forbidden' /tmp/log
+sed 's/^/api-guest| /' /tmp/log
 
 for thread in vmm vcpu; do
   for call in execve clone openat socket ptrace mmap unshare ioctl tkill io_uring_setup; do

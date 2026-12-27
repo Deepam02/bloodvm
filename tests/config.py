@@ -23,7 +23,7 @@ serial = f"{stat.st_dev}{stat.st_rdev}{stat.st_ino}"[:20] if seen_as == work els
 json.dump({
     "boot-source": {
         "kernel_image_path": kernel, "initrd_path": initrd,
-        "boot_args": f"console=ttyS0 reboot=k panic=1 quiet t.cpus={cpus} t.disk={len(disk) // 512} t.serial={serial} t.memory=1{more}",
+        "boot_args": f"console=ttyS0 reboot=k panic=1 i8042.dumbkbd quiet t.cpus={cpus} t.disk={len(disk) // 512} t.serial={serial} t.memory=1{more}",
     },
     "drives": [{"drive_id": "data", "is_root_device": False, "is_read_only": False,
                 "path_on_host": f"{seen_as}/disk.img"}],
