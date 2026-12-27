@@ -11,7 +11,7 @@ python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir proc=@dir sys
   dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tests/guest/init bin/vsock=.build/vsock-guest
 # config CPUS KERNEL INITRD GUEST_DIR: the second VM tracks dirty pages.
 config() {
-  python3 -I tests/config.py "$work" "$2" "$3" "$1" "$4" t.count=120 | sed "s/ t.serial=[0-9A-Z]*/ t.serial=SERIAL/
+  python3 -I tests/config.py "$work" "$2" "$3" "$1" "$4" t.count=170 | sed "s/ t.serial=[0-9A-Z]*/ t.serial=SERIAL/
     s/\"path_on_host\": \"[^\"]*disk.img\"/&, \"rate_limiter\": {\"ops\": {\"size\": 100000, \"refill_time\": 1000}}/
     $([ "$1" = 1 ] || echo 's/"vcpu_count"/"track_dirty_pages": true, "vcpu_count"/')
     $([ "$4" != /tmp/w ] || echo 's/"entropy"/"network-interfaces": [{"iface_id": "eth0", "host_dev_name": "tap0"}], "mmds-config": {"network_interfaces": ["eth0"]}, "entropy"/')" > "$work/vm$1.json"
@@ -32,7 +32,7 @@ for t in 0 1; do tunctl -t tap$t > /dev/null; ifconfig tap$t hw ether 06:00:ac:1
 mkdir -p /tmp/w; mv /guest/*.img /guest/vm*.json /tmp/w; cd /tmp/w; BLOODVM=bloodvm VSOCK=vsock UFFD=/guest/uffd
 use_tap() { ip addr flush dev tap$((1 - $1)); ip link set tap$1 up; ip addr add 172.16.0.1/24 dev tap$1; }
 silence_tap() { ip link set tap$1 down; }
-request() { printf '%s %s HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "$2" "$3" "${#4}" "${4:-}" | { cat; usleep 40000; } | timeout 20 nc local:$1.sock | tr -d '\r'; echo; }
+request() { printf '%s %s HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "$2" "$3" "${#4}" "${4:-}" | { cat; usleep ${patience:-40000}; } | timeout 20 nc local:$1.sock | tr -d '\r'; echo; }
 S
     cat tests/snapshot-steps.sh; } > "$work/script"
   L1_MIB=5120 tools/nested/run.sh "$work/script" 300 $high guest/test-initrd="$work/initrd" guest/vm1.json="$work/vm1.json" guest/vm2.json="$work/vm2.json" \

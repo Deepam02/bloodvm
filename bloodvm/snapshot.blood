@@ -56,8 +56,20 @@ priv fn write_state(path: str, data: [u8], sync: bool) needs { std.os.Libc, std.
 /// The guest may be running from this very file, so it must not shrink on the
 /// way. A `Diff` over an older snapshot updates it in place.
 priv fn write_memory(p: vmm.api.CreateSnapshot, crew: Crew, size: u64) needs { std.os.Libc, host.IoSys, host.RamSys, host.PipeSys, host.Hypervisor } fails { vmm.api.Refused, host.Error } {
-    let file = create_file(p.mem_file_path, "memory", 0)?
+    let (file, empty) = memory_file(p.mem_file_path, size)?
     defer { let _ = host.PipeSys.close(file) }
+    try {
+        crew.ram.save(crew.vm, file, host.Saving { changed_only: p.snapshot_type == .Diff, sync: p.sync_snapshot_files, empty })?
+    } catch {
+        std.os.Errno { code } => fail unwritten("memory", "flush", std.os.Errno { code })
+        e => fail e
+    }
+}
+
+/// Opens the file at `path` for `size` bytes of guest memory, and tells whether
+/// it is one hole. An older one of that size keeps its contents.
+priv fn memory_file(path: str, size: u64) -> (i32, bool) needs { std.os.Libc, host.IoSys, host.PipeSys } fails { vmm.api.Refused } {
+    let file = create_file(path, "memory", 0)?
     let step = "get_metadata"
     try {
         let empty = host.file_size(file)? != size
@@ -67,11 +79,12 @@ priv fn write_memory(p: vmm.api.CreateSnapshot, crew: Crew, size: u64) needs { s
             step = "set_length"
             host.resize(file, size)?
         }
-        step = "flush"
-        crew.ram.save(crew.vm, file, host.Saving { changed_only: p.snapshot_type == .Diff, sync: p.sync_snapshot_files, empty })?
+        (file, empty)
     } catch {
-        std.os.Errno { code } => fail unwritten("memory", step, std.os.Errno { code })
-        e => fail e
+        std.os.Errno { code } => {
+            let _ = host.PipeSys.close(file)
+            fail unwritten("memory", step, std.os.Errno { code })
+        }
     }
 }
 

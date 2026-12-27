@@ -41,6 +41,7 @@ pub enum Action {
     SetMemoryHotplug { hotplug: vmm.hotplug.Config }
     ResizeMemory { size: MemorySize }
     CreateSnapshot { create: CreateSnapshot }
+    PrepareSnapshot { prepare: PrepareSnapshot }
     LoadSnapshot { load: LoadSnapshot }
     SaveWorkingSet { path: str }
     /// `json` is a custom CPU template.
@@ -186,6 +187,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
             "snapshot" => match id {
                 "" => fail Refused { why: "Missing snapshot operation type." }
                 "create" => Action.CreateSnapshot { create: decode<CreateSnapshot>(body)? }
+                "prepare" => Action.PrepareSnapshot { prepare: decode<PrepareSnapshot>(body)? }
                 "load" => {
                     let load = decode<LoadSnapshot>(body)?
                     load.check_backend()?

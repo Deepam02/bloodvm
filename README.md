@@ -21,6 +21,7 @@ Compared with Firecracker 1.19.0 on the same machine, taking turns, medians:
 | | x86-64 (AMD EPYC 9355P) | arm64 (Apple M5) |
 | --- | --- | --- |
 | First use of free memory after a restore | 6-7x faster | 8.8x faster |
+| Longest standstill of a busy VM for its first snapshot, copied ahead | 12x shorter (24-27 ms against 299-323 ms) | 16x shorter or more |
 | Full snapshot | 3-4x faster | 3x faster |
 | Size of a full snapshot, 512 MiB guest | 4.5x smaller | 4.6x smaller |
 | Read 1 MiB from disk into scattered pages | 3.4x faster | 5.7x faster |
@@ -31,6 +32,7 @@ Compared with Firecracker 1.19.0 on the same machine, taking turns, medians:
 | Restore until the guest answers | level | up to 1.4x faster |
 | Private memory of the monitor | 1.2x more | 1.7x more |
 
+- The short standstill uses `PUT /snapshot/prepare`, an addition to Firecracker's API that copies memory while the VM runs. It needs `track_dirty_pages`.
 - First use of free memory needs huge pages on the host (`transparent_hugepage` at `madvise` or `always`).
 - `InstanceStart` is fast because BloodVM builds the VM as soon as it is configured. That helps those who configure VMs ahead of time.
 - Both machines run KVM nested, inside a virtual machine. Bare metal has not been measured, and gains that come from fewer VM exits should be smaller there.

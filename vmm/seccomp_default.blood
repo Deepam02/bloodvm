@@ -87,13 +87,13 @@ pub fn vmm_filter(arch: Arch) -> Filter {
     f
 }
 
-/// `PUT /snapshot/create` reads the VM and creates two files, which it only writes.
+/// `PUT /snapshot/create` and `prepare` read the VM and create files, which they only write.
 priv fn Filter.allow_snapshots(mut f: Filter, arch: Arch) {
     let state: Vec<u64> = if arch == .X86_64 { [KVM_GET_IRQCHIP, KVM_GET_PIT2] } else { [KVM_GET_DEVICE_ATTR] }
     f.allow_values("ioctl", 1, [KVM_GET_DIRTY_LOG])
     f.allow_values("ioctl", 1, state)
     f.allow_open(arch, O_CREAT | O_ACCMODE, O_CREAT | O_WRONLY)
-    for name in ["ftruncate", "mincore", "sysinfo", "pread64"] { f.allow(name) }
+    for name in ["ftruncate", "sync_file_range", "mincore", "sysinfo", "pread64"] { f.allow(name) }
     f.allow_values("fallocate", 1, [PUNCH_HOLE])
 }
 

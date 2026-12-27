@@ -44,6 +44,8 @@ pub linear struct Control {
     starting: Option<u64> = .None
     /// The snapshot to start from.
     pub loading: Option<vmm.api.LoadSnapshot> = .None
+    /// The memory being copied while the VM runs.
+    pub preparing: Option<Preparing> = .None
     /// The configuration has begun, so no snapshot can take its place.
     shaped: bool = false
     /// A configuration file describes the VM, which starts at once.
@@ -151,6 +153,7 @@ pub fn Control.sweep(mut c: Control) needs { host.PipeSys } {
         if c.clients[i].done && c.clients[i].output.is_empty() {
             let _ = host.PipeSys.close(c.clients[i].fd)
             let _ = try c.clients.remove(i)
+            c.renumber(i)
         } else {
             i += 1
         }
@@ -193,6 +196,8 @@ priv fn Control.respond(mut c: Control, i: u64, r: vmm.api.Response) needs { hos
 /// can't be understood or come at the wrong time are answered here.
 pub fn Control.next(mut c: Control) -> Option<(u64, vmm.api.Action)> needs { ControlHost } {
     for i in 0..c.clients.len() {
+        // Its next request waits for the answer to this one.
+        if c.is_preparing_for(i) { continue }
         loop {
             // A client that doesn't read its answers gets no more of them.
             if c.clients[i].output.len() > READ_SIZE { break }

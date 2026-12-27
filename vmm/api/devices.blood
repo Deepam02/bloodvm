@@ -44,6 +44,15 @@ pub struct CreateSnapshot {
     pub sync_snapshot_files: bool = true
 }
 
+/// Not in Firecracker: copies the memory of a running VM, so that a `Diff` to the
+/// same file completes the snapshot with a short pause.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct PrepareSnapshot {
+    pub mem_file_path: str
+    pub sync_snapshot_files: bool = true
+}
+
 @derive(std.Json, Copy, Eq, Show)
 pub enum MemoryBackendType { File, Uffd, SharedMemfd }
 

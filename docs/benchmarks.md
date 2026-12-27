@@ -50,6 +50,21 @@ With a working set that lists exactly this work, which is the best case, the 16 
 
 The raw output also has a guest of 128 MiB whose shell prints without end. Its first byte comes after some 4 ms or some 57 ms with either monitor, depending on the moment its snapshot was taken. Each run restores one snapshot many times, so a single run says nothing there, even where one monitor seems 15 times faster.
 
+### How long a busy VM stands still
+
+`tests/live.sh 9`: a guest of 512 MiB that has filled 200 MiB and keeps writing to random pages of 64 MiB, with `track_dirty_pages` on. The guest itself reports the longest time it stood still, pauses during the copy included. Later ones are medians of nine snapshots of one VM, first ones are single measurements; ranges are those of three rates of writing, from none to as fast as it can. [Raw output](results/2026-12-27-live/x86_64.txt).
+
+| Longest standstill for a complete snapshot | BloodVM, copied ahead | BloodVM, `Full` | Firecracker, `Full` |
+| --- | --- | --- | --- |
+| First snapshot of the VM | 24-27 ms | 104-131 ms | 299-323 ms |
+| Later ones | 5.0-8.6 ms | 87-95 ms | 147-156 ms |
+| First, files on ext4 | 24-30 ms | 254-359 ms | 756-972 ms |
+| Later ones, files on ext4 | 11-22 ms | 239-328 ms | 492-656 ms |
+
+The first line is what matters to a VM that is snapshotted once. There, most of BloodVM's pause is KVM listing every page as changed. In return the whole snapshot takes longer than its pause: 0.11-0.14 s, or 0.24-0.37 s on ext4.
+
+Each prepared snapshot was compared with a `Full` one of the same moment: no page differed, though the guest had changed up to 29,030 of them meanwhile. Firecracker can also pause briefly from its second snapshot on, with a `Diff`, but the first one needs the long pause, and each `Diff` must be merged into it. The guest's reports go through its serial console, and a few got lost: a minimum near zero in the raw output is one of those.
+
 ### Restore of small guests
 
 The restore rows above give the range of the medians of 18 rounds of `tests/bench-restore.sh 30`. For the bare loop the ratio is the median of the rounds' ratios, and BloodVM had the lower median in 17 of the 18 at either size. 95th percentiles were 10-48 ms for BloodVM and 15-55 ms for Firecracker, Linux included. Six more rounds are not in the raw output: three were set aside because a test suite ran beside them, and in those 512 MiB was about level; three were a separate check of the first ones. With them it is 22 of 24 rounds at 128 MiB and 21 of 24 at 512 MiB.
@@ -116,6 +131,17 @@ A restored Linux takes some 400 page faults before it prints, and nested KVM mak
 **The working set is the best case.** Except in the row that says otherwise, each clone repeats exactly the accesses the list was made from, page by page. Work whose pages change from request to request gains nothing for them and still pays for the list: in that row 5.8 MB of private memory instead of 3.2 MB. An idle clone has the whole list for nothing. The load answers later because dense blocks are copied first; the scattered pages no longer delay it: with a list of 255 pages in every 512, [the answer takes 0.8 to 0.9 ms instead of 24 to 25](results/2026-12-27-snapshots/resume-with-list.txt). A list is for clones that do the work it describes. [What else was tried](results/2026-12-27-snapshots/working-set-variants.txt) didn't pay.
 
 On ext4 the times for a `Full` depend on what the disk was doing: in two of the four rounds BloodVM was the slower one, 95 against 68 ms and 99 against 92 ms.
+
+### How long a busy VM stands still
+
+`tests/live.sh 9`: a guest of 512 MiB that has filled 200 MiB and keeps writing to random pages of 64 MiB, with `track_dirty_pages` on. The guest itself reports the longest time it stood still, pauses during the copy included. Later ones are medians of nine snapshots of one VM, first ones are single measurements; ranges are those of three rates of writing, from none to as fast as it can. [Raw output](results/2026-12-27-live/arm64.txt).
+
+| Longest standstill for a complete snapshot | BloodVM, copied ahead | BloodVM, `Full` | Firecracker, `Full` |
+| --- | --- | --- | --- |
+| First snapshot of the VM | 1.6-4.4 ms | 33-41 ms | 71-214 ms |
+| Later ones | 1.9-2.1 ms | 31-32 ms | 52-54 ms |
+
+Without any snapshot this guest already sees gaps of 1 to 8 ms here, so 2 ms is what the laptop does anyway.
 
 ### Device I/O
 

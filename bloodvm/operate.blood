@@ -24,6 +24,8 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
         .CreateSnapshot { create } => {
             let start = std.perf.now_ns()
             if c.state != .Paused { fail vmm.api.Refused { why: "Create snapshot error: Cannot save the microVM state: Operation not allowed: snapshot requires a paused microVM" } }
+            // It would take the changes that the copy still needs.
+            if c.preparing is .Some(_) { fail vmm.api.Refused { why: "Create snapshot error: another snapshot is being prepared" } }
             create_snapshot(create, c.config, board, crew)?
             let us = (std.perf.now_ns() - start) / 1000
             let kind = if create.snapshot_type == .Diff { "diff" } else { "full" }

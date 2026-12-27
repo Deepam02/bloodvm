@@ -177,10 +177,16 @@ priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { D
     let typing = true
     loop {
         while control.next() is .Some((client, action)) {
+            if action is .PrepareSnapshot { prepare } {
+                // The answer comes when the copy is done.
+                if (try control.prepare(client, prepare, crew)) is .Err(e) { control.answer(client, .Err(e.clone())) }
+                continue
+            }
             let result = try control.operate(action, board, crew)
             control.answer(client, result)
         }
         control.sweep()
+        let copying = control.go_on_preparing(crew)
         let errands = board.agenda.errands()
         // A paused guest gets its input later, and so does one that has yet to
         // read what it got. `poll` ignores a negative descriptor.
@@ -190,7 +196,7 @@ priv fn attend(mut control: Control, board: Board, crew: Crew) -> Stop needs { D
         for e in errands { for fd in e.fds { on.push(host.Watch { fd }) } }
         let api = on.len()
         on.append_copy(control.watches())
-        let ready = host.wait_any(on, sooner(sooner(wait_time(errands), board.tick()), control.journal.wait_ms()))?
+        let ready = host.wait_any(on, if copying { 0 } else { sooner(sooner(wait_time(errands), board.tick()), control.journal.wait_ms()) })?
         if ready[0] {
             match crew.hear()? {
                 .Ended { stop } => return stop

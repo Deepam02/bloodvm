@@ -215,6 +215,7 @@ test "the built-in filters allow the guest's work and little else" {
         // They only get holes: without KEEP_SIZE this would shorten them.
         assert verdict(vmm_filter(arch), arch, "fallocate", [5, PUNCH_HOLE, 0, 4096, 0, 0])? == ALLOW
         assert verdict(vmm_filter(arch), arch, "fallocate", [5, 0, 0, 4096, 0, 0])? == TRAP
+        assert verdict(vmm_filter(arch), arch, "sync_file_range", [5, 0, 4096, 2, 0, 0])? == ALLOW
         assert verdict(vcpu_filter(arch), arch, "madvise", [0, 4096, MADV_POPULATE_WRITE, 0, 0, 0])? == ALLOW
         assert verdict(vmm_filter(arch), arch, "madvise", [0, 4096, MADV_POPULATE_WRITE, 0, 0, 0])? == TRAP
         assert verdict(vcpu_filter(arch), arch, "ftruncate", none)? == TRAP

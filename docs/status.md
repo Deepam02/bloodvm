@@ -27,6 +27,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Snapshots: `Full` and `Diff`, all devices, overrides, memory from a file | verified on arm64, on both hypervisors, and on x86-64 |
 | Snapshots: `Full` ones leave out empty memory, and leave a clone's own memory file sparse | verified on arm64, on both hypervisors |
 | Snapshots: empty memory is restored as huge pages | verified on KVM, arm64 and x86-64 |
+| Snapshots: copying memory while the VM runs (`PUT /snapshot/prepare`), which Firecracker doesn't have | verified on KVM, arm64 and x86-64; refused on macOS and without `track_dirty_pages` |
 | Snapshots: working sets, which Firecracker doesn't have | verified on KVM, arm64 and x86-64, also a list used in a jail, where recording one is refused |
 | Snapshots: memory from a page fault handler (`Uffd`) | verified on x86-64; built on arm64, where the test host's kernel has no userfaultfd |
 | Snapshots: `clock_realtime` | verified on x86-64, where it goes by the hosts' wall clocks, unlike in Firecracker: see `docs/architecture.md`; refused on arm64, as in Firecracker |
@@ -43,6 +44,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | API and staging on this Mac | `tests/api.sh`, `tests/staging.sh` |
 | Benchmarks next to Firecracker | `tests/bench.sh`, `tests/bench-restore.sh`, `tests/bench-io.sh` |
 | Snapshots on this Mac, and on KVM | `tests/snapshot.sh`, `tests/snapshot.sh kvm` |
+| Snapshots of a busy guest, on KVM next to Firecracker | `tests/live.sh` |
 | On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
 The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `tar` and `unshare`:

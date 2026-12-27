@@ -24,6 +24,9 @@ pub struct Saving {
     pub sync: bool
     /// The file is still one hole.
     pub empty: bool
+    /// The disk starts on each step right away, and the last steps wait for it.
+    /// That leaves little to a later `fsync`. Only Linux can.
+    pub ahead: bool = false
 }
 
 /// Writes guest memory to `fd`, which has its size already. When all of it is
@@ -33,37 +36,132 @@ pub struct Saving {
 /// The guest may run from this very file, private copies aside. A page is
 /// therefore only cleared once it is known to be zero.
 pub fn Memory.save(m: Memory, vm: Vm, fd: i32, how: Saving) needs { RamSys, IoSys, Hypervisor, std.os.Libc } fails { Error, std.os.Errno } {
-    let page = page_size()
-    let all: Vec<Changed> = []
-    for piece in m.pieces() {
-        // Without tracking, nothing is ever clean.
-        let runs = if piece.attached && (how.changed_only || vm.track_dirty) { piece.take_changed(vm)? } else { [] }
-        all.push(Changed { piece, runs })
-    }
+    let copy = m.copy_to(vm, fd, how)?
     try {
-        for c in all {
-            let p = c.piece
-            if how.changed_only {
-                // A hole here would say that the older snapshot still holds.
-                for (first, count) in c.runs { write_out(fd, p.memory.base + p.at + first * page, count * page, p.offset + first * page)? }
-                continue
-            }
-            // What was never touched holds zeroes.
-            let end: u64 = 0
-            for (first, count) in if p.attached { p.resident() } else { [] } {
-                p.clear(fd, end, first * page - end, how.empty)?
-                end = (first + count) * page
-                p.write(fd, first * page, count * page, how.empty)?
-            }
-            p.clear(fd, end, p.size - end, how.empty)?
-        }
+        while copy.step()? {}
         if how.sync { let _ = IoSys.fsync(fd)? }
     } catch {
         std.os.Errno { code } => {
-            for c in all { for (first, count) in c.runs { c.piece.memory.note(c.piece.memory.guest + c.piece.at + first * page, count * page) } }
+            copy.undo()
             fail std.os.Errno { code }
         }
     }
+}
+
+/// Guest memory on its way to a file, step by step.
+///
+/// The guest may run meanwhile. A page it changes counts as changed again, so
+/// what the file has of that page doesn't matter: a later copy replaces it.
+pub struct Copy {
+    fd: i32
+    how: Saving
+    /// What counts as clean since this copy began.
+    taken: Vec<Changed>
+    steps: Vec<Step>
+    next: u64 = 0
+}
+
+@derive(Copy)
+priv enum Doing {
+    /// Write everything, or zeroes as holes.
+    Write, Pack
+    /// Make a hole.
+    Clear
+    /// Wait until the disk has it.
+    Settle
+}
+
+@derive(Copy)
+priv struct Step { piece: Piece, at: u64, len: u64, doing: Doing }
+
+/// The most one step writes, which bounds how long it takes.
+const STEP_MAX: u64 = 4 << 20
+
+/// Begins a copy. No vCPU may be running until this returns, or a page written
+/// by a device at that moment could be missed: `Region.note` comes before the write.
+pub fn Memory.copy_to(m: Memory, vm: Vm, fd: i32, how: Saving) -> Copy needs { RamSys, IoSys, Hypervisor, std.os.Libc } fails { Error, std.os.Errno } {
+    let c = Copy { fd, how, taken: [], steps: [] }
+    for piece in m.pieces() {
+        // Without tracking, nothing is ever clean.
+        let runs = if piece.attached && (how.changed_only || vm.track_dirty) { piece.take_changed(vm)? } else { [] }
+        c.taken.push(Changed { piece, runs })
+    }
+    c
+}
+
+/// Finds out what there is to write. The guest may run again: whatever it
+/// touches from now on has changed.
+priv fn Copy.plan(mut c: Copy) needs { RamSys, IoSys, std.os.Libc } {
+    let page = page_size()
+    for i in 0..c.taken.len() {
+        let p = c.taken[i].piece
+        if c.how.changed_only {
+            // A hole here would say that the older snapshot still holds.
+            for (first, count) in c.taken[i].runs { c.add(p, first * page, count * page, .Write) }
+            continue
+        }
+        // What was never touched holds zeroes.
+        let end: u64 = 0
+        for (first, count) in if p.attached { p.resident() } else { [] } {
+            c.add(p, end, first * page - end, .Clear)
+            c.add(p, first * page, count * page, .Pack)
+            end = (first + count) * page
+        }
+        c.add(p, end, p.size - end, .Clear)
+    }
+    if c.how.ahead { for i in 0..c.steps.len() { if !(c.steps[i].doing is .Clear) { c.steps.push(Step { doing: .Settle, ..c.steps[i] }) } } }
+}
+
+/// `SYNC_FILE_RANGE_WRITE`, and with it the flags to wait before and after.
+const START_WRITING: u32 = 2
+const FINISH_WRITING: u32 = 7
+
+/// Has the disk take a step's part of the file. It is only a head start: `fsync`
+/// reports what went wrong.
+priv fn Copy.to_disk(c: Copy, s: Step, flags: u32) needs { IoSys } {
+    if std.os.target() is .Linux { let _ = try IoSys.sync_file_range(c.fd, (s.piece.offset + s.at).to_i64(), s.len.to_i64(), flags) }
+}
+
+priv fn Copy.add(mut c: Copy, piece: Piece, at: u64, len: u64, doing: Doing) {
+    if len == 0 || doing is .Clear && c.how.empty { return }
+    // Making a hole is quick at any length.
+    let most = if doing is .Clear { len } else { STEP_MAX }
+    let done: u64 = 0
+    while done < len {
+        let part = std.num.min(len - done, most)
+        c.steps.push(Step { piece, at: at + done, len: part, doing })
+        done += part
+    }
+}
+
+/// Goes on with the copy. Returns false once all of it is written.
+pub fn Copy.step(mut c: Copy) -> bool needs { RamSys, IoSys, std.os.Libc } fails { std.os.Errno } {
+    if c.next == 0 && c.steps.is_empty() { c.plan() }
+    if c.next == c.steps.len() { return false }
+    let s = c.steps[c.next]
+    let p = s.piece
+    match s.doing {
+        .Write => write_out(c.fd, p.memory.base + p.at + s.at, s.len, p.offset + s.at)?
+        .Pack => p.write(c.fd, s.at, s.len, c.how.empty)?
+        .Clear => p.clear(c.fd, s.at, s.len, c.how.empty)?
+        .Settle => c.to_disk(s, FINISH_WRITING)
+    }
+    if c.how.ahead && s.doing is .Write | .Pack { c.to_disk(s, START_WRITING) }
+    c.next += 1
+    true
+}
+
+/// The bytes this copy writes, holes aside, once it has begun.
+pub fn Copy.size(c: Copy) -> u64 {
+    let total: u64 = 0
+    for s in c.steps { if s.doing is .Write | .Pack { total += s.len } }
+    total
+}
+
+/// Counts everything as changed again that this copy was to write.
+pub fn Copy.undo(c: Copy) needs { RamSys } {
+    let page = page_size()
+    for t in c.taken { for (first, count) in t.runs { t.piece.memory.note(t.piece.memory.guest + t.piece.at + first * page, count * page) } }
 }
 
 /// Writes `len` bytes `at` into the piece, pages of zeroes as holes.

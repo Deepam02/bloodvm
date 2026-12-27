@@ -37,7 +37,7 @@ goes_on() {
     tr -d '\r' < $1.log | awk -v cpu=$cpu -v from="$(count_at $2 $cpu $3)" '
       $1 == "count" && $2 == cpu && NF == 3 { if (!first) first = $3; else if ($3 != last + 1) bad = 1; last = $3 }
       # Two numbers after `from` may have been on their way out already.
-      END { print "cpu " cpu " at " from ", restored " first ".." last; exit !(from > 1 && first > from && first <= from + 2 && last == 120 && !bad) }' || return 1
+      END { print "cpu " cpu " at " from ", restored " first ".." last; exit !(from > 1 && first > from && first <= from + 2 && last == 170 && !bad) }' || return 1
   done
 }
 pause() { check "$1-pause" is 204 $1 PATCH /vm '{"state": "Paused"}'; sleep 0.1; bytes=$(($(wc -c < $1.log))); }
@@ -84,12 +84,25 @@ for cpus in 1 2; do
   check $a-has-no-list refused "Working set error: the microVM wasn't restored from a snapshot" $a PUT /snapshot/working-set '{"path": "list.good"}'
   check $a-hotplug is 204 $a PATCH /hotplug/memory '{"requested_size_mib": 200}'
   check $a-counts wait_for 'count 0 5' $a.log
+  # Where changes are tracked, memory can be copied ahead, while the guest runs.
+  first=Full
+  if [ $track = true ] && [ -e /proc/self ]; then
+    first=Diff
+    check $a-prepare-nowhere refused 'Prepare snapshot error: Cannot perform open on the memory backing file' $a PUT /snapshot/prepare '{"mem_file_path": "no/memory"}'
+    # It lasts longer than other requests, and hanging up would end it.
+    patience=800000
+    check $a-prepare is 204 $a PUT /snapshot/prepare '{"mem_file_path": "memory"}'
+    patience=
+    check $a-still-runs answers '"state":"Running"' $a GET /
+  else
+    check $a-prepare refused 'Prepare snapshot error: this needs a microVM on Linux with track_dirty_pages' $a PUT /snapshot/prepare '{"mem_file_path": "memory"}'
+  fi
   pause $a; before=$bytes
   check $a-create-nowhere refused 'Create snapshot error: Cannot perform open on the snapshot backing file: No such file or directory (os error 2)' \
     $a PUT /snapshot/create '{"snapshot_path": "no/state", "mem_file_path": "memory"}'
   # A frame would change the paused guest's memory.
   silence_tap 0
-  create $a Full state1
+  create $a $first state1
   # Over an old file it must clear what the guest's empty pages would leave.
   size=$(wc -c < memory); head -c $size /dev/urandom > full
   check $a-create-over is 204 $a PUT /snapshot/create '{"snapshot_path": "state0", "mem_file_path": "full"}'
@@ -122,9 +135,28 @@ for cpus in 1 2; do
   check $b-knows grep -aq 'guest knows it was restored' $b.log
 
   use_tap 0
-  resume $a; sleep 0.3; pause $a; before=$bytes
+  resume $a; sleep 0.3
+  if [ $first = Diff ]; then
+    # A copy that fails, or that nobody waits for any more, hands back the
+    # changes it took: the next `Diff` must have them.
+    mkdir -p small; mount -t tmpfs -o size=20m none small
+    check $a-prepare-full-disk refused 'Prepare snapshot error: Cannot perform flush on the memory backing file: No space left on device' $a PUT /snapshot/prepare '{"mem_file_path": "small/memory"}'
+    umount small
+    body='{"mem_file_path": "dropped"}'
+    { printf 'PUT /snapshot/prepare HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' ${#body} "$body"; usleep 3000; } | timeout 20 nc local:$a.sock > /dev/null || true
+    check $a-hangup wait_for 'Gave up preparing a snapshot: .*the client hung up' $a.vmm
+    check $a-survives-hangup answers '"state":"Running"' $a GET /
+    rm -f dropped
+  fi
+  pause $a; before=$bytes
   # This brings the memory file up to date with the second state.
   create $a Diff state2
+  if [ $first = Diff ]; then
+    silence_tap 0
+    check $a-create-whole is 204 $a PUT /snapshot/create '{"snapshot_path": "state0", "mem_file_path": "full"}'
+    check $a-diff-misses-nothing alike 2 memory full
+    rm full; use_tap 0
+  fi
   resume $a
   finish $a
   check $a-unaware sh -c "! grep -aq 'guest knows' $a.log"
