@@ -9,13 +9,14 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | macOS, Apple silicon, Hypervisor.framework | verified |
 | Linux arm64, KVM, nested inside the above | verified |
 | Linux arm64, KVM, bare metal | not tested: no such machine |
-| Linux x86_64, KVM | built; tables and CPUID checked by unit tests, never booted. Startup code read against the KVM interface |
+| Linux x86_64, KVM, AMD, in a virtual machine | verified, without snapshots |
+| Linux x86_64, KVM, Intel or bare metal | not tested: no such machine |
 
 ## Parity with Firecracker 1.19
 
 | Area | Status |
 | --- | --- |
-| Block (virtio-mmio, Sync engine), entropy, serial, RTC, power button | verified |
+| Block (virtio-mmio, Sync engine), entropy, serial, RTC and power button (arm64), keyboard controller (x86-64) | verified |
 | Network and rate limiters | verified on Linux |
 | Vsock | verified |
 | Balloon, pmem, memory hotplug | verified, with resizing, statistics and hinting through the API |
@@ -30,9 +31,37 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 
 ## Benchmarks
 
+`tests/compare.sh BLOODVM FIRECRACKER` repeats the most important one on any Linux machine with KVM in half a minute.
+
+### x86-64
+
+Against the official Firecracker 1.19.0 binary on 2026-12-27, in a cloud virtual machine: 4 vCPUs of an AMD EPYC 9355P, 8 GB, Ubuntu 24.04, Linux 7.0. KVM is therefore **nested, and the processor is shared** with other customers, so times vary from round to round. Seccomp is on and the two take turns. Raw output: `docs/results/2026-12-27-x86_64`.
+
+| Measure | BloodVM | Firecracker | |
+| --- | --- | --- | --- |
+| `InstanceStart` to first guest instruction, configured 50 ms before, 36 MB kernel | 0.8-1.0 ms | 14-15 ms | 15-20x faster |
+| The same without a pause, from launching the monitor | 14-15 ms | 16-18 ms | about level; exactly level in `compare.sh` |
+| Launch to first guest instruction, config file, 4 KB kernel | 2.4-4.8 ms | 2.1-4.3 ms | level |
+| Private memory per monitor | 323 kB | 261 kB | 1.2x more |
+| Read 4 KiB | 31 us | 52 us | 1.7x faster |
+| Write 4 KiB | 35 us | 49 us | 1.4x faster |
+| Read 1 MiB into contiguous memory | 140 us | 171 us | 1.2x faster |
+| Read 1 MiB into scattered pages | 209 us | 718 us | 3.4x faster |
+| Ping | 49 us | 83 us | 1.7x faster |
+| Smallest frames sent | 437,000/s | 282,000/s | 1.6x faster |
+| Smallest frames received | 430,000/s | 419,000/s | level |
+| Vsock round trip | 101 us | 99 us | level |
+| Vsock connection, from the guest or the host | 309, 134 us | 367, 158 us | 1.2x faster, within the noise |
+| Load of a device register | 0.3 us | 10 us | no exit |
+| Store to a device register | 11 us | 10 us | 0.9x: slower |
+
+With 32 requests at a time Firecracker's disk rate varied fourfold between rounds, so there is no result to give for that.
+
+### arm64
+
 Against the official Firecracker 1.19.0 binary, on 2026-12-26 with nothing else running. Both run in the same Linux guest, **nested on an M5 MacBook Air**, with seccomp on and taking turns. Bare-metal numbers will differ. Where a range is given, it is that of the rounds' medians. The raw output is in `docs/results`.
 
-### Startup and restore
+#### Startup and restore
 
 `tests/bench.sh 30` and `tests/bench-restore.sh 30`.
 
@@ -48,7 +77,7 @@ Against the official Firecracker 1.19.0 binary, on 2026-12-26 with nothing else 
 
 The first row is not work saved but work done earlier: BloodVM builds the VM while the API is quiet. It helps whoever configures a VM ahead of its start, and nobody else.
 
-### Memory
+#### Memory
 
 Private memory of each of ten monitors beside idle 128 MiB guests, six rounds. What one more VM costs is this and its guest's memory; the program's code, 2.1 MB for BloodVM, is shared.
 
@@ -64,7 +93,7 @@ A bare C program that makes only the KVM calls every monitor needs takes 0.9 ms 
 
 A restored Linux takes some 400 page faults before it prints, and nested KVM makes each one slow, so neither monitor controls that time.
 
-### Device I/O
+#### Device I/O
 
 `tests/bench-io.sh 5`: medians of five boots each. Disk requests are `O_DIRECT` in the guest and hit the host's page cache.
 
@@ -100,7 +129,7 @@ An exit costs far more nested than on bare metal, and most of these gains come f
 | Snapshots on this Mac, and on nested KVM | `tests/snapshot.sh`, `tests/snapshot.sh kvm` |
 | On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
-The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `tar` and `unshare`:
+The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH, except `tests/bench-restore.sh` and `tests/snapshot.sh` on x86-64. There they need root or `sudo`, `tar` and `unshare`:
 
 ```sh
 tools/fetch-x86.sh          # once: some 60 MB into .assets/x86_64
@@ -108,7 +137,7 @@ PROGRAMS="bloodvm seccompiler jailer probe" tools/build-linux.sh x86_64
 ARCH=x86_64 LINUX_HOST="ssh root@machine" tests/kvm.sh
 ```
 
-This path was tested with the nested arm64 host standing in for the machine. No x86-64 machine has run it yet. `tests/hugepages.sh` reserves huge pages on the machine, and `tests/snapshot.sh kvm` can't pass on x86-64 until snapshots work there.
+`tests/hugepages.sh` reserves huge pages on that machine.
 
 ## Outstanding
 

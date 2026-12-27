@@ -78,8 +78,7 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
         // The kernel keeps what it needs of the descriptor.
         let _ = KvmSys.close(doorbell(vm, at, .Some(value))?)
     }
-    // It should work here too, but no x86-64 host has tried it.
-    fn shows_registers() -> bool { false }
+    fn shows_registers() -> bool { true }
     fn map_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, slot.size)? }
     fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
     fn complete_read(cpu: host.Cpu, value: u64) -> () fails { host.Error } {

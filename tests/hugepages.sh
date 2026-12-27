@@ -36,12 +36,16 @@ run() {
   # The one mapping as large as the guest's memory.
   kib=$(awk '/^Size:/ { big = $2 == 262144 } big && /^(AnonHugePages|Private_Hugetlb):/ { n += $2 } END { print n + 0 }' /proc/$(pidof $1)/smaps)
   wait
+  # The kernel may still be freeing them.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(free)" = "$before" ] && break; usleep 100000; done
   [ "$(free)" = "$before" ] || echo "not ok pages-returned"
   tr -d '\r' < /tmp/out | grep -aE '^(ok|not ok|filled) |rror|anic'
   echo "huge pages behind the guest: $((kib / 1024)) MiB"
   case $2 in None) [ $kib = 0 ];; *) [ $kib -ge 102400 ];; esac && echo "ok kind-of-page" || echo "not ok kind-of-page"
 }
 for round in 1 2; do for pages in None Transparent 2M; do for vmm in bloodvm firecracker; do
+  # A host that has been up for a while needs room made for huge pages.
+  echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory
   # Enough for the guest, but not for its hotpluggable memory, too.
   [ $pages = 2M ] && echo 140 > /proc/sys/vm/nr_hugepages || echo 0 > /proc/sys/vm/nr_hugepages
   run $vmm $pages | sed "s/^/[$vmm $pages] /"
