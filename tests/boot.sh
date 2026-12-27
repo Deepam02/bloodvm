@@ -31,6 +31,8 @@ done
 python3 -I tests/config.py "$work" "$PWD/.assets/guest/vmlinux-6.1.188" "$work/lonely-initrd" 1 > "$work/vm.json"
 rm -f "$work/v.sock"
 if python3 -I tests/stalled-reader.py 15 "$work/errors" .build/bloodvm --no-api --config-file "$work/vm.json"; then echo "ok stalled-console"; else echo "not ok stalled-console"; cat "$work/errors"; fail=1; fi
+rm -f "$work/v.sock"
+python3 -I tests/terminal.py .build/bloodvm --no-api --config-file "$work/vm.json" || fail=1
 # lacks FIELD PLACE JSON: checks that a configuration without FIELD is refused.
 lacks() {
   echo "$3" > "$work/lacking.json"

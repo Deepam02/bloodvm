@@ -34,6 +34,9 @@ const TUNSETOFFLOAD: u64 = 0x4004_54d0
 /// `FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE`.
 const PUNCH_HOLE: u64 = 3
 
+/// Gives the terminal back at the end.
+const TCSETS: u64 = 0x5402
+
 const KVM_RUN: u64 = 0xae80
 /// For memory hotplug.
 const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020_ae46
@@ -75,7 +78,7 @@ const KVM_SET_SREGS: u64 = 0x4138_ae84
 /// The main thread waits for events and types on the guest's console.
 pub fn vmm_filter(arch: Arch) -> Filter {
     let f = allowing(arch)
-    f.allow_values("ioctl", 1, [KVM_IRQ_LINE, TUNSETOFFLOAD, KVM_SET_USER_MEMORY_REGION])
+    f.allow_values("ioctl", 1, [KVM_IRQ_LINE, TUNSETOFFLOAD, KVM_SET_USER_MEMORY_REGION, TCSETS])
     for name in DEVICE_IO { f.allow(name) }
     f.allow_sockets(arch)
     // `PATCH /drives` opens the new image and measures it; it creates no file.

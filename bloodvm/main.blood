@@ -8,7 +8,7 @@ const EXIT_BAD_ARGUMENTS: u8 = 153
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
     // Writing to a client that has gone must fail, not end the monitor.
     std.sys.Process.ignore_sigpipe()
-    provide { host.RamSys, host.IoSys, host.PipeSys, host.ClockSys, host.TapSys, host.StreamSys, std.os.Libc, std.os.KqueueSys, std.os.EpollSys, host.seccomp.SeccompSys } {
+    provide { host.RamSys, host.IoSys, host.PipeSys, host.TerminalSys, host.ClockSys, host.TapSys, host.StreamSys, std.os.Libc, std.os.KqueueSys, std.os.EpollSys, host.seccomp.SeccompSys } {
         if std.os.target() is .Linux {
             if std.os.host_cpu() is .X86_64 {
                 provide { host.kvm.KvmSys, host.kvm.ArchSys, host.Hypervisor.KvmX86 } { app() }
@@ -44,6 +44,7 @@ priv fn app() -> u8 needs { Host, std.sys.Env } {
     let control = try { Control.new(o)? } catch { vmm.api.Refused { why, .. } => return refuse(why, EXIT_FAILED) }
     defer control.close()
     let code = serve(mut control, filters, o)
+    if control.terminal is .Some(t) { t.restore() }
     control.log(if code == 0 { "BloodVM exiting successfully. exit_code=0" } else { "BloodVM exiting with error. exit_code=$code" })
     code
 }

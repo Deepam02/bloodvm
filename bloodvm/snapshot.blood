@@ -157,6 +157,7 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
         } else {
             vmm.generation.renew(generation, vmm.generation.SYSTEM_END, vmm.layout.VMGENID_IRQ)?
         }
+        control.terminal = host.hand_over_terminal()
         filters.vmm.install()?
         if !x86 { crew.loaded()? }
         if p.resume_vm { crew.resume()? }

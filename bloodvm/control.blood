@@ -40,6 +40,8 @@ pub linear struct Control {
     /// Where the guest's serial output goes.
     pub console: i32 = 1
     pub boot_timer: bool
+    /// How the terminal was before the guest got it.
+    pub terminal: Option<host.Terminal> = .None
     /// The client that asked for the start, or a snapshot, while that is under way.
     starting: Option<u64> = .None
     /// The snapshot to start from.

@@ -7,7 +7,7 @@ pub enum BootError { BadConfig { why: str } }
 const DEFAULT_BOOT_ARGS: str = "reboot=k panic=1 nomodule swiotlb=noforce console=ttyS0"
 
 /// Every service a running VM needs from the process.
-pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock, host.ClockSys, host.RamSys, host.IoSys, host.PipeSys, host.TapSys, host.SocketHost, std.os.Libc, host.seccomp.SeccompSys, host.Hypervisor }
+pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock, host.ClockSys, host.RamSys, host.IoSys, host.PipeSys, host.TerminalSys, host.TapSys, host.SocketHost, std.os.Libc, host.seccomp.SeccompSys, host.Hypervisor }
 
 /// Where this host's guests find their devices and RAM.
 priv fn host_places() -> vmm.Places { if std.os.host_cpu() is .X86_64 { vmm.Places.x86() } else { vmm.Places.arm64() } }
@@ -116,6 +116,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
             started = std.perf.now_ns()
         }
         ran = true
+        control.terminal = host.hand_over_terminal()
         filters.vmm.install()?
         crew.start(entry, context)?
         control.started()
