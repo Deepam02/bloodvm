@@ -30,6 +30,22 @@ test "the root drive comes first and stays the only one" {
     assert c.drives[0].drive_id == "b" && c.drives.len() == 3
 }
 
+test "a root pmem device prevents adding or promoting a root drive" {
+    let c = std.json.decode<Config>("{\"drives\": []}")?
+    c.pmem.push(vmm.pmem.Config { id: "p", path_on_host: "/p", root_device: true })
+    c.set_drive(drive("a", false))?
+    let before = c.describe()
+    for id in ["b", "a"] {
+        assert (try c.set_drive(drive(id, true))) is .Err(vmm.api.Refused {
+            why: "Drive config error: Attempt to add block as a root device while the root device defined as a pmem device", status: 400
+        })
+        assert c.describe() == before
+    }
+    c.pmem[0].root_device = false
+    c.set_drive(drive("a", true))?
+    assert c.drives.len() == 1 && c.drives[0].is_root_device
+}
+
 test "a drive's unsupported options are refused, not ignored" {
     let c = std.json.decode<Config>("{\"drives\": []}")?
     assert (try c.set_drive(Drive { drive_id: "a", is_root_device: false })) is .Err(_)

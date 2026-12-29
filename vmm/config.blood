@@ -180,6 +180,9 @@ pub fn Drive.check(d: Drive) fails { vmm.api.Refused } {
 /// Adds a drive the way `PUT /drives/{id}` does.
 pub fn Config.set_drive(mut c: Config, move d: Drive) fails { vmm.api.Refused } {
     d.check()?
+    if d.is_root_device && c.pmem.any({ p => p.root_device }) {
+        fail vmm.api.Refused { why: "Drive config error: Attempt to add block as a root device while the root device defined as a pmem device" }
+    }
     d.is_read_only = .Some(d.is_read_only ?? false)
     try { add_drive(mut c.drives, move d)? } catch {
         DriveError.SecondRoot => fail vmm.api.Refused { why: "Drive config error: A root block device already exists!" }
