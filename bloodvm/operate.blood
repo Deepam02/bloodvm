@@ -85,6 +85,7 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             if c.config.mmds is .None { fail vmm.mmds.Error.NotInitialized.refusal() }
             return c.use_mmds(a)?
         }
+        .Unplug { .. } | .SetDrive { .. } | .SetNetwork { .. } | .SetPmem { .. } if board.pci => fail vmm.api.not_built("adding and removing devices of a running microVM")
         _ => return pending(a)?
     }
     ""

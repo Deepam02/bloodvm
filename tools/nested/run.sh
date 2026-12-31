@@ -5,6 +5,7 @@
 # With LINUX_HOST="ssh you@machine" the script runs on that machine instead, as
 # root in a chroot of the same files, with its own mounts, processes and network.
 # L1_DISK names a disk image for the nested host.
+# PCI=1 gives both monitors --enable-pci.
 # ARCH=x86_64 takes the programs and guests for such a machine.
 set -eu
 cd "$(dirname -- "$0")/../.."
@@ -15,6 +16,13 @@ set -- bin=@dir dev=@dir proc=@dir sys=@dir tmp=@dir guest=@dir \
   dev/console=@node:5:1 bin/busybox="$BUSYBOX" init=tools/nested/init run.sh="$script" \
   bin/bloodvm=.build/bloodvm-$ARCH bin/firecracker="$FIRECRACKER/firecracker-v1.19.0-$ARCH" \
   guest/Image="$KERNEL" guest/initrd="$INITRD" "$@"
+if [ -n "${PCI:-}" ]; then
+  for vmm in bloodvm firecracker; do
+    printf '#!/bin/busybox sh\nexec /bin/%s-program --enable-pci "$@"\n' $vmm > "$work/$vmm"
+  done
+  set -- "$@" bin/bloodvm-program=.build/bloodvm-$ARCH bin/bloodvm="$work/bloodvm" \
+    bin/firecracker-program="$FIRECRACKER/firecracker-v1.19.0-$ARCH" bin/firecracker="$work/firecracker"
+fi
 if [ -n "${LINUX_HOST:-}" ]; then python3 -I tools/nested/remote.py "$LINUX_HOST" "$limit" "$@"; exit; fi
 python3 -I tools/nested/mkcpio.py "$work/l1.cpio" "$@"
 disk=; [ -z "${L1_DISK:-}" ] || disk='{"drive_id": "disk", "path_on_host": "'$L1_DISK'", "is_root_device": false}'

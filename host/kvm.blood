@@ -42,7 +42,13 @@ const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020_ae46
 const KVM_MEM_LOG_DIRTY_PAGES: u64 = 1 << 0
 const KVM_MEM_READONLY: u64 = 1 << 1
 const KVM_IRQ_LINE: u64 = 0x4008_ae61
+const KVM_SIGNAL_MSI: u64 = 0x4020_aea5
+/// The message says which device sent it.
+const MSI_VALID_DEVID: u64 = 1
 const KVM_IOEVENTFD: u64 = 0x4040_ae79
+/// Only one value counts.
+const IOEVENTFD_DATAMATCH: u64 = 1 << 0
+const IOEVENTFD_DEASSIGN: u64 = 1 << 2
 const KVM_RUN: u64 = 0xae80
 const KVM_SET_ONE_REG: u64 = 0x4010_aeac
 const KVM_ARM_VCPU_INIT: u64 = 0x4020_aeae
@@ -56,9 +62,11 @@ const KVM_ARM_VCPU_FINALIZE: u64 = 0x4004_aec2
 const CAP_WRITABLE_IMP_ID_REGS: u32 = 239
 
 const DEVICE_VGIC_V3: u64 = 7
+const DEVICE_VGIC_ITS: u64 = 8
 const VGIC_ADDR: u64 = 0
 const VGIC_ADDR_DIST: u64 = 2
 const VGIC_ADDR_REDIST: u64 = 3
+const VGIC_ADDR_ITS: u64 = 4
 const VGIC_NR_IRQS: u64 = 3
 const VGIC_CTRL: u64 = 4
 
@@ -107,7 +115,8 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
             cap[0] = CAP_WRITABLE_IMP_ID_REGS.to_u64()
             let _ = try KvmSys.ioctl_in(vm.fd, KVM_ENABLE_CAP, cap)
         }
-        vm.gic = open_gic(vm.fd)?
+        vm.gic = open_device(vm.fd, DEVICE_VGIC_V3)?
+        if config.messages { vm.its = open_device(vm.fd, DEVICE_VGIC_ITS)? }
         vm
     }
     fn has_capability(vm: host.Vm, number: u32) -> bool { has_capability(vm, number) }
@@ -115,7 +124,7 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     fn close_cpu(cpu: host.Cpu) -> () { let _ = KvmSys.close(cpu.id.to_i32()) }
     fn forget(vm: host.Vm, who: host.Kick) -> () { let _ = try host.RamSys.munmap(who.b, vm.page_size) }
     fn close_vm(vm: host.Vm) -> () { close_vm(vm) }
-    fn finish_vm(vm: host.Vm, _cpus: u64) -> () fails { host.Error } { init_gic(vm.gic)? }
+    fn finish_vm(vm: host.Vm, _cpus: u64) -> () fails { host.Error } { init_gic(vm)? }
     fn start(vm: host.Vm, cpu: host.Cpu, entry: u64, context: u64) -> () fails { host.Error } {
         set_reg(cpu, REG_PSTATE, BOOT_PSTATE)?
         set_reg(cpu, REG_PC, entry)?
@@ -129,16 +138,16 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
         host.RamSys.store64(cpu.page + RUN_MMIO_DATA, value)
     }
     fn starts_cpus() -> bool { true }
-    fn doorbell(vm: host.Vm, at: u64) -> i32 fails { host.Error } { doorbell(vm, at, .None)? }
-    fn ignore(vm: host.Vm, at: u64, value: u32) -> () fails { host.Error } {
-        // The kernel keeps what it needs of the descriptor.
-        let _ = KvmSys.close(doorbell(vm, at, .Some(value))?)
-    }
+    fn doorbell() -> i32 fails { host.Error } { doorbell()? }
+    fn bind(vm: host.Vm, bell: i32, at: u64, size: u32, on: bool) -> () fails { host.Error } { bind(vm, bell, at, size, if on { 0 } else { IOEVENTFD_DEASSIGN }, 0)? }
+    fn ignore(vm: host.Vm, at: u64, value: u32) -> () fails { host.Error } { ignore(vm, at, value)? }
     fn shows_registers() -> bool { true }
     fn raise(vm: host.Vm, line: u32) -> () {
         // Type 1 (SPI) in bits 24 to 27, then the interrupt ID.
         pulse(vm, (1u64 << 24) | (vmm.layout.SPI_BASE + line).to_u64())
     }
+    // The ITS looks interrupts up by sender, too.
+    fn message(vm: host.Vm, address: u64, data: u32, sender: u32) -> () { signal_msi(vm, address, [data.to_u64() | MSI_VALID_DEVID << 32, sender.to_u64(), 0]) }
     fn map_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, slot.size)? }
     // KVM drops a slot that is given size zero.
     fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
@@ -160,21 +169,29 @@ priv fn set_slot(vm: host.Vm, slot: host.Slot, size: u64) needs { KvmSys } fails
 }
 
 priv fn close_vm(vm: host.Vm) needs { KvmSys } {
-    if vm.gic >= 0 { let _ = KvmSys.close(vm.gic) }
+    for fd in [vm.its, vm.gic] { if fd >= 0 { let _ = KvmSys.close(fd) } }
     let _ = KvmSys.close(vm.fd)
     let _ = KvmSys.close(vm.kvm)
 }
 
-/// A descriptor that becomes readable when the guest stores a word at `at`: any
-/// word, or `only` this one.
-priv fn doorbell(vm: host.Vm, at: u64, only: Option<u32>) -> i32 needs { KvmSys } fails { host.Error } {
-    let bell = on(.Doorbell, try KvmSys.eventfd(0, O_NONBLOCK_CLOEXEC))?
-    errdefer { let _ = KvmSys.close(bell) }
-    // `struct kvm_ioeventfd`: value, address, length and descriptor, flags. Bit
-    // 0 of the flags makes the value matter.
-    let flags = if only.is_some() { 1 } else { 0 }
-    let _ = on(.Doorbell, try KvmSys.ioctl_in(vm.fd, KVM_IOEVENTFD, [(only ?? 0).to_u64(), at, 4 | bell.to_u64() << 32, flags, 0, 0, 0, 0]))?
-    bell
+priv fn doorbell() -> i32 needs { KvmSys } fails { host.Error } { on(.Doorbell, try KvmSys.eventfd(0, O_NONBLOCK_CLOEXEC))? }
+
+/// `struct kvm_ioeventfd`: value, address, length and descriptor, flags.
+priv fn bind(vm: host.Vm, bell: i32, at: u64, size: u32, flags: u64, value: u32) needs { KvmSys } fails { host.Error } {
+    let _ = on(.Doorbell, try KvmSys.ioctl_in(vm.fd, KVM_IOEVENTFD, [value.to_u64(), at, size.to_u64() | bell.to_u64() << 32, flags, 0, 0, 0, 0]))?
+}
+
+priv fn ignore(vm: host.Vm, at: u64, value: u32) needs { KvmSys } fails { host.Error } {
+    let bell = doorbell()?
+    // The kernel keeps what it needs of the descriptor.
+    defer { let _ = KvmSys.close(bell) }
+    bind(vm, bell, at, 4, IOEVENTFD_DATAMATCH, value)?
+}
+
+/// `struct kvm_msi`: the two halves of the address, data and flags, sender.
+/// The guest chose the address, so a refusal is its own problem.
+priv fn signal_msi(vm: host.Vm, address: u64, rest: [u64]) needs { KvmSys } {
+    let _ = try KvmSys.ioctl_in(vm.fd, KVM_SIGNAL_MSI, [address, rest[0], rest[1], rest[2]])
 }
 
 priv fn kick(who: host.Kick) needs { KvmSys, host.RamSys } {
@@ -322,19 +339,23 @@ priv fn drop_cpu(vm: host.Vm, cpu: host.Cpu) needs { KvmSys, host.RamSys } {
     let _ = try host.RamSys.munmap(cpu.page, vm.page_size)
 }
 
-priv fn open_gic(vm: i32) -> i32 needs { KvmSys } fails { host.Error } {
+priv fn open_device(vm: i32, kind: u64) -> i32 needs { KvmSys } fails { host.Error } {
     // `struct kvm_create_device`: type, then the returned descriptor, then flags.
-    let device: [u64; 2] = [DEVICE_VGIC_V3, 0]
+    let device: [u64; 2] = [kind, 0]
     let _ = on(.CreateGic, try KvmSys.ioctl_out(vm, KVM_CREATE_DEVICE, mut device))?
     (device[0] >> 32).to_i32()
 }
 
 /// KVM sizes the GIC by the vCPUs that exist, so this comes after them.
-priv fn init_gic(gic: i32) needs { KvmSys, host.RamSys } fails { host.Error } {
-    gic_attr(gic, VGIC_ADDR, VGIC_ADDR_DIST, vmm.layout.GIC_DIST)?
-    gic_attr(gic, VGIC_ADDR, VGIC_ADDR_REDIST, vmm.layout.GIC_REDIST)?
-    gic_attr(gic, VGIC_NR_IRQS, 0, 128)?
-    gic_attr(gic, VGIC_CTRL, 0, 0)?
+priv fn init_gic(vm: host.Vm) needs { KvmSys, host.RamSys } fails { host.Error } {
+    gic_attr(vm.gic, VGIC_ADDR, VGIC_ADDR_DIST, vmm.layout.GIC_DIST)?
+    gic_attr(vm.gic, VGIC_ADDR, VGIC_ADDR_REDIST, vmm.layout.GIC_REDIST)?
+    if vm.its >= 0 {
+        gic_attr(vm.its, VGIC_ADDR, VGIC_ADDR_ITS, vmm.layout.GIC_ITS)?
+        gic_attr(vm.its, VGIC_CTRL, 0, 0)?
+    }
+    gic_attr(vm.gic, VGIC_NR_IRQS, 0, 128)?
+    gic_attr(vm.gic, VGIC_CTRL, 0, 0)?
 }
 
 priv fn gic_attr(gic: i32, group: u64, attr: u64, value: u64) needs { KvmSys, host.RamSys } fails { host.Error } { on(.CreateGic, try set_attr(gic, group, attr, value))? }

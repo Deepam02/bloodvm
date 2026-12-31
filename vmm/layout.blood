@@ -27,6 +27,18 @@ pub const GIC_DIST: u64 = MMIO_START - GIC_DIST_SIZE
 /// Redistributors start here, one per vCPU. Hypervisor.framework reserves room
 /// for 256 of them whatever the vCPU count, so the base is fixed.
 pub const GIC_REDIST: u64 = GIC_DIST - 256 * GIC_REDIST_SIZE
+/// Turns interrupt messages from PCI devices into interrupts.
+pub const GIC_ITS_SIZE: u64 = 0x2_0000
+pub const GIC_ITS: u64 = GIC_REDIST - GIC_ITS_SIZE
+
+/// PCI configuration space, up to RAM.
+pub const PCI_CONFIG: u64 = 0x7000_0000
+/// The part of it that is described and served, on x86-64 too: Firecracker
+/// counts on 32 buses, though only the first has devices.
+pub const PCI_CONFIG_USED: u64 = 32 << 20
+/// Address space for 64-bit registers of PCI devices.
+pub const PCI_MEMORY64: u64 = 256 << 30
+pub const PCI_MEMORY64_SIZE: u64 = 256 << 30
 
 /// Room for hotplugged and persistent memory, past everything else.
 pub const EXTRA_START: u64 = 0x80_0000_0000

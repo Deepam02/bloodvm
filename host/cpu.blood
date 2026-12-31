@@ -46,6 +46,8 @@ pub struct VmConfig {
     pub smt: bool = false
     /// Records which pages the guest writes, for `take_dirty`.
     pub track_dirty: bool = false
+    /// Lets devices interrupt the guest with messages. Only KVM backends can.
+    pub messages: bool = false
 }
 
 /// A created VM. Linux names it by descriptors; the framework has one VM per process.
@@ -55,6 +57,8 @@ pub struct Vm {
     pub kvm: i32 = -1
     /// The interrupt controller, on arm64.
     pub gic: i32 = -1
+    /// Its part for interrupt messages, if the guest has one.
+    pub its: i32 = -1
     pub nested: bool = false
     pub cpus: u64 = 1
     pub smt: bool = false
@@ -114,15 +118,20 @@ pub shareable service Hypervisor {
     fn kick(who: Kick) -> ()
     fn complete_read(cpu: Cpu, value: u64) -> () fails { Error }
     fn raise(vm: Vm, line: u32) -> ()
+    /// Sends the interrupt message that `vmm.Irq.message` describes.
+    fn message(vm: Vm, address: u64, data: u32, sender: u32) -> ()
     /// Adds memory to a running VM.
     fn map_slot(vm: Vm, slot: Slot) -> () fails { Error }
     fn unmap_slot(vm: Vm, slot: Slot) -> () fails { Error }
     /// Whether the hypervisor itself starts vCPUs the guest turns on. If not,
     /// `run` returns `StartCpu`.
     fn starts_cpus() -> bool
-    /// A new descriptor that turns readable whenever the guest stores 32 bits at
-    /// `at`, which no longer stops the vCPU. Only `host.kvm` supports it.
-    fn doorbell(vm: Vm, at: u64) -> i32 fails { Error }
+    /// A new descriptor for `bind`. Only `host.kvm` supports it.
+    fn doorbell() -> i32 fails { Error }
+    /// Makes `bell` readable whenever the guest stores `size` bytes at `at`, or
+    /// any number if that is 0, which no longer stops the vCPU. If not `on`,
+    /// undoes exactly that.
+    fn bind(vm: Vm, bell: i32, at: u64, size: u32, on: bool) -> () fails { Error }
     /// Drops the guest's stores of the word `value` at `at`, and no others,
     /// without stopping the vCPU. Only `host.kvm` supports it.
     fn ignore(vm: Vm, at: u64, value: u32) -> () fails { Error }
@@ -161,4 +170,9 @@ pub shareable service Hypervisor {
 pub layer vmm.Irq.Vm(vm: Vm, panel: Panel): vmm.Irq needs { Hypervisor, RamSys } {
     fn raise(line: u32) -> () { Hypervisor.raise(vm, line) }
     fn show(line: u32, at: u64, word: u32) -> () { panel.show(line, at, word) }
+    fn message(address: u64, data: u32, sender: u32) -> () { Hypervisor.message(vm, address, data, sender) }
+}
+
+pub layer vmm.Bells.Vm(vm: Vm): vmm.Bells needs { Hypervisor } {
+    fn bind(bell: i32, at: u64, on: bool) -> bool { (try Hypervisor.bind(vm, bell, at, 0, on)) is .Ok(_) }
 }

@@ -111,13 +111,15 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
     fn kick(who: host.Kick) -> () { let _ = HvfSys.hv_vcpus_exit([who.a]) }
     fn complete_read(cpu: host.Cpu, value: u64) -> () fails { host.Error } { cpu.finish_load(value)? }
     fn starts_cpus() -> bool { false }
-    fn doorbell(_vm: host.Vm, _at: u64) -> i32 fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
+    fn doorbell() -> i32 fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
+    fn bind(_vm: host.Vm, _bell: i32, _at: u64, _size: u32, _on: bool) -> () fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
     fn ignore(_vm: host.Vm, _at: u64, _value: u32) -> () fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
     fn shows_registers() -> bool { false }
     fn raise(_vm: host.Vm, line: u32) -> () {
         let _ = HvfSys.hv_gic_set_spi(vmm.layout.SPI_BASE + line, true)
         let _ = HvfSys.hv_gic_set_spi(vmm.layout.SPI_BASE + line, false)
     }
+    fn message(_vm: host.Vm, _address: u64, _data: u32, _sender: u32) -> () {}
     fn map_slot(_vm: host.Vm, slot: host.Slot) -> () fails { host.Error } {
         check(.MapMemory, HvfSys.hv_vm_map(slot.host, slot.guest, slot.size, if slot.read_only { MEMORY_RX } else { MEMORY_RWX }))?
     }

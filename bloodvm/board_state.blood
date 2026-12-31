@@ -42,6 +42,8 @@ pub fn Board.save_devices(b: Board) -> Vec<Vec<u8>> needs { vmm.Ram, vmm.Irq, vm
             .Memory { slot: .Balloon } => std.sync.Shared.with_mutex(b.memory.balloons[0]) { mut p => slot_state(p.device, std.json.encode(p.model)) }
             .Memory { slot: .Hotplug } => std.sync.Shared.with_mutex(b.memory.hotplugs[0]) { mut p => slot_state(p.device, std.json.encode(p.model.save())) }
             .Memory { slot: .Pmem { index } } => std.sync.Shared.with_mutex(b.memory.pmems[index]) { mut p => slot_state(p.device, "") }
+            // `create_snapshot` refuses a microVM with PCI.
+            .Port { .. } => []
         })
     }
     out
@@ -95,6 +97,7 @@ priv fn Board.restore_device(b: Board, slot: Slot, saved: [u8]) needs { DeviceHo
             p.device.restore(transport)?
             if p.device.config != place { fail vmm.snapshot.Bad.Contents }
         } }
+        .Port { .. } => .Err(vmm.snapshot.Bad.Contents)
     }
     done?
 }

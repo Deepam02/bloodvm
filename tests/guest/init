@@ -11,6 +11,7 @@ check() { name=$1; shift; if "$@" >/dev/null 2>&1; then echo "ok $name"; else ec
 arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^$1=//p"; }
 
 check cpus test "$(nproc)" = "$(arg t.cpus)"
+[ ! -e /sys/bus/virtio/devices/virtio0 ] || ! readlink -f /sys/bus/virtio/devices/virtio0 | grep -q pci || echo "ok on-pci-bus"
 if [ -n "$(arg t.disk)" ]; then
   check disk-size test "$(cat /sys/block/vda/size)" = "$(arg t.disk)"
   check disk-read sh -c 'dd if=/dev/vda bs=16 count=1 2>/dev/null | grep -q BLOODVM-DISK-OK'
@@ -32,6 +33,7 @@ if [ -x /bin/vsock ]; then
   check vsock-refused sh -c '! timeout 5 vsock call 53 1 1'
   check vsock-from-host wait $served
 fi
+[ -z "$(arg t.ports)" ] || check root-ports sh -c "test \$(ls -d /sys/bus/pci/drivers/pcieport/0000:* | wc -l) = $(arg t.ports)"
 mem_total() { sed -n 's/MemTotal: *\([0-9]*\).*/\1/p' /proc/meminfo; }
 if [ -n "$(arg t.memory)" ]; then
   # Without the 32 MiB balloon this guest has some 235 MB.

@@ -18,6 +18,8 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | --- | --- |
 | Block (virtio-mmio, Sync engine), entropy, serial, RTC and power button (arm64), keyboard controller (x86-64) | verified |
 | Network and rate limiters | verified on Linux |
+| Devices behind PCI (`--enable-pci`), with empty root ports (`pcie_hotplug_ports`) | verified on KVM, arm64 and x86-64; refused on macOS |
+| With PCI: snapshots, adding and removing devices of a running VM | missing, refused |
 | Vsock | verified |
 | Balloon, pmem, memory hotplug | verified, with resizing, statistics and hinting through the API |
 | API, logger, metrics | verified: 16 of 346 test requests are answered differently, see `tests/parity.expected` |
@@ -41,7 +43,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | CPU caches and steal time in arm64 guests | verified, steal time across a snapshot too |
 | Guests that run guests of their own | on Linux the host's `kvm` module decides, as with Firecracker 1.19; snapshots of such a guest are refused on x86-64 |
 | Snapshots with `--nested`, onto huge pages or `SharedMemfd` | missing, refused |
-| PCI, vhost-user, Async I/O engine, GDB | missing |
+| Async I/O engine, more than one queue per drive, discard | missing, refused |
 
 ## Checks
 
@@ -67,7 +69,9 @@ PROGRAMS="bloodvm seccompiler jailer probe" tools/build-linux.sh x86_64
 ARCH=x86_64 LINUX_HOST="ssh root@machine" tests/kvm.sh
 ```
 
-On that machine itself, `tests/ci.sh kvm net` runs them. GitHub Actions does so for every commit on x86-64, together with the unit tests and the quickstart; the arm64 suites run on a Mac by hand.
+`PCI=1` before `tests/kvm.sh`, `tests/net.sh`, `tests/mmds.sh` or `tests/bench-io.sh` puts the devices of both monitors behind PCI.
+
+On that machine itself, `tests/ci.sh kvm net` runs them, and `tests/ci.sh kvm-pci` with PCI. GitHub Actions does so for every commit on x86-64, together with the unit tests and the quickstart; the arm64 suites run on a Mac by hand.
 
 `tests/hugepages.sh` reserves huge pages on that machine. On x86-64 `tests/snapshot.sh kvm` also restores a guest of 3.5 GiB, which takes 8 GB of memory and 7 GB of disk there.
 

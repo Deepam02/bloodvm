@@ -21,11 +21,12 @@ open(sys.argv[1], "wb").write(disk)
 P
 python3 -I tests/net_config.py free "$bulk" > "$work/free.json"
 python3 -I tests/net_config.py limited > "$work/limited.json"
+python3 -I tests/net_config.py moved > "$work/moved.json"
 if [ $ARCH = x86_64 ]; then python3 -I tests/tiny_kernel.py "$work/idle" $ARCH idle-net; else python3 -I tests/guest/bare.py idle-net "$work/idle"; fi
 echo '{"boot-source": {"kernel_image_path": "/guest/idle"}, "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 128},
   "network-interfaces": [{"iface_id": "eth0", "host_dev_name": "tap0"}]}' > "$work/idle.json"
 cat > "$work/script" <<S
-bulk=$bulk
+bulk=$bulk pci=${PCI:-}
 S
 cat >> "$work/script" <<'S'
 [ ! -s /guest/tun.ko ] || insmod /guest/tun.ko
@@ -46,6 +47,9 @@ for c in free limited; do
   run bloodvm --no-api --config-file /guest/$c.json 2>&1 | sed "s/^/[bloodvm $c] /"
   run firecracker --no-api --config-file /guest/$c.json 2>&1 | sed "s/^/[firecracker $c] /"
 done
+# With Firecracker 1.19 the interface is dead after this move: its new place was
+# another device's, though that one is off and moves away itself.
+[ -z "$pci" ] || run bloodvm --no-api --config-file /guest/moved.json 2>&1 | sed "s/^/[bloodvm moved] /"
 # Frames wait for a guest that has no queue to receive them.
 bloodvm --no-api --config-file /guest/idle.json < /dev/null > /dev/null 2>&1 & vm=$!
 ticks() { awk '{ print $14 + $15 }' /proc/$vm/stat; }
@@ -62,6 +66,6 @@ name=busy-tap-closed; result test "$(ls -l /proc/$other/fd | grep -c net/tun)" =
 kill $vm $other
 S
 tools/nested/run.sh "$work/script" 110 guest/test-initrd="$work/initrd" guest/tun.ko="$work/tun.ko" guest/root.img="$work/root.img" guest/idle="$work/idle" guest/idle.json="$work/idle.json" \
-  guest/free.json="$work/free.json" guest/limited.json="$work/limited.json" > "$work/out"
+  guest/free.json="$work/free.json" guest/limited.json="$work/limited.json" guest/moved.json="$work/moved.json" > "$work/out"
 cat "$work/out"
-grep -c 'bloodvm.*guest done' "$work/out" | grep -qx 2 && ! grep -q 'bloodvm.*not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }
+grep -c 'bloodvm.*guest done' "$work/out" | grep -qx $((2 + ${PCI:-0})) && ! grep -q 'bloodvm.*not ok' "$work/out" && right_bus "$work/out" && echo PASS || { echo FAIL; exit 1; }

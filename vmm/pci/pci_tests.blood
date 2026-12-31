@@ -1,0 +1,121 @@
+namespace vmm.pci
+
+const SENDER: u32 = 3 << 3
+const MESSAGE: u64 = 0x1_fee0_1000
+
+/// Three vectors; vector `i` stores `100 + i` at `MESSAGE`.
+priv fn filled() -> Msix needs { vmm.Irq } {
+    let m = Msix.new(3, SENDER)
+    for i in 0..3u64 {
+        m.store(i * 16, 8, MESSAGE)
+        m.store(i * 16 + 8, 4, 100 + i)
+        m.store(i * 16 + 12, 4, 0)
+    }
+    m
+}
+
+test "accesses that leave their word read as ones and store nothing" {
+    assert pick(0x4433_2211, 0, 4) == 0x4433_2211 && pick(0x4433_2211, 1, 2) == 0x3322 && pick(0x4433_2211, 3, 1) == 0x44
+    assert pick(0x4433_2211, 3, 2) == NOBODY && pick(0, 0, 8) == NOBODY
+    assert patch(0x4433_2211, 1, 2, 0xffff_aabb) == 0x44aa_bb11
+    assert patch(0x4433_2211, 0, 4, 7) == 7
+    assert patch(0x4433_2211, 3, 2, 0) == 0x4433_2211 && patch(1, 0, 8, 0) == 1
+}
+
+test "both ways into configuration space name the same register" {
+    let a = Address { bus: 1, device: 3, function: 2, register: 0x46 }
+    assert Address.in_window(0x11_a046) == a && a.sender() == 0x11a
+    assert Address.selected(0x8001_1a44, 2) == .Some(a)
+    assert Address.selected(0x0001_1a44, 2) == .None
+}
+
+test "a guest can only change what it is allowed to" {
+    let s = Space.new(Identity { vendor: 0x1af4, device: 0x1041, class: 0x02_0000, revision: 1 })
+    s.set_bar(0x4008_0000, 0x8_0000)
+    assert s.load(0, 4) == 0x1041_1af4 && s.load(8, 4) == 0x0200_0001 && s.load(11, 1) == 2
+    s.store(0, 4, 0)
+    assert s.load(0, 4) == 0x1041_1af4
+    // The size of the registers, as drivers probe it.
+    s.store(BAR, 4, 0xffff_ffff)
+    s.store(BAR + 4, 4, 0xffff_ffff)
+    assert s.load(BAR, 4) == 0xfff8_0004 && s.load(BAR + 4, 4) == 0xffff_ffff
+    s.store(BAR, 4, 0x5000_0000)
+    s.store(BAR + 4, 4, 1)
+    assert wanted(s.load(COMMAND, 4), s.load(BAR, 4), s.load(BAR + 4, 4)) == .None
+    s.store(COMMAND, 2, 2)
+    assert wanted(s.load(COMMAND, 4), s.load(BAR, 4), s.load(BAR + 4, 4)) == .Some(0x1_5000_0000)
+    s.store(0xffc, 4, 1)
+    assert s.load(0xffc, 4) == 0
+}
+
+test "capabilities form a list" {
+    let s = Space.new(Identity { vendor: 1, device: 2, class: 3 })
+    assert s.load(6, 2) == 0 && s.load(0x34, 1) == 0
+    assert s.add_capability(9, [6, 1, 2, 3]) == 0x40
+    assert s.add_capability(MSIX_CAPABILITY, [7]) == 0x48
+    assert s.load(6, 2) == 0x10 && s.load(0x34, 1) == 0x40
+    assert s.load(0x40, 4) == 0x0106_4809 && s.load(0x44, 2) == 0x0302 && s.load(0x48, 4) == 0x0007_0011
+}
+
+test "a message goes out only if nothing masks it, and later if something did" {
+    provide { vmm.testing.Irq.Count() } {
+        let m = filled()
+        m.raise(1)
+        assert vmm.testing.Interrupts.messages().is_empty()
+        m.control(Msix.control_mask())
+        m.raise(1)
+        m.raise(1)
+        assert vmm.testing.Interrupts.messages().is_empty() && m.load_pending(0, 8) == 0b10
+        m.control(0x8000_0000)
+        assert vmm.testing.Interrupts.messages() == [(MESSAGE, 101, SENDER)] && m.load_pending(0, 4) == 0
+        m.store(2 * 16 + 12, 4, 1)
+        m.raise(2)
+        assert vmm.testing.Interrupts.messages().len() == 1 && m.load_pending(0, 4) == 0b100
+        m.store(2 * 16 + 12, 4, 0)
+        assert vmm.testing.Interrupts.messages()[1] == (MESSAGE, 102, SENDER)
+        // Beyond the table, and accesses drivers must not make.
+        m.raise(3)
+        m.store(48, 4, 1)
+        m.store(12, 2, 1)
+        m.store(12, 8, 1)
+        assert vmm.testing.Interrupts.messages().len() == 2
+        assert m.load(48, 4) == 0 && m.load(8, 8) == 100 && m.load(0, 2) == NOBODY && m.load(4, 8) == NOBODY
+    }
+}
+
+test "registers are only where the guest turned them on and there is room" {
+    let b = Bus.new(vmm.Places.arm64().pci_memory(), 0x8_0000)
+    let (first, at) = b.add()
+    let (second, next) = b.add()
+    assert first.device == 1 && at == 0x4008_0000 && second.sender() == 2 << 3 && next == 0x4010_0000
+    assert b.find(at) == .None && b.registers(0) == .None
+    assert b.place(0, .Some(at)) && b.place(1, .Some(next))
+    assert b.find(at + 0x7_ffff) == .Some((0, 0x7_ffff)) && b.find(next) == .Some((1, 0)) && b.find(at - 1) == .None && b.find(next + 0x8_0000) == .None
+    for bad in [next, next - 1, next + 0x7_ffff, 0, 0x4000_0000, 0x6ff8_0001, 0x7000_0000, 0x1_4008_0000, std.u64.MAX - 15] {
+        assert !b.place(0, .Some(bad)) && b.find(at) == .None && b.find(next) == .Some((1, 0))
+    }
+    for good in [at, 0x4018_0000, 0x6ff8_0000] { assert b.place(0, .Some(good)) && b.find(good + 4) == .Some((0, 4)) }
+    // A device that is off is in nobody's way.
+    assert b.place(1, .None) && b.place(0, .Some(next)) && b.find(next) == .Some((0, 0))
+}
+
+test "a root port is a bridge with an empty slot" {
+    provide { vmm.testing.Irq.Count() } {
+        let b = Bus.new(vmm.Places.x86().pci_memory(), 0x8_0000)
+        let _ = b.add()
+        b.add_port()
+        b.add_port()
+        assert b.place(2, .Some(0xc000_2000)) && b.find(0xc000_2fff) == .Some((2, 0xfff)) && b.find(0xc000_3000) == .None
+        assert !b.place(1, .Some(0xc000_2000)) && b.place(1, .Some(0xc000_1000))
+        let p = b.ports[1].clone()
+        assert p.load_port(SPACE, 4) == 0x0200_1d0f && p.load_port(SPACE + 8, 4) == 0x0604_0001 && p.load_port(SPACE + 14, 1) == 1
+        assert p.load_port(SPACE + 0x18, 4) == 0x02_0200 && p.load_port(SPACE + BAR, 4) == 0xc000_2004
+        // The slot's number, and nothing in it.
+        assert p.load_port(SPACE + 0x40, 4) == 0x0142_7c10 && p.load_port(SPACE + 0x54, 4) == 0x14_0051 && p.load_port(SPACE + 0x58, 4) == 0
+        p.store_port(SPACE + 0x58, 4, 0xffff_ffff)
+        assert p.load_port(SPACE + 0x58, 4) == 0x1fff
+        assert p.load_port(SPACE + 0x7c, 4) == 0x0011
+        p.store_port(0, 4, 0xfee0_0000)
+        assert p.load_port(0, 4) == 0xfee0_0000 && p.load_port(12, 4) == 1 && p.load_port(0x800, 8) == 0
+    }
+}

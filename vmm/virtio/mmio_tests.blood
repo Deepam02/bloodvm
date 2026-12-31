@@ -23,7 +23,7 @@ test "the guest is shown every change of a register" {
         assert !is_shown(d)
         d.show()
         assert is_shown(d)
-        d.signal(INTERRUPT_QUEUE)
+        d.signal(.Some(0))
         assert is_shown(d) && vmm.testing.Interrupts.shown(LINE, INTERRUPT_STATUS) == .Some(1)
         d.set_config([6, 5, 4, 3, 2, 1])
         assert is_shown(d) && vmm.testing.Interrupts.shown(LINE, INTERRUPT_STATUS) == .Some(3)

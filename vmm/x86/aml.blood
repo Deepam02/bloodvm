@@ -42,6 +42,7 @@ pub fn Aml.dword(mut a: Aml, value: u32) {
     a.out.push_u32_le(value)
 }
 
+pub fn Aml.zero(mut a: Aml) { a.out.push_byte(0) }
 pub fn Aml.one(mut a: Aml) { a.out.push_byte(1) }
 
 /// A compressed EISA ID such as `PNP0501`: three letters, four hex digits.
@@ -66,6 +67,9 @@ pub fn Aml.return_byte(mut a: Aml, value: u8) {
     a.out.push_byte(0xa4)
     a.byte(value)
 }
+
+/// `Return (ArgN)`
+pub fn Aml.return_argument(mut a: Aml, index: u8) { a.out.push_bytes([0xa4, 0x68 + index]) }
 
 /// `If (Arg0 == line) { Notify (device, 0x80) }`
 pub fn Aml.notify_on(mut a: Aml, line: u32, device: str) {
@@ -115,6 +119,32 @@ pub fn Aml.registers(mut a: Aml, at: u32, len: u32) {
 /// Cacheable, read-only memory.
 pub fn Aml.memory(mut a: Aml, at: u64, len: u64) {
     a.out.push_bytes([0x8a, 43, 0, 0, 0x0c, 0x02])
+    for field in [0u64, at, at + len - 1, 0, len] { a.out.push_u64_le(field) }
+}
+
+// What a bus passes on to the devices behind it. Each descriptor has a kind of
+// resource, two bytes of flags (both ends are fixed), granularity, first and
+// last address, translation and length.
+
+pub fn Aml.buses(mut a: Aml, first: u16, last: u16) { a.window16([2, 0x0c, 0], first, last, last - first + 1) }
+
+pub fn Aml.port_window(mut a: Aml, first: u16, last: u16) { a.window16([1, 0x0c, 3], first, last, last - first + 1) }
+
+priv fn Aml.window16(mut a: Aml, kind: [u8; 3], first: u16, last: u16, len: u16) {
+    a.out.push_bytes([0x88, 13, 0])
+    a.out.push_bytes(kind)
+    for field in [0u16, first, last, 0, len] { a.out.push_u16_le(field) }
+}
+
+/// Uncached memory.
+pub fn Aml.window32(mut a: Aml, at: u32, len: u32) {
+    a.out.push_bytes([0x87, 23, 0, 0, 0x0c, 1])
+    for field in [0u32, at, at + (len - 1), 0, len] { a.out.push_u32_le(field) }
+}
+
+/// Prefetchable memory.
+pub fn Aml.window64(mut a: Aml, at: u64, len: u64) {
+    a.out.push_bytes([0x8a, 43, 0, 0, 0x0c, 7])
     for field in [0u64, at, at + len - 1, 0, len] { a.out.push_u64_le(field) }
 }
 

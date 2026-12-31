@@ -17,6 +17,7 @@ pub fn data_format() -> str { "v${vmm.snapshot.VERSION}.0.0" }
 /// whether or not this fails.
 pub fn create_snapshot(p: vmm.api.CreateSnapshot, c: vmm.config.Config, board: Board, crew: Crew) needs { DeviceHost, host.IoSys, host.RamSys, host.Hypervisor, std.sys.Fs, std.os.Libc } fails { vmm.api.Refused } {
     check_savable(c, crew)?
+    if board.pci { fail vmm.api.not_built("snapshots of a microVM started with --enable-pci") }
     let config = c.clone()
     // They belong to the process, not to the VM.
     config.logger = .None
@@ -161,7 +162,7 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     let panel = host.Panel.open(vm, board.places, board.slots.len())?
     defer panel.close()
     let generation = std.sys.Random.bytes(vmm.generation.ID_SIZE)?
-    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory) } {
+    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory), vmm.Bells.Vm(vm) } {
         let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu, .None)?
         for lack in crew.lacks { control.warn(lack) }
         defer crew.dismiss()

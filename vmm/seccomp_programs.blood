@@ -27,7 +27,13 @@ pub fn read_programs(text: str) -> Programs fails { std.json.Bad, ProgramsError 
     Programs { vmm: all.get("vmm") ?? [], vcpu: all.get("vcpu") ?? [] }
 }
 
-/// The built-in filters, compiled.
-pub fn default_programs(arch: Arch) -> Programs fails { Error } {
-    Programs { vmm: compile(vmm_filter(arch), arch)?, vcpu: compile(vcpu_filter(arch), arch)? }
+/// The built-in filters, compiled. `pci` allows what devices behind PCI need.
+pub fn default_programs(arch: Arch, pci: bool) -> Programs fails { Error } {
+    let (main, vcpu) = (vmm_filter(arch), vcpu_filter(arch))
+    if pci {
+        main.allow_messages()
+        vcpu.allow_messages()
+        vcpu.allow_moving_doorbells()
+    }
+    Programs { vmm: compile(main, arch)?, vcpu: compile(vcpu, arch)? }
 }

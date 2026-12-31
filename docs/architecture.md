@@ -24,6 +24,14 @@ BloodVM is one process per microVM. Three packages keep what can be proven pure 
 
 **The transport doesn't know the models.** `vmm.virtio.Device` handles registers, features and queues, and `store` returns an `Event`. The board then lets the right model serve the queue. A model declares only the services it uses.
 
+**PCI is a second front of the same device.** With `--enable-pci`, on KVM only, `vmm/virtio/pci.blood` turns a PCI driver's accesses into loads and stores of the registers virtio-mmio has. Queues, features and models don't know the difference. What a guest reads of configuration space is Firecracker's, byte for byte, but for the order of the devices.
+
+- A function's configuration space counts as registers past those the guest sees, so whoever holds the device's lock serves both. `vmm.pci.Bus` has its own lock and knows only where each device's registers are.
+- Registers are nowhere while the guest has memory decoding turned off, as the specification has it. Firecracker's stay where they were. So Linux can move a device here, and it finds no addresses that overlap on the way.
+- Only network devices have an `ioeventfd` as doorbell, as with virtio-mmio. It moves along with their registers.
+- Interrupts are messages (`KVM_SIGNAL_MSI`), sent from whichever thread finished the work. That takes no route per vector in KVM, and none to change when a guest rewrites its MSI-X table. On arm64 they pass an interrupt translation service (ITS) in the kernel.
+- `pcie_hotplug_ports` gives the guest empty root ports. Nothing can be plugged into them yet.
+
 **One hypervisor interface.** `host.Hypervisor` has a KVM layer and a Hypervisor.framework layer. The latter exists so the monitor can be developed on a Mac. It also boots a Linux/KVM guest hypervisor, in which the KVM backend and stock Firecracker are tested.
 
 **A paused VM stands still.** While it is paused the main thread serves the API and nothing else: frames, vsock data, console input, timers and metrics wait for the resume, so nothing changes memory that a snapshot is about to save. `Board.quiesce` is the one place that stops the work of devices, and a thread that serves them must be stopped there.

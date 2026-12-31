@@ -1,0 +1,113 @@
+namespace vmm.virtio
+
+const REGISTERS: u64 = 0x4010_0000
+
+priv fn on_bus(kind: u32, queues: [u16]) -> Device {
+    let d = Device.new(kind, 9, 0, [1, 2, 3, 4, 5, 6], queues)
+    d.put_on_bus(vmm.pci.Address { bus: 0, device: 2, function: 0, register: 0 }, REGISTERS)
+    d
+}
+
+priv fn space(d: Device, at: u64, size: u8) -> u64 { d.load(vmm.pci.SPACE + at, size) }
+
+/// Lets the driver have vector `i` say `i`.
+priv fn use_vectors(mut d: Device, count: u64) needs { vmm.Irq } {
+    for i in 0..count {
+        let _ = d.store(MSIX_TABLE + i * 16, 4, 0xfee0_0000)
+        let _ = d.store(MSIX_TABLE + i * 16 + 8, 8, i)
+    }
+    let _ = d.store(vmm.pci.SPACE + 0x98 + 2, 2, 0x8000)
+}
+
+test "capabilities lead to every block of registers" {
+    let d = on_bus(ID_BLOCK, [256])
+    assert space(d, 0, 4) == 0x1042_1af4 && space(d, 0x2c, 4) == 0x1042_1af4 && space(d, 0x10, 4) == REGISTERS | 4
+    // Kind, offset and length.
+    let found: Vec<(u64, u64, u64)> = []
+    let at = space(d, 0x34, 1)
+    while space(d, at, 1) == 9 {
+        found.push((space(d, at + 3, 1), space(d, at + 8, 4), space(d, at + 12, 4)))
+        at = space(d, at + 1, 1)
+    }
+    assert found == [(1u64, 0u64, 56u64), (3, 0x2000, 1), (4, 0x4000, 0x1000), (2, 0x6000, 0x1000), (5, 0, 0)]
+    // Two vectors; the table and the pending bits.
+    assert at == 0x98 && space(d, at, 4) == 0x0001_0011 && space(d, at + 4, 4) == 0x8000 && space(d, at + 8, 4) == 0x4_8000
+}
+
+test "a driver negotiates, sets up a queue and is interrupted" {
+    provide { vmm.Ram.Memory(0x8000_0000, 0x1_0000), vmm.testing.Irq.Count() } {
+        let driver = vmm.testing.Driver { at: 0x8000_0000 }
+        let d = on_bus(ID_NET, [256, 256])
+        use_vectors(mut d, 3)
+        let _ = d.store(0x14, 1, 3)
+        let _ = d.store(0x00, 4, 1)
+        assert d.load(0x04, 4) == 1 && d.load(0x12, 2) == 2 && d.load(0x18, 2) == 256
+        let _ = d.store(0x08, 4, 1)
+        let _ = d.store(0x0c, 4, 1)
+        let _ = d.store(0x14, 1, 11)
+        assert d.load(0x14, 1) == 11
+        let _ = d.store(0x10, 2, 0)
+        for q in 0..2u64 {
+            let _ = d.store(0x16, 2, q)
+            let _ = d.store(0x1a, 2, q + 1)
+            let _ = d.store(0x20, 4, 0x8000_0000)
+            let _ = d.store(0x34, 4, 5)
+            let _ = d.store(0x1c, 2, 1)
+            assert d.load(0x1a, 2) == q + 1 && d.load(0x1e, 2) == q && d.load(0x20, 4) == 0x8000_0000 && d.load(0x34, 4) == 5 && d.load(0x1c, 2) == 1
+        }
+        // A vector the table doesn't have.
+        let _ = d.store(0x1a, 2, 3)
+        assert d.load(0x1a, 2) == 0xffff
+        let _ = d.store(0x1a, 2, 2)
+        assert d.store(0x14, 1, 15) is .Activate
+        assert d.store(notify_at(1), 2, 1) == .Notify { queue: 1 }
+        d.queues[1] = driver.queue()
+        driver.offer([Segment { at: 0x8000_8000, len: 1 }], 1)?
+        d.serve(1) { mut q => try { if q.pop()? is .Some(chain) { q.push(chain.head, 0)? }; false } }
+        d.set_config([7])
+        assert vmm.testing.Interrupts.messages() == [(0xfee0_0000u64, 2u32, 0x10u32), (0xfee0_0000, 0, 0x10)]
+        assert vmm.testing.Interrupts.count(9) == 0 && d.load(ISR, 1) == 0 && d.load(0x15, 1) == 1 && d.load(DEVICE_CONFIG, 1) == 7
+        // A reset leaves the vectors, but no reason to use them.
+        assert d.store(0x14, 1, 0) is .Reset
+        assert d.load(0x10, 2) == 0xffff && d.load(0x1a, 2) == 0xffff && d.load(MSIX_TABLE, 4) == 0xfee0_0000
+    }
+}
+
+test "the window in configuration space reaches the registers but not itself" {
+    provide { vmm.testing.Irq.Count() } {
+        let d = on_bus(ID_BLOCK, [256])
+        aim(mut d, DEVICE_CONFIG + 1, 2)
+        assert space(d, 0x94, 4) == 0x0302 && space(d, 0x94, 1) == 2
+        aim(mut d, 0x14, 1)
+        let _ = d.store(vmm.pci.SPACE + 0x94, 4, 0x103)
+        assert d.load(0x14, 1) == 3
+        aim(mut d, notify_at(0), 2)
+        assert d.store(vmm.pci.SPACE + 0x94, 4, 0) == .Notify { queue: 0 }
+        for (at, len) in [(vmm.pci.SPACE + 0x94, 4u64), (0xffff_ffff, 4), (0, 0), (0, 3), (0, 0xffff_ffff)] {
+            aim(mut d, at, len)
+            assert space(d, 0x94, 4) == 0
+            assert d.store(vmm.pci.SPACE + 0x94, 4, 1) == .Nothing
+        }
+    }
+}
+
+priv fn aim(mut d: Device, at: u64, len: u64) needs { vmm.Irq } {
+    let _ = d.store(vmm.pci.SPACE + 0x8c, 4, at)
+    let _ = d.store(vmm.pci.SPACE + 0x90, 4, len)
+}
+
+test "random accesses never trap a device" {
+    provide { vmm.testing.Irq.Count() } {
+        let d = on_bus(ID_NET, [256, 256])
+        let x: u64 = 0x9e37_79b9_7f4a_7c15
+        for _ in 0..4000 {
+            x ^= x << 13
+            x ^= x >> 7
+            x ^= x << 17
+            let at = [0u64, MSIX_TABLE, MSIX_PENDING, vmm.pci.SPACE, vmm.pci.SPACE + 0x80, NOTIFY_AREA, DEVICE_CONFIG, 0][x >> 60 & 7] + (x >> 40 & 0x7f)
+            let size = [1u8, 2, 4, 8][x >> 38 & 3]
+            let _ = d.store(at, size, x)
+            let _ = d.load(at, size)
+        }
+    }
+}

@@ -81,3 +81,13 @@ test "the generation devices sit where Firecracker's do" {
     assert d.vmgenid == .Some(Notifier { at: 0xd_fff0, line: LAST_IRQ - 1 })
     assert d.vmclock == .Some(Notifier { at: 0xd_e000, line: LAST_IRQ })
 }
+
+test "a bus passes on addresses in the form the specification gives" {
+    let a = Aml.new()
+    a.buses(0, 0)
+    a.port_window(0xd00, 0xffff)
+    a.window32(0xc000_1000, 0x2ebf_f000)
+    assert a.finish() == b"\x88\x0d\x00\x02\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x88\x0d\x00\x01\x0c\x03\x00\x00\x00\x0d\xff\xff\x00\x00\x00\xf3\x87\x17\x00\x00\x0c\x01\x00\x00\x00\x00\x00\x10\x00\xc0\xff\xff\xbf\xee\x00\x00\x00\x00\x00\xf0\xbf\x2e"
+    let with = acpi_tables(0x1000, 1, AcpiDevices { last_bus: .Some(31) }).0
+    assert with.len() > acpi_tables(0x1000, 1, AcpiDevices {}).0.len() && with.len() < SYSTEM_SIZE / 2
+}

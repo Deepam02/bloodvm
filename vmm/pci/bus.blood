@@ -1,0 +1,65 @@
+/// The first PCI bus: a host bridge as device 0, then the virtio devices, then
+/// root ports. All but the bridge have a block of registers in guest memory.
+namespace vmm.pci
+
+/// The rest of the bus's 32 devices.
+pub const MAX_DEVICES: u64 = 31
+
+pub struct Bus {
+    pub bridge: Space
+    /// What an x86 guest last stored in the port for addresses.
+    pub select: u32 = 0
+    pub ports: Vec<Function> = []
+    /// Where registers may be, and how many bytes of them a virtio device has.
+    window: vmm.Range
+    size: u64
+    /// Where the registers of device 1 and on are, if the guest has turned them
+    /// on, and how many bytes.
+    registers: Vec<Option<u64>> = []
+    sizes: Vec<u64> = []
+}
+
+/// A bus without devices behind the bridge, which is Firecracker's.
+pub fn Bus.new(window: vmm.Range, size: u64) -> Bus {
+    Bus { bridge: Space.new(Identity { vendor: 0x8086, device: 0x0d57, class: 0x06_0000 }), window, size }
+}
+
+priv fn Bus.next(mut b: Bus, size: u64) -> Address {
+    b.registers.push(.None)
+    b.sizes.push(size)
+    Address { bus: 0, device: b.registers.len(), function: 0, register: 0 }
+}
+
+/// Adds a virtio device. Returns its place on the bus and a good one for its
+/// registers, which guests may use as it is.
+pub fn Bus.add(mut b: Bus) -> (Address, u64) {
+    let at = b.next(b.size)
+    (at, (b.window.at + b.size - 1) / b.size * b.size + (at.device - 1) * b.size)
+}
+
+/// Adds a root port that leads to the next bus. The registers of all fit in
+/// front of the first virtio device's.
+pub fn Bus.add_port(mut b: Bus) {
+    let at = b.next(PORT_SIZE)
+    b.ports.push(root_port(at, (b.ports.len() + 1).to_u8(), b.window.at + b.ports.len() * PORT_SIZE))
+}
+
+/// The index of the device whose registers are at `at`, and which one that is.
+pub fn Bus.find(b: Bus, at: u64) -> Option<(u64, u64)> {
+    for i in 0..b.registers.len() { if b.registers[i] is .Some(first) && at >= first && at - first < b.sizes[i] { return .Some((i, at - first)) } }
+    .None
+}
+
+pub fn Bus.registers(b: Bus, index: u64) -> Option<u64> { b.registers[index] }
+
+/// Puts the registers of device `index` at `at`, or nowhere. Returns whether
+/// there is room; if not, they are nowhere.
+pub fn Bus.place(mut b: Bus, index: u64, at: Option<u64>) -> bool {
+    b.registers[index] = .None
+    let .Some(first) = at else { return true }
+    let size = b.sizes[index]
+    if first < b.window.at || first > b.window.at + b.window.len - size { return false }
+    for i in 0..b.registers.len() { if b.registers[i] is .Some(taken) && first < taken + b.sizes[i] && taken < first + size { return false } }
+    b.registers[index] = at
+    true
+}

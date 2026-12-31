@@ -24,4 +24,14 @@ pub shareable service Irq {
     /// Has loads from register `at` of the virtio device on `line` give `word`,
     /// if the guest makes them without asking the monitor.
     fn show(line: u32, at: u64, word: u32) -> ()
+    /// Sends the guest an interrupt message: a store of `data` to `address`.
+    /// `sender` is the `vmm.pci.Address.sender` of the function it comes from.
+    fn message(address: u64, data: u32, sender: u32) -> ()
+}
+
+/// Rings the bells that wake the main thread when a driver stores somewhere.
+pub shareable service Bells {
+    /// Makes stores of any size at `at` ring `bell` without stopping the vCPU, or
+    /// no longer do so. Returns whether the host could.
+    fn bind(bell: i32, at: u64, on: bool) -> bool
 }

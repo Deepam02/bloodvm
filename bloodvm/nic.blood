@@ -31,11 +31,14 @@ pub fn Board.find_net(b: Board, id: str) -> Option<u64> { b.nets.find_index { on
 ///
 /// Acknowledging a queue interrupt does nothing at all, so its reason stays set:
 /// the next interrupt has the driver look at its queues even if that one only
-/// announces a new configuration.
+/// announces a new configuration. Behind PCI nothing needs
+/// acknowledging, and `Board.move_registers` binds the bells.
 pub fn Board.connect_doorbells(mut b: Board, vm: host.Vm) needs { host.Hypervisor } fails { host.Error } {
     for i in 0..b.slots.len() {
+        if b.slots[i] is .Net { index } { b.doorbells[index] = host.Hypervisor.doorbell()? }
+        if b.pci { continue }
         let device = b.places.virtio + i * vmm.layout.MMIO_SLOT
-        if b.slots[i] is .Net { index } { b.doorbells[index] = host.Hypervisor.doorbell(vm, device + vmm.virtio.NOTIFY)? }
+        if b.slots[i] is .Net { index } { host.Hypervisor.bind(vm, b.doorbells[index], device + vmm.virtio.NOTIFY, 4, true)? }
         if host.Hypervisor.shows_registers() { host.Hypervisor.ignore(vm, device + vmm.virtio.INTERRUPT_ACK, vmm.virtio.INTERRUPT_QUEUE)? }
     }
 }
@@ -67,6 +70,9 @@ priv fn store_net(mut p: NetPart, reg: u64, size: u8, value: u64) needs { NetHos
     match p.device.store(reg, size, value) {
         .Activate => set_offloads(mut p)
         .Reset => p.model.reset()
+        // Others ring the bell. This one took the detour through configuration
+        // space, and the main thread must hear of it too.
+        .Notify { .. } => { p.model.hurried = true }
         _ => {}
     }
 }

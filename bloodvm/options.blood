@@ -60,7 +60,7 @@ pub fn Options.filters(o: Options) -> host.seccomp.Filters needs { std.sys.Fs, h
     let programs = try {
         match o.seccomp_filter {
             .Some(path) => vmm.seccomp.read_programs(std.sys.Fs.read_text(path)?)?
-            .None => vmm.seccomp.default_programs(if std.os.host_cpu() is .X86_64 { .X86_64 } else { .Aarch64 })?
+            .None => vmm.seccomp.default_programs(if std.os.host_cpu() is .X86_64 { .X86_64 } else { .Aarch64 }, o.enable_pci)?
         }
     } catch {
         std.Malformed { .. } | std.json.Bad { .. } => fail BootError.BadConfig { why: "the system call filter wasn't written by seccompiler" }
@@ -83,5 +83,5 @@ pub fn Options.check(o: Options) fails { vmm.api.Refused } {
     let valid = o.id.len() > 0 && o.id.len() <= 64
     for c in o.id.chars() { if c != '-' && !std.text.is_alphanumeric(c) { valid = false } }
     if !valid { fail vmm.api.Refused { why: "Invalid instance ID: 1 to 64 alphanumeric characters or hyphens" } }
-    if o.enable_pci { fail vmm.api.not_built("--enable-pci") }
+    if o.enable_pci && std.os.target() is .MacOs { fail vmm.api.not_built("--enable-pci on macOS") }
 }

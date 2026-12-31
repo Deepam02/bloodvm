@@ -1,0 +1,41 @@
+/// How a guest names a register in PCI configuration space.
+namespace vmm.pci
+
+/// The configuration space of one bus: 32 devices of 8 functions, 4 KiB each.
+pub const BUS_SIZE: u64 = 1 << 20
+/// What nobody answers reads as.
+pub const NOBODY: u64 = 0xffff_ffff
+
+@derive(Copy, Eq, Show)
+pub struct Address { pub bus: u64, pub device: u64, pub function: u64, pub register: u64 }
+
+/// The register at `offset` in the memory window (PCIe 4.0, 7.2.2).
+pub fn Address.in_window(offset: u64) -> Address {
+    Address { bus: offset >> 20, device: offset >> 15 & 31, function: offset >> 12 & 7, register: offset & 0xfff }
+}
+
+/// The register that x86 guests reach through port `CONFIG_DATA + at` once they
+/// have stored `select` in the port for addresses. The top bit turns this on.
+pub fn Address.selected(select: u32, at: u64) -> Option<Address> {
+    if select >> 31 == 0 { return .None }
+    let s = select.to_u64()
+    .Some(Address { bus: s >> 16 & 0xff, device: s >> 11 & 31, function: s >> 8 & 7, register: (s & 0xfc) + at })
+}
+
+/// Which function this is, as interrupt messages name their sender.
+pub fn Address.sender(a: Address) -> u32 { (a.bus << 8 | a.device << 3 | a.function).to_u32() }
+
+/// Puts the low `size` bytes of `value` into `old` at byte `at`. Accesses past
+/// the end of the word change nothing.
+pub fn patch(old: u32, at: u64, size: u8, value: u64) -> u32 {
+    if at + size.to_u64() > 4 { return old }
+    let shift = (at * 8).to_u32()
+    let mask = ((1u64 << (size.to_u32() * 8)) - 1) << shift
+    (old.to_u64() & ~mask | value << shift & mask).to_u32()
+}
+
+/// `size` bytes of `word` from byte `at` on, or all ones past its end.
+pub fn pick(word: u32, at: u64, size: u8) -> u64 {
+    if at + size.to_u64() > 4 { return NOBODY }
+    word.to_u64() >> (at * 8).to_u32() & (1u64 << (size.to_u32() * 8)) - 1
+}

@@ -41,6 +41,9 @@ const KVM_RUN: u64 = 0xae80
 /// For memory hotplug.
 const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020_ae46
 const KVM_IRQ_LINE: u64 = 0x4008_ae61
+// Only with PCI.
+const KVM_SIGNAL_MSI: u64 = 0x4020_aea5
+const KVM_IOEVENTFD: u64 = 0x4040_ae79
 const KVM_SET_ONE_REG: u64 = 0x4010_aeac
 // For snapshots: on both, only on arm64, only on x86-64.
 const KVM_GET_DIRTY_LOG: u64 = 0x4010_ae42
@@ -99,6 +102,12 @@ priv fn Filter.allow_snapshots(mut f: Filter, arch: Arch) {
     for name in ["ftruncate", "sync_file_range", "mincore", "sysinfo", "pread64"] { f.allow(name) }
     f.allow_values("fallocate", 1, [PUNCH_HOLE])
 }
+
+/// Any thread may interrupt the guest for a device.
+fn Filter.allow_messages(mut f: Filter) { f.allow_values("ioctl", 1, [KVM_SIGNAL_MSI]) }
+
+/// The guest may move a device's registers, and a vCPU thread carries it out.
+fn Filter.allow_moving_doorbells(mut f: Filter) { f.allow_values("ioctl", 1, [KVM_IOEVENTFD]) }
 
 /// Allows opening files if the bits `mask` of the flags are `val`.
 priv fn Filter.allow_open(mut f: Filter, arch: Arch, mask: u64, val: u64) {

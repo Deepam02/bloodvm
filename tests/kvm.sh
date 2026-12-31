@@ -25,4 +25,4 @@ done
 S
 tools/nested/run.sh "$work/script" 50 guest/test-initrd="$work/initrd" guest/vm1.json="$work/vm1.json" guest/vm2.json="$work/vm2.json" guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" bin/vsock=.build/vsock-guest > "$work/out"
 cat "$work/out"
-grep -c 'bloodvm.*guest done' "$work/out" | grep -qx 2 && [ "$(grep -c 'bloodvm.*exit_code=0' "$work/out")" = 2 ] && ! grep -qE 'bloodvm.*(not ok|crash|forbidden)' "$work/out" && echo PASS || { echo FAIL; exit 1; }
+grep -c 'bloodvm.*guest done' "$work/out" | grep -qx 2 && [ "$(grep -c 'bloodvm.*exit_code=0' "$work/out")" = 2 ] && ! grep -qE 'bloodvm.*(not ok|crash|forbidden)' "$work/out" && right_bus "$work/out" && echo PASS || { echo FAIL; exit 1; }

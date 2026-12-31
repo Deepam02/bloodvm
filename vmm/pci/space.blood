@@ -1,0 +1,96 @@
+/// The configuration space of one PCI function (PCI 3.0, chapter 6).
+namespace vmm.pci
+
+pub const VENDOR_CAPABILITY: u8 = 0x09
+pub const EXPRESS_CAPABILITY: u8 = 0x10
+pub const MSIX_CAPABILITY: u8 = 0x11
+
+/// The guest turns a function's registers on here.
+pub const COMMAND: u64 = 0x04
+pub const BAR: u64 = 0x10
+const BAR_64_BIT: u32 = 4
+const CAPABILITIES: u64 = 0x34
+const FIRST_CAPABILITY: u64 = 0x40
+const COMMAND_MEMORY: u64 = 1 << 1
+const STATUS_CAPABILITIES: u32 = 1 << 20
+const WORDS: u64 = 64
+
+/// What identifies a function.
+@derive(Copy)
+pub struct Identity {
+    pub vendor: u16
+    pub device: u16
+    /// Class, subclass and programming interface, as in the register.
+    pub class: u32
+    pub revision: u8 = 0
+}
+
+/// The first 256 bytes; the rest of the 4 KiB is empty.
+pub struct Space {
+    words: Vec<u32>
+    /// Which bits the guest may change.
+    writable: Vec<u32>
+    /// Where the pointer to the next capability goes, and where that would be.
+    link: u64
+    free: u64
+}
+
+pub fn Space.new(id: Identity) -> Space {
+    let s = Space { words: Vec.filled(WORDS, 0u32), writable: Vec.filled(WORDS, 0u32), link: CAPABILITIES, free: FIRST_CAPABILITY }
+    s.words[0] = id.vendor.to_u32() | id.device.to_u32() << 16
+    s.words[2] = id.revision.to_u32() | id.class << 8
+    s.allow(COMMAND, 0xffff)
+    // Cache line size and interrupt line mean nothing here, but drivers store them.
+    s.allow(0x0c, 0xff)
+    s.allow(0x3c, 0xff)
+    s
+}
+
+/// The aligned word at `at`.
+pub fn Space.word(s: Space, at: u64) -> u32 { if at / 4 < WORDS { s.words[at / 4] } else { 0 } }
+
+/// Sets the aligned word at `at`, whatever the guest may do.
+pub fn Space.set(mut s: Space, at: u64, word: u32) { s.words[at / 4] = word }
+
+/// Lets the guest change the bits `mask` of the word at `at`.
+pub fn Space.allow(mut s: Space, at: u64, mask: u32) { s.writable[at / 4] = mask }
+
+pub fn Space.load(s: Space, at: u64, size: u8) -> u64 { pick(s.word(at), at % 4, size) }
+
+pub fn Space.store(mut s: Space, at: u64, size: u8, value: u64) {
+    if at / 4 >= WORDS { return }
+    let old = s.words[at / 4]
+    let mask = s.writable[at / 4]
+    s.words[at / 4] = old & ~mask | patch(old, at % 4, size, value) & mask
+}
+
+/// Adds a capability and returns its place. `body` is what follows the
+/// two bytes every capability starts with.
+pub fn Space.add_capability(mut s: Space, id: u8, body: [u8]) -> u64 {
+    let at = s.free
+    s.force(s.link, at.to_u8())
+    s.force(at, id)
+    for i in 0..body.len() { s.force(at + 2 + i, body[i]) }
+    s.words[COMMAND / 4] |= STATUS_CAPABILITIES
+    s.link = at + 1
+    s.free = (at + 2 + body.len() + 3) & ~3
+    at
+}
+
+priv fn Space.force(mut s: Space, at: u64, byte: u8) { s.words[at / 4] = patch(s.words[at / 4], at % 4, 1, byte.to_u64()) }
+
+/// Gives the function `size` bytes of registers in guest memory, first at `at`.
+/// A guest learns the size from which address bits it can change.
+pub fn Space.set_bar(mut s: Space, at: u64, size: u64) {
+    s.set(BAR, (at & 0xffff_ffff).to_u32() | BAR_64_BIT)
+    s.set(BAR + 4, (at >> 32).to_u32())
+    s.allow(BAR, (~(size - 1) & 0xffff_ffff).to_u32())
+    s.allow(BAR + 4, 0xffff_ffff)
+}
+
+/// Where the guest wants a function's registers, from the words at `COMMAND`,
+/// `BAR` and `BAR + 4`. While they are off it may be halfway through writing the
+/// address.
+pub fn wanted(command: u64, low: u64, high: u64) -> Option<u64> {
+    if command & COMMAND_MEMORY == 0 { .None } else { .Some(low & ~15 | high << 32) }
+}

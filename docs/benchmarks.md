@@ -182,4 +182,28 @@ Without any snapshot this guest already sees gaps of 1 to 8 ms here, so 2 ms is 
 | Store to a device register | 45 us | 41 us | 0.9x: slower |
 | An exit the kernel handles | 21 us | 21 us | level: the same kernel code |
 
-An exit costs far more nested than on bare metal, and most of these gains come from fewer exits, so expect smaller ones there. Firecracker's PCI transport, not measured here, also avoids the register accesses.
+An exit costs far more nested than on bare metal, and most of these gains come from fewer exits, so expect smaller ones there. With PCI, Firecracker avoids the register accesses too.
+
+### Device I/O behind PCI
+
+`PCI=1 tests/bench-io.sh 7`, both monitors with `--enable-pci`: medians of seven boots each. The first column is from a run of its own, in which BloodVM with and without PCI took turns; the laptop was shared, so compare within a row only roughly. Raw output: [next to Firecracker](results/2026-12-31-pci/arm64-next-to-firecracker.txt), [next to virtio-mmio](results/2026-12-31-pci/arm64-next-to-mmio.txt).
+
+| Measure | PCI against virtio-mmio, BloodVM | BloodVM, PCI | Firecracker, PCI | |
+| --- | --- | --- | --- | --- |
+| Read 4 KiB, one at a time | 94 against 120 us | 100 us | 97 us | level |
+| Write 4 KiB, one at a time | 97 against 119 us | 99 us | 99 us | level |
+| Read 4 KiB, 32 at a time | 215,000 against 166,000/s | 210,000/s | 138,000/s | 1.5x faster |
+| Write 4 KiB, 32 at a time | 212,000 against 168,000/s | 213,000/s | 137,000/s | 1.6x faster |
+| Read 1 MiB into contiguous memory | 130 against 148 us | 131 us | 128 us | level |
+| Read 1 MiB into scattered pages | 196 against 272 us | 202 us | 1227 us | 6.1x faster |
+| Vsock, first round trip on a connection | 282 against 408 us | 295 us | 234 us | 0.8x: slower |
+| Vsock round trip | 104 against 150 us | 115 us | 111 us | level |
+| Vsock connection from the guest | 177 against 221 us | 191 us | 218 us | 1.1x faster |
+| Vsock connection from the host | 232 against 260 us | 323 us | 278 us | 0.9x: slower |
+| Ping | 67 against 114 us | 70 us | 120 us | 1.7x faster |
+| Smallest frames sent | 1,980,000 against 1,610,000/s | 1,630,000/s | 317,000/s | 5.2x faster |
+| Smallest frames received | 1,780,000 against 1,460,000/s | 1,650,000/s | 1,510,000/s | 1.1x faster |
+
+On the x86-64 machine above, BloodVM with PCI against itself without, in [five boots each](results/2026-12-31-pci/x86_64-next-to-mmio.txt): ping 17 against 53 us, a vsock round trip 39 against 49 us, reading 4 KiB 28 against 33 us and writing it 23 against 34 us. Large reads and the rate of small frames are level.
+
+The likely reason for the difference to virtio-mmio: an interrupt from PCI needs no acknowledgement, which there still costs an exit to the kernel.

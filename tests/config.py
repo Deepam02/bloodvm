@@ -9,6 +9,10 @@ import sys
 work, kernel, initrd, cpus = sys.argv[1:5]
 seen_as = sys.argv[5] if len(sys.argv) > 5 else work
 more = " " + sys.argv[6] if len(sys.argv) > 6 else ""
+# Behind PCI there are also two empty slots to plug devices into.
+pci = bool(os.environ.get("PCI"))
+if pci:
+    more += " t.ports=2"
 disk = bytearray(4 << 20)
 disk[:16] = b"BLOODVM-DISK-OK\n"
 with open(f"{work}/disk.img", "wb") as out:
@@ -27,7 +31,7 @@ json.dump({
     },
     "drives": [{"drive_id": "data", "is_root_device": False, "is_read_only": False,
                 "path_on_host": f"{seen_as}/disk.img"}],
-    "machine-config": {"vcpu_count": int(cpus), "mem_size_mib": 256},
+    "machine-config": {"vcpu_count": int(cpus), "mem_size_mib": 256} | ({"pcie_hotplug_ports": 2} if pci else {}),
     "entropy": {},
     "vsock": {"guest_cid": 3, "uds_path": f"{seen_as}/v.sock"},
     "balloon": {"amount_mib": 32, "deflate_on_oom": False, "stats_polling_interval_s": 1,

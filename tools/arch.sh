@@ -9,6 +9,14 @@ else
   KERNEL=.assets/$ARCH/vmlinux INITRD=.assets/$ARCH/initramfs.cpio
 fi
 
+# PCI=1 starts every monitor under test with --enable-pci. Interrupt messages
+# get lost in the nested host on a Mac unless it traps the guest's accesses to
+# the interrupt controller, under Firecracker too.
+if [ -n "${PCI:-}" ] && [ "$ARCH" = aarch64 ]; then export L1_ARGS="${L1_ARGS:-} kvm-arm.vgic_v3_group1_trap=1"; fi
+# right_bus FILE: whether the guests under BloodVM, whose output is in FILE,
+# found their devices behind PCI or not as PCI says.
+right_bus() { on=; ! grep 'ok on-pci-bus' "$1" | grep -qv firecracker || on=1; [ "$on" = "${PCI:+1}" ]; }
+
 # module NAME FILE: a module for the nested host's kernel. A machine of its own
 # has them, so FILE is empty then.
 module() {

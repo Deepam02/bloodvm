@@ -27,6 +27,8 @@ pub struct Notifier { pub at: u64, pub line: u32 }
 pub struct AcpiDevices {
     /// Virtio slots in use.
     pub virtio: u64 = 0
+    /// The number of the last PCI bus, if there are any.
+    pub last_bus: Option<u8> = .None
     pub vmgenid: Option<Notifier> = .None
     pub vmclock: Option<Notifier> = .None
 }
@@ -53,7 +55,7 @@ priv fn acpi_tables(at: u64, cpus: u64, devices: AcpiDevices) -> (Vec<u8>, u64) 
     let madt_at = at + out.len()
     out.push_bytes(table(b"APIC", 6, b"FCVMMADT", madt(cpus)))
     let mcfg_at = at + out.len()
-    out.push_bytes(table(b"MCFG", 1, b"FCMVMCFG", mcfg()))
+    out.push_bytes(table(b"MCFG", 1, b"FCMVMCFG", mcfg(devices.last_bus ?? 0)))
     let xsdt_at = at + out.len()
     let list = std.bytes.Bytes.new()
     for t in [fadt_at, madt_at, mcfg_at] { list.push_u64_le(t) }
@@ -131,9 +133,10 @@ priv fn madt(cpus: u64) -> Vec<u8> {
 
 /// Where PCI configuration space would be: Firecracker describes it even
 /// without PCI devices.
-priv fn mcfg() -> Vec<u8> {
+priv fn mcfg(last_bus: u8) -> Vec<u8> {
     let out = std.bytes.Bytes.zeroed(24)
     out.put_u64_le(8, PCI_CONFIG)
+    out.set(19, last_bus)
     out.into_vec()
 }
 
@@ -154,6 +157,7 @@ priv fn device_aml(d: AcpiDevices) -> Vec<u8> {
             }
         }
     }
+    if d.last_bus is .Some(last) { pci_bus(mut a, last) }
     if d.vmgenid is .Some(g) { vmgenid(mut a, g.at) }
     if d.vmclock is .Some(c) { vmclock(mut a, c.at) }
     if d.vmgenid is .Some(_) || d.vmclock is .Some(_) { events(mut a, d) }

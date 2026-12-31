@@ -1,0 +1,44 @@
+/// Device tree nodes for PCI.
+namespace vmm.fdt
+
+const MSI: u32 = 3
+
+/// Inside the interrupt controller: its part that takes interrupt messages.
+priv fn message_controller(mut w: Writer) {
+    w.node("msic") { mut w =>
+        w.text("compatible", ["arm,gic-v3-its"])
+        w.empty("msi-controller")
+        w.cells("phandle", [MSI])
+        w.words("reg", [vmm.layout.GIC_ITS, vmm.layout.GIC_ITS_SIZE])
+    }
+}
+
+priv fn pci_bus(mut w: Writer, last_bus: u8) {
+    let config = vmm.layout.PCI_CONFIG
+    let registers = vmm.Places.arm64().pci_memory()
+    w.node("pci@${hex(config)}") { mut w =>
+        w.text("compatible", ["pci-host-ecam-generic"])
+        w.text("device_type", ["pci"])
+        let ranges = std.bytes.Bytes.new()
+        // What kind of address space: 32-bit registers, then prefetchable
+        // 64-bit ones. Bus addresses are the guest's.
+        for (kind, at, len) in [(0x0200_0000u32, registers.at, registers.len), (0x4300_0000, vmm.layout.PCI_MEMORY64, vmm.layout.PCI_MEMORY64_SIZE)] {
+            ranges.push_u32_be(kind)
+            for field in [at, at, len] { ranges.push_u64_be(field) }
+        }
+        w.bytes("ranges", ranges.view_of())
+        w.cells("bus-range", [0, last_bus.to_u32()])
+        w.cells("linux,pci-domain", [0])
+        w.cells("#address-cells", [3])
+        w.cells("#size-cells", [2])
+        w.words("reg", [config, vmm.layout.PCI_CONFIG_USED])
+        // No device has an interrupt line.
+        w.cells("#interrupt-cells", [1])
+        w.empty("interrupt-map")
+        w.empty("interrupt-map-mask")
+        w.empty("dma-coherent")
+        // Devices send messages under their own address.
+        w.cells("msi-map", [0, MSI, 0, (last_bus.to_u32() + 1) << 8])
+        w.cells("msi-parent", [MSI])
+    }
+}

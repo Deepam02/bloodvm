@@ -13,7 +13,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let number = vmm.seccomp.number(args[1], arch)
     provide { host.PipeSys, host.RamSys, host.seccomp.SeccompSys, RawSys } {
         let armed = try {
-            let filters = host.seccomp.Filters.load(vmm.seccomp.default_programs(arch)?)?
+            let filters = host.seccomp.Filters.load(vmm.seccomp.default_programs(arch, false)?)?
             if args[0] == "vmm" { filters.vmm.install()? } else { filters.vcpu.install()? }
             true
         } catch { _ => false }

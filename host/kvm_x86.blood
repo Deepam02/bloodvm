@@ -73,11 +73,9 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
     fn run(mut cpu: host.Cpu) -> vmm.Exit fails { host.Error } { run(cpu)? }
     fn kick_handle(cpu: host.Cpu) -> host.Kick { host.Kick { a: KvmSys.pthread_self(), b: cpu.page } }
     fn kick(who: host.Kick) -> () { kick(who) }
-    fn doorbell(vm: host.Vm, at: u64) -> i32 fails { host.Error } { doorbell(vm, at, .None)? }
-    fn ignore(vm: host.Vm, at: u64, value: u32) -> () fails { host.Error } {
-        // The kernel keeps what it needs of the descriptor.
-        let _ = KvmSys.close(doorbell(vm, at, .Some(value))?)
-    }
+    fn doorbell() -> i32 fails { host.Error } { doorbell()? }
+    fn bind(vm: host.Vm, bell: i32, at: u64, size: u32, on: bool) -> () fails { host.Error } { bind(vm, bell, at, size, if on { 0 } else { IOEVENTFD_DEASSIGN }, 0)? }
+    fn ignore(vm: host.Vm, at: u64, value: u32) -> () fails { host.Error } { ignore(vm, at, value)? }
     fn shows_registers() -> bool { true }
     fn map_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, slot.size)? }
     fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
@@ -92,6 +90,7 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
     /// The guest starts the others through their local APICs.
     fn starts_cpus() -> bool { true }
     fn raise(vm: host.Vm, line: u32) -> () { pulse(vm, line.to_u64()) }
+    fn message(vm: host.Vm, address: u64, data: u32, _sender: u32) -> () { signal_msi(vm, address, [data.to_u64(), 0, 0]) }
     fn serve_faults(ram: host.Memory, handler: str) -> () fails { host.Error, vmm.BadAddress } { serve_faults(ram, handler)? }
     fn note_pause(cpu: host.Cpu) -> () { held_up(cpu) }
     fn save_cpu(vm: host.Vm, cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_x86_cpu(vm, cpu)? }

@@ -16,8 +16,9 @@ pub const INTERRUPT_ACK: u64 = 0x064
 /// The other registers that a driver may load.
 const LOADS: [u64; 13] = [0x000, 0x004, 0x008, 0x00c, 0x010, 0x034, 0x044, 0x070, 0x0b0, 0x0b4, 0x0b8, 0x0bc, 0x0fc]
 
-/// Shows the guest all it can load. Whatever changes a register calls this.
+/// Shows the guest all it can load without asking. Whatever changes a register calls this.
 pub fn Device.show(d: Device) needs { vmm.Irq } {
+    if !d.pci.is_empty() { return }
     vmm.Irq.show(d.line, INTERRUPT_STATUS, d.interrupt)
     for at in LOADS { vmm.Irq.show(d.line, at, d.load(at, 4).to_u32()) }
     for i in 0..(d.config.len() + 3) / 4 {
@@ -27,8 +28,7 @@ pub fn Device.show(d: Device) needs { vmm.Irq } {
     }
 }
 
-/// Handles a load of `size` bytes at register `at`.
-pub fn Device.load(d: Device, at: u64, size: u8) -> u64 {
+fn Device.load_mmio(d: Device, at: u64, size: u8) -> u64 {
     if at >= CONFIG_START { return d.load_config(at - CONFIG_START, size.to_u64()) }
     // Registers are 32 bits wide; anything else reads as zero.
     if size != 4 { return 0 }
@@ -37,11 +37,7 @@ pub fn Device.load(d: Device, at: u64, size: u8) -> u64 {
         0x004 => VERSION
         0x008 => d.kind.to_u64()
         0x00c => VENDOR
-        0x010 => match d.offered_page {
-            0 => d.features & 0xffff_ffff
-            1 => d.features >> 32
-            _ => 0
-        }
+        0x010 => d.offered()
         0x034 => match d.current() { .Some(i) => d.queues[i].max_size.to_u64(), .None => 0 }
         0x044 => match d.current() { .Some(i) => if d.queues[i].ready { 1 } else { 0 }, .None => 0 }
         INTERRUPT_STATUS => d.interrupt.to_u64()
@@ -53,10 +49,14 @@ pub fn Device.load(d: Device, at: u64, size: u8) -> u64 {
     }
 }
 
-/// Handles a store of `size` bytes at register `at`.
-pub fn Device.store(mut d: Device, at: u64, size: u8, value: u64) -> Event {
+fn Device.store_mmio(mut d: Device, at: u64, size: u8, value: u64) -> Event {
     if at >= CONFIG_START { return .Config { at: at - CONFIG_START, size, value } }
     if size != 4 { return .Nothing }
+    d.store_register(at, value)
+}
+
+/// Carries out a store to a register, whichever transport it came by.
+fn Device.store_register(mut d: Device, at: u64, value: u64) -> Event {
     let word = (value & 0xffff_ffff).to_u32()
     match at {
         0x014 => { d.offered_page = word }
@@ -72,7 +72,16 @@ pub fn Device.store(mut d: Device, at: u64, size: u8, value: u64) -> Event {
     .Nothing
 }
 
-priv fn Device.current(d: Device) -> Option<u64> {
+/// The half of the offered features that the driver chose to see.
+fn Device.offered(d: Device) -> u64 {
+    match d.offered_page {
+        0 => d.features & 0xffff_ffff
+        1 => d.features >> 32
+        _ => 0
+    }
+}
+
+fn Device.current(d: Device) -> Option<u64> {
     let i = d.selected.to_u64()
     if i < d.queues.len() { .Some(i) } else { .None }
 }
@@ -119,7 +128,7 @@ priv fn Device.set_status(mut d: Device, status: u32) -> Event {
     if added & DRIVER_OK != 0 { .Activate } else { .Nothing }
 }
 
-priv fn Device.load_config(d: Device, at: u64, size: u64) -> u64 {
+fn Device.load_config(d: Device, at: u64, size: u64) -> u64 {
     let value: u64 = 0
     if size > d.config.len() || at > d.config.len() - size { return 0 }
     for i in 0..size { value |= d.config[at + i].to_u64() << (i * 8) }

@@ -13,7 +13,12 @@ pub struct Places {
     pub virtio_irq: u32
     /// How many virtio slots have an interrupt line.
     pub slots: u64
+    /// PCI configuration space. Devices behind PCI have the rest of the space
+    /// from `virtio` up to here for their registers.
+    pub pci_config: u64
 }
+
+pub fn Places.pci_memory(p: Places) -> Range { Range { at: p.virtio, len: p.pci_config - p.virtio } }
 
 /// A range of guest addresses.
 @derive(Copy, Eq, Show)
@@ -33,6 +38,7 @@ pub fn Places.arm64() -> Places {
         virtio_irq: vmm.layout.VIRTIO_IRQ
         // One of the GIC's 96 lines stays unused: Firecracker gives it to the RTC.
         slots: 91
+        pci_config: vmm.layout.PCI_CONFIG
     }
 }
 
@@ -46,6 +52,7 @@ pub fn Places.x86() -> Places {
         virtio_irq: vmm.x86.FIRST_IRQ
         // The last two lines are for `vmm.x86.AcpiDevices.after`.
         slots: (vmm.x86.LAST_IRQ - vmm.x86.FIRST_IRQ - 1).to_u64()
+        pci_config: vmm.x86.PCI_CONFIG
     }
 }
 

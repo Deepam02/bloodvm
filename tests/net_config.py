@@ -1,12 +1,15 @@
-"""Prints a VM configuration with one tap interface: net_config.py free|limited [BULK_MIB]
+"""Prints a VM configuration with one tap interface: net_config.py free|limited|moved [BULK_MIB]
 
-The limited one also rate-limits a root disk and the entropy device.
+The limited one also rate-limits a root disk and the entropy device. The guest of
+the moved one, behind PCI, gives the interface's registers another address.
 """
 import json
 import sys
 
 limited = sys.argv[1] == "limited"
 bulk = f" t.bulk={sys.argv[2]}" if len(sys.argv) > 2 else ""
+if sys.argv[1] == "moved":
+    bulk = " t.moved=1 pci=resource_alignment=20@pci:1af4:1041"
 mac, mtu = "06:00:ac:10:00:02", 1400 if limited else 1500
 drives, entropy = [], {}
 nic = {"iface_id": "eth0", "host_dev_name": "tap0", "guest_mac": mac}

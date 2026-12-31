@@ -11,6 +11,8 @@ pub const COM1_IRQ: u32 = 4
 pub const KEYBOARD: u64 = 0x60
 pub const KEYBOARD_PORTS: u64 = 5
 pub const KEYBOARD_IRQ: u32 = 1
+/// Selects a register in PCI configuration space. The next four ports reach it.
+pub const PCI_ADDRESS: u64 = 0xcf8
 
 /// Lines below this one belong to legacy devices.
 pub const FIRST_IRQ: u32 = 5

@@ -1,0 +1,121 @@
+tests/bench-io.sh 7 disk vsock net; OTHER is the same program with --enable-pci
+disk-read-4k (us)
+  bloodvm      median 119.62    p95 124.83    runs 124.83 119.62 118.75 123.83 118.12 119.29 119.88
+  other        median 94.42     p95 100.79    runs 100.79 97.42 94.33 93.33 94.42 93.12 98.92
+disk-read-4k p95 (us)
+  bloodvm      median 156.83    p95 161.88    runs 161.88 157.33 156.12 161.25 154.88 156.42 156.83
+  other        median 126       p95 133.38    runs 131.92 128.62 123.71 124.38 126 124.38 133.38
+disk-write-4k (us)
+  bloodvm      median 119.04    p95 124.92    runs 124.08 118.58 119 124.92 119.04 119.83 117.29
+  other        median 96.67     p95 102.25    runs 102.25 97.5 96.67 93.17 94.12 93 97.46
+disk-write-4k p95 (us)
+  bloodvm      median 155.46    p95 161.54    runs 161.29 155.12 155.46 161.54 154.54 157.42 153.46
+  other        median 126.71    p95 135.12    runs 135.12 131.42 126.71 123.33 125.75 124.29 131.67
+disk-read-4k-q32 (iops)
+  bloodvm      median 166012    p5  160097    runs 160097 167893 168901 161618 164681 166012 168529
+  other        median 215472    p5  206228    runs 208006 215472 209183 216944 216411 217636 206228
+disk-write-4k-q32 (iops)
+  bloodvm      median 168091    p5  161610    runs 162688 168410 168091 161610 213055 166336 169267
+  other        median 212113    p5  202006    runs 207566 212113 209391 214090 215184 213650 202006
+disk-read-1m (us)
+  bloodvm      median 148.21    p95 154.54    runs 154.46 147.96 147.17 154.54 147.42 148.21 149.08
+  other        median 130.38    p95 135.83    runs 135.83 130.42 127.17 130.08 133.29 130.38 130
+disk-read-1m p95 (us)
+  bloodvm      median 184.54    p95 193.83    runs 191.42 183.92 184.38 193.83 184.54 187.58 184.25
+  other        median 168.33    p95 176.79    runs 176.79 168.33 166.67 167.42 172.04 170.5 164
+disk-read-1m-scattered (us)
+  bloodvm      median 272.17    p95 288.08    runs 288.08 271.62 271.21 281.54 269.71 272.17 273.71
+  other        median 195.88    p95 210.83    runs 210.83 196.38 193.96 195.88 200.21 195.75 194.88
+disk-read-1m-scattered p95 (us)
+  bloodvm      median 319.54    p95 333.75    runs 333.75 316.58 316.08 328.58 319.54 319.21 323.83
+  other        median 244.71    p95 258.67    runs 258.67 245.71 242.17 245.75 244.71 244.62 237.79
+vsock-first-ping (us)
+  bloodvm      median 407.54    p95 445.54    runs 311.17 421.17 445.54 365.58 407.54 416.54 313.79
+  other        median 281.71    p95 293.21    runs 217.25 293.21 286 281.71 261.46 223.79 290.21
+vsock-first-ping p95 (us)
+  bloodvm      median 636.58    p95 681.67    runs 370.62 644.04 672.17 613.83 636.58 681.67 389.08
+  other        median 413.42    p95 456.54    runs 242.92 440.17 413.42 394.92 456.54 266.38 434.54
+vsock-ping (us)
+  bloodvm      median 149.54    p95 188.04    runs 136.08 131.54 149.54 174.17 160.62 131.58 188.04
+  other        median 104.42    p95 111.75    runs 111.75 104.42 104.08 104.17 104.12 108.46 108.96
+vsock-ping p95 (us)
+  bloodvm      median 213.58    p95 228.92    runs 214.46 172.71 199.17 218.62 213.58 173.71 228.92
+  other        median 143.29    p95 160.17    runs 160.17 143.29 142.71 142.67 142.04 152.17 146.58
+vsock-connect (us)
+  bloodvm      median 220.92    p95 342.12    runs 215.5 220.54 220.71 244.67 220.92 220.92 342.12
+  other        median 176.58    p95 189.54    runs 189.54 179.5 174.08 172.58 174.71 176.58 182.75
+vsock-connect p95 (us)
+  bloodvm      median 273.33    p95 399.08    runs 273.33 276.08 271.46 358.29 272.67 272.88 399.08
+  other        median 226.04    p95 285.67    runs 253.62 285.67 220.79 222.5 220.62 226.04 227.62
+vsock-connect-in (us)
+  bloodvm      median 259.92    p95 430.62    runs 430.62 259.92 258.46 280.29 374.5 250.88 234.12
+  other        median 231.71    p95 270.5     runs 231.71 200.79 243.5 195.71 270.5 205.58 233.21
+vsock-connect-in p95 (us)
+  bloodvm      median 416.88    p95 498.12    runs 498.12 412.08 416.67 434.79 436.21 416.88 292.33
+  other        median 308.96    p95 381.58    runs 381.58 269.58 323.83 276.62 354.33 286.67 308.96
+net-ping (us)
+  bloodvm      median 114.04    p95 119.46    runs 117.29 111.75 114.04 119.46 115.17 112.54 112.25
+  other        median 66.79     p95 102.58    runs 75.04 66.75 102.58 65.08 100.92 66.79 65.54
+net-ping p95 (us)
+  bloodvm      median 151.46    p95 157.29    runs 157.29 147.96 151.46 157.25 152.88 148 148.21
+  other        median 124.21    p95 131.58    runs 131.58 123.54 126.04 119.21 125.42 124.21 119.96
+net-send (frames/s)
+  bloodvm      median 1.61113e+06 p5  1.45165e+06 runs 1.45165e+06 1.63737e+06 1.51492e+06 1.60011e+06 1.65049e+06 1.64903e+06 1.61113e+06
+  other        median 1.97844e+06 p5  1.80527e+06 runs 1.80527e+06 1.97844e+06 2.05676e+06 2.05574e+06 2.07038e+06 1.9066e+06 1.95418e+06
+net-receive (frames/s)
+  bloodvm      median 1.46423e+06 p5  1.32911e+06 runs 1.32911e+06 1.46423e+06 1.4268e+06 1.60719e+06 1.4652e+06 1.41722e+06 1.53683e+06
+  other        median 1.77646e+06 p5  1.50144e+06 runs 1.50144e+06 1.69493e+06 1.79144e+06 1.77646e+06 1.81753e+06 1.78376e+06 1.72621e+06
+[  100.335359] reboot: Power down
+[1 bloodvm] bloodvm: guest started after 11134 us
+[1 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7131 ms
+[1 other] bloodvm: guest started after 5134 us
+[1 other] bloodvm: guest stopped (Stop.Reset) after 7159 ms
+[2 bloodvm] bloodvm: guest started after 5247 us
+[2 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7118 ms
+[2 other] bloodvm: guest started after 4836 us
+[2 other] bloodvm: guest stopped (Stop.Reset) after 7145 ms
+[3 bloodvm] bloodvm: guest started after 3418 us
+[3 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7118 ms
+[3 other] bloodvm: guest started after 1689 us
+[3 other] bloodvm: guest stopped (Stop.Reset) after 7134 ms
+[4 bloodvm] bloodvm: guest started after 3486 us
+[4 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7096 ms
+[4 other] bloodvm: guest started after 2040 us
+[4 other] bloodvm: guest stopped (Stop.Reset) after 7124 ms
+[5 bloodvm] bloodvm: guest started after 3423 us
+[5 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7121 ms
+[5 other] bloodvm: guest started after 1916 us
+[5 other] bloodvm: guest stopped (Stop.Reset) after 7125 ms
+[6 bloodvm] bloodvm: guest started after 4745 us
+[6 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7133 ms
+[6 other] bloodvm: guest started after 1735 us
+[6 other] bloodvm: guest stopped (Stop.Reset) after 7132 ms
+[7 bloodvm] bloodvm: guest started after 3519 us
+[7 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7094 ms
+[7 other] bloodvm: guest started after 1560 us
+[7 other] bloodvm: guest stopped (Stop.Reset) after 7128 ms
+
+median of medians                      bloodvm        other
+disk-read-4k               us           119.62        94.42  0.79x as fast
+disk-read-4k p95           us           156.83          126  0.80x as fast
+disk-write-4k              us           119.04        96.67  0.81x as fast
+disk-write-4k p95          us           155.46       126.71  0.82x as fast
+disk-read-4k-q32           iops         166012       215472  0.77x as fast
+disk-write-4k-q32          iops         168091       212113  0.79x as fast
+disk-read-1m               us           148.21       130.38  0.88x as fast
+disk-read-1m p95           us           184.54       168.33  0.91x as fast
+disk-read-1m-scattered     us           272.17       195.88  0.72x as fast
+disk-read-1m-scattered p95 us           319.54       244.71  0.77x as fast
+vsock-first-ping           us           407.54       281.71  0.69x as fast
+vsock-first-ping p95       us           636.58       413.42  0.65x as fast
+vsock-ping                 us           149.54       104.42  0.70x as fast
+vsock-ping p95             us           213.58       143.29  0.67x as fast
+vsock-connect              us           220.92       176.58  0.80x as fast
+vsock-connect p95          us           273.33       226.04  0.83x as fast
+vsock-connect-in           us           259.92       231.71  0.89x as fast
+vsock-connect-in p95       us           416.88       308.96  0.74x as fast
+net-ping                   us           114.04        66.79  0.59x as fast
+net-ping p95               us           151.46       124.21  0.82x as fast
+net-send                   frames/s  1.61113e+06  1.97844e+06  0.81x as fast
+net-receive                frames/s  1.46423e+06  1.77646e+06  0.82x as fast
+complete

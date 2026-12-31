@@ -117,4 +117,5 @@ S
 tools/nested/run.sh "$work/script" 110 guest/test-initrd="$work/initrd" guest/tun.ko="$work/tun.ko" guest/metadata.json="$work/metadata.json" \
   guest/api-client=tests/guest/api-client > "$work/out"
 [ $# = 0 ] || cp "$work/out" "$1"
+right_bus "$work/out" || { echo "wrong bus"; echo FAIL; exit 1; }
 python3 -I tests/mmds.py "$work/out"

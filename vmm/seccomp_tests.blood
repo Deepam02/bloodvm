@@ -249,3 +249,15 @@ priv fn unreadable(text: str) -> str {
         ProgramsError.TooLong { category } => "too long $category"
     }
 }
+
+test "only a guest with PCI devices needs calls for messages and moving doorbells" {
+    for arch in [Arch.X86_64, .Aarch64] {
+        assert default_programs(arch, true)?.vcpu.len() > default_programs(arch, false)?.vcpu.len()
+        let (main, vcpu) = (vmm_filter(arch), vcpu_filter(arch))
+        for request in [KVM_SIGNAL_MSI, KVM_IOEVENTFD] { for f in [main.clone(), vcpu.clone()] { assert verdict(f, arch, "ioctl", [3, request, 0, 0, 0, 0])? == TRAP } }
+        main.allow_messages()
+        vcpu.allow_moving_doorbells()
+        assert verdict(main, arch, "ioctl", [3, KVM_SIGNAL_MSI, 0, 0, 0, 0])? == ALLOW
+        assert verdict(vcpu, arch, "ioctl", [3, KVM_IOEVENTFD, 0, 0, 0, 0])? == ALLOW
+    }
+}

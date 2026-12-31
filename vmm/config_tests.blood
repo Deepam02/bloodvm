@@ -2,7 +2,7 @@ namespace vmm.config
 
 priv fn drive(id: str, root: bool) -> Drive { Drive { drive_id: id.clone(), is_root_device: root, path_on_host: .Some("/x") } }
 
-priv fn refusal(m: MachineUpdate) -> str { match try (Machine {}).update(m) { .Ok(_) => "", .Err(e) => e.why.clone() } }
+priv fn refusal(m: MachineUpdate) -> str { match try (Machine {}).update(m, false) { .Ok(_) => "", .Err(e) => e.why.clone() } }
 
 test "a file needs only drives, even if none" {
     assert (try std.json.decode<Config>("{}")) is .Err(std.json.Bad { field: .Some("drives"), found: .Missing, .. })
@@ -59,13 +59,14 @@ test "machine limits" {
     assert refusal(MachineUpdate { mem_size_mib: .Some(18446744073709551615) }).starts_with("Machine config error: The memory size")
     // One vCPU may have SMT on x86-64: Firecracker allows it, too.
     assert refusal(MachineUpdate { smt: .Some(true) }) == (if std.os.host_cpu() is .X86_64 { "" } else { "Machine config error: Enabling simultaneous multithreading is not supported on aarch64." })
-    assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(31) }).starts_with("Machine config error: PCIe")
-    assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(32) }) == "Machine config error: The number of PCIe hot-plug ports must be at most 31."
+    assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(1) }).starts_with("Machine config error: PCIe")
+    assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(32) }).ends_with("must be at most 31.")
+    assert (Machine {}).update(MachineUpdate { pcie_hotplug_ports: .Some(31) }, true)?.pcie_hotplug_ports == 31
     for pages in [HugePages.Huge2M, .Transparent] {
         assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(255) }).contains("page size")
         assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(256) }) == ""
     }
-    let kept = (Machine { vcpu_count: 4 }).update(MachineUpdate { mem_size_mib: .Some(256) })?
+    let kept = (Machine { vcpu_count: 4 }).update(MachineUpdate { mem_size_mib: .Some(256) }, false)?
     assert kept == Machine { vcpu_count: 4, mem_size_mib: 256 }
 }
 

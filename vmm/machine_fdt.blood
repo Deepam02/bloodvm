@@ -18,6 +18,8 @@ pub struct Machine {
     pub initrd: Option<(u64, u64)> = .None
     pub serial: bool = true
     pub virtio: u32 = 0
+    /// The number of the last PCI bus, if there are any.
+    pub last_bus: Option<u8> = .None
     pub seed: [u8; 64]
     /// The guest starts at EL2, where HVC would call the guest itself.
     pub nested: bool = false
@@ -67,6 +69,7 @@ pub fn describe(m: Machine) -> Vec<u8> {
             w.cells("#size-cells", [2])
             w.empty("ranges")
             w.cells("interrupts", [PPI, 9, LEVEL])
+            if m.last_bus.is_some() { message_controller(mut w) }
         }
         w.node("timer") { mut w =>
             w.text("compatible", ["arm,armv8-timer"])
@@ -94,6 +97,7 @@ pub fn describe(m: Machine) -> Vec<u8> {
             }
         }
         platform(mut w)
+        if m.last_bus is .Some(last) { pci_bus(mut w, last) }
         for i in 0..m.virtio {
             let at = vmm.layout.VIRTIO_START + i.to_u64() * vmm.layout.MMIO_SLOT
             w.node("virtio_mmio@${hex(at)}") { mut w =>

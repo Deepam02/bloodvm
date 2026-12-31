@@ -1,0 +1,31 @@
+/// What every PCI function here has: configuration space, one block of
+/// registers in guest memory, and interrupts that are messages.
+namespace vmm.pci
+
+/// Configuration space counts as registers from here on, past what a guest sees
+/// of them, so that whoever serves a function serves its space too.
+pub const SPACE: u64 = 1 << 20
+
+pub struct Function {
+    pub space: Space
+    pub msix: Msix
+    /// Where the MSI-X capability is.
+    msix_at: u64 = 0
+}
+
+pub fn Function.new(move space: Space, vectors: u64, at: Address) -> Function {
+    Function { space, msix: Msix.new(vectors, at.sender()) }
+}
+
+/// Ends the list of capabilities with the interrupts', whose tables are at
+/// `table` and `pending` among the registers.
+pub fn Function.add_msix(mut f: Function, table: u32, pending: u32) {
+    f.msix_at = f.space.add_capability(MSIX_CAPABILITY, f.msix.capability(table, pending))
+    f.space.allow(f.msix_at, Msix.control_mask())
+}
+
+/// Stores to configuration space.
+pub fn Function.store(mut f: Function, at: u64, size: u8, value: u64) needs { vmm.Irq } {
+    f.space.store(at, size, value)
+    if at / 4 == f.msix_at / 4 { f.msix.control(f.space.word(f.msix_at)) }
+}

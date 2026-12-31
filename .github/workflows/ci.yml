@@ -27,7 +27,7 @@ jobs:
       - name: Download guests
         run: tools/fetch-x86.sh
       - name: Boot guests
-        run: tests/ci.sh terminal kvm net seccomp jailer mmds
+        run: tests/ci.sh terminal kvm net seccomp jailer mmds kvm-pci net-pci mmds-pci
       - name: Snapshots
         run: tests/ci.sh snapshot
       - name: The README's quickstart

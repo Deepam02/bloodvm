@@ -1,0 +1,88 @@
+/// The board's virtio devices behind PCI instead of virtio-mmio.
+namespace bloodvm
+
+/// The ports through which x86 guests reach the first 256 bytes of each
+/// configuration space, as port accesses are reported.
+const CONFIG_PORTS: u64 = vmm.x86.PORTS + vmm.x86.PCI_ADDRESS
+const CONFIG_DATA: u64 = 4
+
+/// Moves the devices, all of which must be there, from virtio-mmio to a PCI
+/// bus, and adds `ports` root ports.
+pub fn Board.put_on_bus(mut b: Board, ports: u64) fails { BootError } {
+    let devices = b.slots.len()
+    for index in 0..ports {
+        b.slots.push(.Port { index })
+        b.agenda.add_slot()
+    }
+    // Firecracker's words.
+    if b.slots.len() > vmm.pci.MAX_DEVICES { fail BootError.BadConfig { why: "Could not attach device: Error attach PCI device: PCI bus error: Could not find an available device slot on the PCI bus." } }
+    for i in 0..devices {
+        let (address, registers) = std.sync.Shared.with_mutex(b.bus) { mut bus => bus.add() }
+        match b.slots[i] {
+            .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p => p.device.put_on_bus(address, registers) }
+            .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p => p.device.put_on_bus(address, registers) }
+            .Rng => std.sync.Shared.with_mutex(b.rng) { mut p => p.device.put_on_bus(address, registers) }
+            .Vsock { index } => std.sync.Shared.with_mutex(b.vsocks[index]) { mut p => p.device.put_on_bus(address, registers) }
+            .Memory { slot: .Balloon } => std.sync.Shared.with_mutex(b.memory.balloons[0]) { mut p => p.device.put_on_bus(address, registers) }
+            .Memory { slot: .Hotplug } => std.sync.Shared.with_mutex(b.memory.hotplugs[0]) { mut p => p.device.put_on_bus(address, registers) }
+            .Memory { slot: .Pmem { index } } => std.sync.Shared.with_mutex(b.memory.pmems[index]) { mut p => p.device.put_on_bus(address, registers) }
+            .Port { .. } => {}
+        }
+    }
+    for _ in 0..ports { std.sync.Shared.with_mutex(b.bus) { mut bus => bus.add_port() } }
+}
+
+/// Which register in configuration space the guest reaches at `at`, if any.
+fn Board.space_at(b: Board, at: u64) -> Option<vmm.pci.Address> {
+    if !b.pci { return .None }
+    if at >= b.places.pci_config && at < b.places.pci_config + vmm.layout.PCI_CONFIG_USED { return .Some(vmm.pci.Address.in_window(at - b.places.pci_config)) }
+    if at >= CONFIG_PORTS + CONFIG_DATA && at < CONFIG_PORTS + 2 * CONFIG_DATA {
+        let select = std.sync.Shared.with_mutex(b.bus) { mut bus => bus.select }
+        return vmm.pci.Address.selected(select, at - CONFIG_PORTS - CONFIG_DATA)
+    }
+    .None
+}
+
+/// Whether `at` is the port that selects what the next one reaches.
+fn Board.selects(b: Board, at: u64) -> bool { b.pci && at >= CONFIG_PORTS && at < CONFIG_PORTS + CONFIG_DATA }
+
+fn Board.load_space(b: Board, a: vmm.pci.Address, size: u8) -> u64 {
+    if a.bus != 0 || a.function != 0 || a.device > b.slots.len() { return vmm.pci.NOBODY }
+    if a.device == 0 { return std.sync.Shared.with_mutex(b.bus) { mut bus => bus.bridge.load(a.register, size) } }
+    b.load_slot(b.slots[a.device - 1], vmm.pci.SPACE + a.register, size)
+}
+
+fn Board.store_space(b: Board, a: vmm.pci.Address, size: u8, value: u64) needs { DeviceHost } {
+    if a.bus != 0 || a.function != 0 || a.device > b.slots.len() { return }
+    if a.device == 0 { return std.sync.Shared.with_mutex(b.bus) { mut bus => bus.bridge.store(a.register, size, value) } }
+    let slot = b.slots[a.device - 1]
+    b.store_slot(slot, vmm.pci.SPACE + a.register, size, value)
+    if a.register / 4 != vmm.pci.COMMAND / 4 { return }
+    let words = [b.load_slot(slot, vmm.pci.SPACE + at, 4) for at in [vmm.pci.COMMAND, vmm.pci.BAR, vmm.pci.BAR + 4]]
+    b.move_registers(a.device - 1, vmm.pci.wanted(words[0], words[1], words[2]))
+}
+
+/// Puts a device's registers where the guest wants them, or nowhere while it has
+/// them turned off. An address that can't be counts as nowhere.
+priv fn Board.move_registers(b: Board, index: u64, to: Option<u64>) needs { vmm.Bells } {
+    std.sync.Shared.with_mutex(b.bus) { mut bus =>
+        let from = bus.registers(index)
+        if from != to {
+            if from is .Some(at) { let _ = b.bind_bells(index, at, false) }
+            if bus.place(index, to) && to is .Some(at) && !b.bind_bells(index, at, true) { let _ = bus.place(index, .None) }
+        }
+    }
+}
+
+/// Has the kernel listen for a network device's notifications while its
+/// registers are at `at`. Returns whether it could.
+priv fn Board.bind_bells(b: Board, index: u64, at: u64, on: bool) -> bool needs { vmm.Bells } {
+    let .Net { index: net } = b.slots[index] else { return true }
+    for queue in [vmm.net.RX, vmm.net.TX] {
+        if !vmm.Bells.bind(b.doorbells[net], at + vmm.virtio.notify_at(queue), on) && on {
+            for bound in 0..queue { let _ = vmm.Bells.bind(b.doorbells[net], at + vmm.virtio.notify_at(bound), false) }
+            return false
+        }
+    }
+    true
+}

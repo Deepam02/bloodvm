@@ -1,0 +1,31 @@
+/// The PCI bus in ACPI.
+namespace vmm.x86
+
+priv fn pci_bus(mut a: Aml, last_bus: u8) {
+    a.device("_SB_.PC00") { mut a =>
+        a.name("_HID")
+        a.eisa_id("PNP0A08")
+        a.name("_CID")
+        a.eisa_id("PNP0A03")
+        a.name("_ADR")
+        a.zero()
+        a.name("_SEG")
+        a.zero()
+        a.name("_UID")
+        a.zero()
+        a.name("_CCA")
+        a.one()
+        // The guest may control all the features it asks for in argument 3.
+        a.method("_OSC", 4, false) { mut a => a.return_argument(3) }
+        a.resources() { mut a =>
+            let memory = vmm.Places.x86().pci_memory()
+            a.buses(0, last_bus.to_u16())
+            a.ports(PCI_ADDRESS.to_u16(), 8)
+            a.registers(PCI_CONFIG.to_u32(), vmm.layout.PCI_CONFIG_USED.to_u32())
+            a.window32(memory.at.to_u32(), memory.len.to_u32())
+            a.window64(vmm.layout.PCI_MEMORY64, vmm.layout.PCI_MEMORY64_SIZE)
+            a.port_window(0, PCI_ADDRESS.to_u16() - 1)
+            a.port_window(PCI_ADDRESS.to_u16() + 8, 0xffff)
+        }
+    }
+}

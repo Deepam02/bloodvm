@@ -17,7 +17,7 @@ priv fn ring(q: u64) -> u64 { RINGS + q * 0x3000 }
 
 /// Accepts the features in `accept` and makes `d` ready to use. Returns what
 /// the last store asked for.
-pub fn start(mut d: vmm.virtio.Device, accept: u64) -> vmm.virtio.Event {
+pub fn start(mut d: vmm.virtio.Device, accept: u64) -> vmm.virtio.Event needs { vmm.Irq } {
     let _ = d.store(0x70, 4, 3)
     for page in 0..2u64 {
         let _ = d.store(0x24, 4, page)

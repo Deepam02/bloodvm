@@ -81,12 +81,13 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let board = Board.new(host_places(), control.meters, control.console, control.boot_timer)?
     defer board.release()
     defer board.close_files()
+    board.pci = control.pci
     let args = (boot.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
     let extras = Extras.new(c.machine.track_dirty_pages)
     defer extras.unmap()
 
     // There is no PCI bus to look for.
-    args = vmm.x86.with_arg(args, "pci=off")
+    if !control.pci { args = vmm.x86.with_arg(args, "pci=off") }
     args = vmm.x86.with_arg(args, board.attach(c, control.opened, mut extras)?.trim())
     if !x86 && args.contains("console=") { args = vmm.x86.with_arg(args, vmm.layout.EARLY_CONSOLE) }
     // The guest would never see what comes after a NUL, such as its root device.
@@ -96,7 +97,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let seed: [u8; 64] = [0; 64]
     let random = std.sys.Random.bytes(64)?
     for i in 0..64 { seed[i] = random[i] }
-    let vm = host.Hypervisor.create_vm(host.VmConfig { blank: std.mem.replace(mut control.blank, .None), ram: all_ram, cpus, smt: c.machine.smt, nested, track_dirty: c.machine.track_dirty_pages })?
+    let vm = host.Hypervisor.create_vm(host.VmConfig { blank: std.mem.replace(mut control.blank, .None), ram: all_ram, cpus, smt: c.machine.smt, nested, track_dirty: c.machine.track_dirty_pages, messages: control.pci })?
     let panel = host.Panel.none()
     defer panel.close()
     defer host.Hypervisor.close_vm(vm)
@@ -106,18 +107,21 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     extras.show(vm)?
     let memory = extras.with(all_ram)
     board.connect_doorbells(vm)?
-    panel = host.Panel.open(vm, board.places, board.slots.len())?
+    // The virtio-mmio slots in use.
+    let slots = if control.pci { 0 } else { board.slots.len() }
+    panel = host.Panel.open(vm, board.places, slots)?
     let generation = std.sys.Random.bytes(vmm.generation.ID_SIZE)?
-    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory) } {
+    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory), vmm.Bells.Vm(vm) } {
         let context = match x86_kernel {
             .Some(k) => {
                 entry = k.entry
                 vmm.generation.publish(generation, vmm.x86.SYSTEM_END)?
-                let devices = vmm.x86.AcpiDevices.after(board.slots.len())
+                let devices = vmm.x86.AcpiDevices.after(slots)
+                if control.pci { devices.last_bus = .Some(c.machine.pcie_hotplug_ports) }
                 describe_x86(vmm.x86.Machine { cpus, ram_size, command_line: args, initrd, devices }, k)?
             }
             .None => {
-                vmm.Ram.write(fdt_at, vmm.fdt.describe(vmm.fdt.Machine { cpus, ram_size, bootargs: args, initrd, virtio: board.slots.len().to_u32(), seed, nested, caches }))?
+                vmm.Ram.write(fdt_at, vmm.fdt.describe(vmm.fdt.Machine { cpus, ram_size, bootargs: args, initrd, virtio: slots.to_u32(), last_bus: if control.pci { .Some(c.machine.pcie_hotplug_ports) } else { .None }, seed, nested, caches }))?
                 vmm.generation.publish(generation, vmm.generation.SYSTEM_END)?
                 fdt_at
             }
@@ -177,7 +181,7 @@ pub fn Board.attach(mut b: Board, c: vmm.config.Config, o: Opened, mut extras: E
     if c.vsock is .Some(v) { b.add_vsock(vmm.vsock.Vsock.new(v.guest_cid, v.uds_path.clone(), o.hub()?)) }
     if c.entropy is .Some(e) { b.add_rng(vmm.RateLimiter.new(e.rate_limiter, std.perf.now_ns())) }
     if c.memory_hotplug is .Some(h) { b.add_hotplug(h, hotplug_at) }
-    if b.places.lacks(b.slots.len()) is .Some(why) { fail BootError.BadConfig { why } }
+    if b.pci { b.put_on_bus(c.machine.pcie_hotplug_ports.to_u64())? } else if b.places.lacks(b.slots.len()) is .Some(why) { fail BootError.BadConfig { why } }
     args
 }
 

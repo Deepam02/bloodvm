@@ -1,0 +1,165 @@
+/// The same device behind PCI: a function whose registers say what virtio-mmio's
+/// do, at other places (virtio 1.2, section 4.1). Offsets and sizes are
+/// Firecracker's, so a guest sees the same device under either monitor.
+namespace vmm.virtio
+
+// The device's registers, as offsets in its one block.
+const COMMON_SIZE: u64 = 56
+const ISR: u64 = 0x2000
+const DEVICE_CONFIG: u64 = 0x4000
+const NOTIFY_AREA: u64 = 0x6000
+const AREA_SIZE: u64 = 0x1000
+const MSIX_TABLE: u64 = 0x8000
+const MSIX_PENDING: u64 = 0x4_8000
+const MSIX_PENDING_SIZE: u64 = 0x800
+/// How far apart the queues' places for notifications are.
+const NOTIFY_STEP: u64 = 4
+/// How much address space a device takes, and how its address is aligned.
+pub const PCI_SIZE: u64 = 0x8_0000
+
+// Registers in the common configuration without a counterpart in virtio-mmio.
+const CONFIG_VECTOR: u64 = 0x10
+const QUEUE_VECTOR: u64 = 0x1a
+/// Events that interrupt nobody.
+const NO_VECTOR: u16 = 0xffff
+const VIRTIO: u16 = 0x1af4
+
+/// Registers in the common configuration that drivers store to, their size, and
+/// virtio-mmio's register that means the same.
+const SAME: [(u64, u8, u64); 13] = [
+    (0x00, 4, 0x014), (0x08, 4, 0x024), (0x0c, 4, 0x020), (0x14, 1, 0x070), (0x16, 2, 0x030)
+    (0x18, 2, 0x038), (0x1c, 2, 0x044)
+    (0x20, 4, 0x080), (0x24, 4, 0x084), (0x28, 4, 0x090), (0x2c, 4, 0x094), (0x30, 4, 0x0a0), (0x34, 4, 0x0a4)
+]
+
+/// What a device behind PCI has besides the state all virtio devices share.
+pub struct Transport {
+    pub function: vmm.pci.Function
+    config_vector: u16 = NO_VECTOR
+    queue_vectors: Vec<u16>
+    /// The capability that reaches the registers through configuration space.
+    window: u64 = 0
+}
+
+/// Moves a new device from virtio-mmio to `at` on the PCI bus, with its
+/// registers at `registers`.
+pub fn Device.put_on_bus(mut d: Device, at: vmm.pci.Address, registers: u64) {
+    let device = (0x1040 + d.kind).to_u16()
+    let class: u32 = match d.kind { ID_NET => 0x02_0000, ID_BLOCK => 0x01_8000, _ => 0xff_ff00 }
+    let space = vmm.pci.Space.new(vmm.pci.Identity { vendor: VIRTIO, device, class, revision: 1 })
+    space.set(0x2c, VIRTIO.to_u32() | device.to_u32() << 16)
+    space.set_bar(registers, PCI_SIZE)
+    // Each says what it is, in which block of registers, and where there.
+    let _ = space.add_capability(vmm.pci.VENDOR_CAPABILITY, structure(1, 0, COMMON_SIZE, []))
+    let _ = space.add_capability(vmm.pci.VENDOR_CAPABILITY, structure(3, ISR, 1, []))
+    let _ = space.add_capability(vmm.pci.VENDOR_CAPABILITY, structure(4, DEVICE_CONFIG, AREA_SIZE, []))
+    let _ = space.add_capability(vmm.pci.VENDOR_CAPABILITY, structure(2, NOTIFY_AREA, AREA_SIZE, [NOTIFY_STEP.to_u8(), 0, 0, 0]))
+    let window = space.add_capability(vmm.pci.VENDOR_CAPABILITY, structure(5, 0, 0, [0, 0, 0, 0]))
+    space.allow(window + 4, 0xff)
+    space.allow(window + 8, 0xffff_ffff)
+    space.allow(window + 12, 0xffff_ffff)
+    // One interrupt vector per queue and one for the configuration.
+    let function = vmm.pci.Function.new(space, d.queues.len() + 1, at)
+    function.add_msix(MSIX_TABLE.to_u32(), MSIX_PENDING.to_u32())
+    d.pci = [Transport { function, queue_vectors: [NO_VECTOR for _ in d.queues], window }]
+}
+
+/// The body of a virtio capability (virtio 1.2, 4.1.4).
+priv fn structure(kind: u8, at: u64, len: u64, more: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([(16 + more.len()).to_u8(), kind, 0, 0, 0, 0])
+    out.push_u32_le(at.to_u32())
+    out.push_u32_le(len.to_u32())
+    out.push_bytes(more)
+    out.into_vec()
+}
+
+/// Where a store tells of new buffers on `queue`.
+pub fn notify_at(queue: u64) -> u64 { NOTIFY_AREA + queue * NOTIFY_STEP }
+
+/// The register that a guest reaches at `at` in configuration space, and how
+/// many bytes of it, if this is the window for guests that can't map registers.
+priv fn Transport.through_window(t: Transport, at: u64) -> Option<(u64, u8)> {
+    if at / 4 != (t.window + 16) / 4 { return .None }
+    let len = t.function.space.word(t.window + 12)
+    // The window can't show itself.
+    let register = std.num.min(t.function.space.word(t.window + 8).to_u64(), PCI_SIZE - 1)
+    .Some((register, if len == 1 || len == 2 || len == 4 { len.to_u8() } else { 0 }))
+}
+
+priv fn Device.load_space(d: Device, at: u64, size: u8) -> u64 {
+    if d.pci[0].through_window(at) is .Some((register, len)) { return vmm.pci.pick((d.load_function(register, len) & 0xffff_ffff).to_u32(), at % 4, size) }
+    d.pci[0].function.space.load(at, size)
+}
+
+priv fn Device.store_space(mut d: Device, at: u64, size: u8, value: u64) -> Event needs { vmm.Irq } {
+    if d.pci[0].through_window(at) is .Some((register, len)) { return d.store_function(register, len, value & (1u64 << (len.to_u32() * 8)) - 1) }
+    d.pci[0].function.store(at, size, value)
+    .Nothing
+}
+
+/// Handles a load of `size` bytes at register `at`.
+fn Device.load_function(d: Device, at: u64, size: u8) -> u64 {
+    if at < COMMON_SIZE { return d.load_common(at, size) }
+    if at >= DEVICE_CONFIG && at < DEVICE_CONFIG + AREA_SIZE { return d.load_config(at - DEVICE_CONFIG, size.to_u64()) }
+    if at >= MSIX_TABLE && at < MSIX_PENDING { return d.pci[0].function.msix.load(at - MSIX_TABLE, size) }
+    if at >= MSIX_PENDING && at < MSIX_PENDING + MSIX_PENDING_SIZE { return d.pci[0].function.msix.load_pending(at - MSIX_PENDING, size) }
+    if at >= vmm.pci.SPACE { return d.load_space(at - vmm.pci.SPACE, size) }
+    // Without interrupt lines there is no reason to tell in the ISR register.
+    0
+}
+
+priv fn Device.load_common(d: Device, at: u64, size: u8) -> u64 {
+    let queue = d.current()
+    match (at, size) {
+        (0x00, 4) => d.offered_page.to_u64()
+        (0x04, 4) => d.offered()
+        (0x08, 4) => d.acked_page.to_u64()
+        (CONFIG_VECTOR, 2) => d.pci[0].config_vector.to_u64()
+        (0x12, 2) => d.queues.len()
+        (0x14, 1) => d.status.to_u64()
+        (0x15, 1) => d.generation.to_u64() & 0xff
+        (0x16, 2) => d.selected.to_u64()
+        (0x18, 2) => match queue { .Some(i) => d.queues[i].size.to_u64(), .None => 0 }
+        (QUEUE_VECTOR, 2) => match queue { .Some(i) => d.pci[0].queue_vectors[i].to_u64(), .None => NO_VECTOR.to_u64() }
+        (0x1c, 2) => match queue { .Some(i) => if d.queues[i].ready { 1 } else { 0 }, .None => 0 }
+        // Which step of the area for notifications is this queue's.
+        (0x1e, 2) => d.selected.to_u64()
+        (0x20, 4) => match queue { .Some(i) => d.queues[i].desc & 0xffff_ffff, .None => 0 }
+        (0x24, 4) => match queue { .Some(i) => d.queues[i].desc >> 32, .None => 0 }
+        (0x28, 4) => match queue { .Some(i) => d.queues[i].avail & 0xffff_ffff, .None => 0 }
+        (0x2c, 4) => match queue { .Some(i) => d.queues[i].avail >> 32, .None => 0 }
+        (0x30, 4) => match queue { .Some(i) => d.queues[i].used & 0xffff_ffff, .None => 0 }
+        (0x34, 4) => match queue { .Some(i) => d.queues[i].used >> 32, .None => 0 }
+        _ => 0
+    }
+}
+
+/// Handles a store of `size` bytes at register `at`.
+fn Device.store_function(mut d: Device, at: u64, size: u8, value: u64) -> Event needs { vmm.Irq } {
+    if at < COMMON_SIZE {
+        for (place, width, twin) in SAME { if at == place && size == width { return d.store_register(twin, value) } }
+        let vector = if value < d.pci[0].function.msix.vectors() { value.to_u16() } else { NO_VECTOR }
+        if at == CONFIG_VECTOR && size == 2 { d.pci[0].config_vector = vector }
+        if at == QUEUE_VECTOR && size == 2 { if d.current() is .Some(i) { d.pci[0].queue_vectors[i] = vector } }
+        return .Nothing
+    }
+    if at >= DEVICE_CONFIG && at < DEVICE_CONFIG + AREA_SIZE { return .Config { at: at - DEVICE_CONFIG, size, value } }
+    if at >= NOTIFY_AREA && at < NOTIFY_AREA + AREA_SIZE { return d.store_register(NOTIFY, (at - NOTIFY_AREA) / NOTIFY_STEP) }
+    if at >= MSIX_TABLE && at < MSIX_PENDING { d.pci[0].function.msix.store(at - MSIX_TABLE, size, value) }
+    if at >= vmm.pci.SPACE { return d.store_space(at - vmm.pci.SPACE, size, value) }
+    .Nothing
+}
+
+/// Interrupts the driver about `queue` or, without one, the configuration.
+fn Transport.signal(mut t: Transport, queue: Option<u64>) needs { vmm.Irq } {
+    let vector = match queue { .Some(i) => t.queue_vectors[i], .None => t.config_vector }
+    if vector != NO_VECTOR { t.function.msix.raise(vector.to_u64()) }
+}
+
+/// A reset device interrupts nobody. The vectors themselves are the function's
+/// and stay as they are.
+fn Transport.reset(mut t: Transport) {
+    t.config_vector = NO_VECTOR
+    for i in 0..t.queue_vectors.len() { t.queue_vectors[i] = NO_VECTOR }
+}

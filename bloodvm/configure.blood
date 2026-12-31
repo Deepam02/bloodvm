@@ -4,8 +4,8 @@ namespace bloodvm
 pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { ControlHost } fails { vmm.api.Refused } {
     if c.tell(a) is .Some(json) { return json.clone() }
     match a {
-        .SetMachine { update } => c.set_machine((vmm.config.Machine { cpu_template: c.config.machine.cpu_template }).update(update)?, update)?
-        .PatchMachine { update } => c.set_machine(c.config.machine.update(update)?, update)?
+        .SetMachine { update } => c.set_machine((vmm.config.Machine { cpu_template: c.config.machine.cpu_template }).update(update, c.pci)?, update)?
+        .PatchMachine { update } => c.set_machine(c.config.machine.update(update, c.pci)?, update)?
         .SetCpuConfig { template } => c.set_template(template.clone())
         .SetBootSource { source } => c.set_boot_source(source)?
         .SetDrive { drive } => c.set_drive(drive)?

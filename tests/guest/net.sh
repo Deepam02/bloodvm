@@ -17,6 +17,8 @@ download() { nc "$peer" 5002 < /dev/null > /down; }
 
 check net-mac test "$(cat /sys/class/net/eth0/address)" = "$(arg t.mac)"
 check net-mtu test "$(cat /sys/class/net/eth0/mtu)" = "$(arg t.mtu)"
+# Every device's registers start out at an odd multiple of 512 KiB in tests/net_config.py.
+[ -z "$(arg t.moved)" ] || check net-moved sh -c 'read -r at _ < /sys/class/net/eth0/device/../resource; [ $((at)) != 0 ] && [ $((at % 0x100000)) = 0 ]'
 echo "net-features $(cat /sys/class/net/eth0/device/features)"
 ip addr add "$(arg t.ip)/24" dev eth0; ip link set eth0 up
 check net-ping ping -c 5 -i 0.1 -W 2 "$peer"

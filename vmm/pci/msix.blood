@@ -1,0 +1,95 @@
+/// Interrupts that are messages: a table of addresses and data, which the guest
+/// fills in, one vector per reason (PCI 3.0, section 6.8.2).
+namespace vmm.pci
+
+const ENTRY_SIZE: u64 = 16
+const VECTOR_MASKED: u32 = 1
+// Bits of the capability's control field.
+const FUNCTION_MASKED: u32 = 1 << 14
+const ENABLED: u32 = 1 << 15
+
+pub struct Msix {
+    /// Four words per vector: address, its upper half, data, control.
+    table: Vec<[u32; 4]>
+    /// Vectors raised while they were masked.
+    pending: Vec<bool>
+    enabled: bool = false
+    masked: bool = false
+    /// The function's `Address.sender`.
+    sender: u32
+}
+
+pub fn Msix.new(vectors: u64, sender: u32) -> Msix {
+    Msix { table: [[0, 0, 0, VECTOR_MASKED] for _ in 0..vectors], pending: [false for _ in 0..vectors], sender }
+}
+
+pub fn Msix.vectors(m: Msix) -> u64 { m.table.len() }
+
+/// The body of the capability that says where the table and the pending bits
+/// are among the function's registers.
+pub fn Msix.capability(m: Msix, table: u32, pending: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_le((m.table.len() - 1).to_u16())
+    out.push_u32_le(table)
+    out.push_u32_le(pending)
+    out.into_vec()
+}
+
+/// The bits of the capability's first word the guest may change.
+pub fn Msix.control_mask() -> u32 { (ENABLED | FUNCTION_MASKED) << 16 }
+
+/// Follows the capability's first `word` after the guest stored there.
+pub fn Msix.control(mut m: Msix, word: u32) needs { vmm.Irq } {
+    m.enabled = word >> 16 & ENABLED != 0
+    m.masked = word >> 16 & FUNCTION_MASKED != 0
+    m.send_pending()
+}
+
+/// Interrupts the guest for reason `vector`, or remembers to.
+pub fn Msix.raise(mut m: Msix, vector: u64) needs { vmm.Irq } {
+    if !m.enabled || vector >= m.table.len() { return }
+    let entry = m.table[vector]
+    if m.masked || entry[3] & VECTOR_MASKED != 0 {
+        m.pending[vector] = true
+    } else {
+        vmm.Irq.message(entry[0].to_u64() | entry[1].to_u64() << 32, entry[2], m.sender)
+    }
+}
+
+priv fn Msix.send_pending(mut m: Msix) needs { vmm.Irq } {
+    if !m.enabled || m.masked { return }
+    for i in 0..m.pending.len() {
+        if m.pending[i] && m.table[i][3] & VECTOR_MASKED == 0 {
+            m.pending[i] = false
+            m.raise(i)
+        }
+    }
+}
+
+/// Loads from the table. Drivers use whole, aligned words, one or two at once.
+pub fn Msix.load(m: Msix, at: u64, size: u8) -> u64 { paired(at, size, { at => if at / ENTRY_SIZE < m.table.len() { m.table[at / ENTRY_SIZE][at % ENTRY_SIZE / 4] } else { 0 } }) }
+
+pub fn Msix.store(mut m: Msix, at: u64, size: u8, value: u64) needs { vmm.Irq } {
+    if !is_whole(at, size) || at / ENTRY_SIZE >= m.table.len() { return }
+    let word = at % ENTRY_SIZE / 4
+    m.table[at / ENTRY_SIZE][word] = (value & 0xffff_ffff).to_u32()
+    if size == 8 { m.table[at / ENTRY_SIZE][word + 1] = (value >> 32).to_u32() }
+    m.send_pending()
+}
+
+/// Loads from the pending bits.
+pub fn Msix.load_pending(m: Msix, at: u64, size: u8) -> u64 {
+    paired(at, size) { at =>
+        let word: u32 = 0
+        for i in 0..32u64 { if at * 8 + i < m.pending.len() && m.pending[at * 8 + i] { word |= 1 << i.to_u32() } }
+        word
+    }
+}
+
+priv fn is_whole(at: u64, size: u8) -> bool { (size == 4 || size == 8) && at % size.to_u64() == 0 }
+
+/// One or two of the words that `word` finds. Any other load is all ones.
+priv fn paired(at: u64, size: u8, word: (u64) -> u32) -> u64 {
+    if !is_whole(at, size) { return NOBODY }
+    word(at).to_u64() | (if size == 8 { word(at + 4).to_u64() << 32 } else { 0 })
+}

@@ -1,0 +1,64 @@
+/// PCIe root ports: empty slots with a bus of their own, into which devices
+/// could be plugged later. They are Firecracker's.
+namespace vmm.pci
+
+pub const PORT_SIZE: u64 = 0x1000
+// Where the interrupt's table and pending bits are among a port's registers.
+const TABLE: u64 = 0
+const PENDING: u64 = 0x800
+
+// Registers in the PCI Express capability (PCIe 4.0, 7.5.3).
+const LINK_CAPABILITIES: u64 = 0x0c
+const SLOT_CAPABILITIES: u64 = 0x14
+const SLOT_CONTROL: u64 = 0x18
+const EXPRESS_SIZE: u64 = 0x3c
+
+/// Version 2 of the capability, on a root port that has a slot.
+const PORT_WITH_SLOT: u16 = 0x0142
+/// One lane of 2.5 GT/s that reports whether something is at its other end.
+const ONE_LANE: u32 = 0x10_0011
+/// Hot-plug with an attention button and a power indicator, both imagined;
+/// the port carries out commands at once. The slot's number goes on top.
+const HOT_PLUG: u32 = 0x4_0051
+const SLOT_NUMBER: u32 = 19
+
+/// The port at `at` that leads to `bus`, with its registers at `registers`.
+pub fn root_port(at: Address, bus: u8, registers: u64) -> Function {
+    let s = Space.new(Identity { vendor: 0x1d0f, device: 0x0200, class: 0x06_0400, revision: 1 })
+    // The header of a bridge.
+    s.set(0x0c, 0x0001_0000)
+    s.allow(0x0c, 0xffff)
+    s.set_bar(registers, PORT_SIZE)
+    // The bus on this side, the one behind, and the last one behind.
+    s.set(0x18, bus.to_u32() << 8 | bus.to_u32() << 16)
+    s.allow(0x18, 0xffff_ffff)
+    // Which ports and memory lie behind: none, as each range ends before it starts.
+    s.set(0x1c, 0x0000_00f0)
+    s.allow(0x1c, 0x0000_f0f0)
+    s.set(0x20, 0x0000_fff0)
+    s.allow(0x20, 0xfff0_fff0)
+    s.set(0x24, 0x0001_fff1)
+    s.allow(0x24, 0xfff0_fff0)
+    s.allow(0x28, 0xffff_ffff)
+    s.allow(0x2c, 0xffff_ffff)
+    s.allow(0x3c, 0xffff_00ff)
+    // Offsets count from the capability's start, two bytes before its body.
+    let body = std.bytes.Bytes.zeroed(EXPRESS_SIZE - 2)
+    body.put_u16_le(0, PORT_WITH_SLOT)
+    body.put_u32_le(LINK_CAPABILITIES - 2, ONE_LANE)
+    body.put_u32_le(SLOT_CAPABILITIES - 2, HOT_PLUG | bus.to_u32() << SLOT_NUMBER)
+    let express = s.add_capability(EXPRESS_CAPABILITY, body.view_of())
+    s.allow(express + SLOT_CONTROL, 0x1fff)
+    let f = Function.new(s, 1, at)
+    f.add_msix(TABLE.to_u32(), PENDING.to_u32())
+    f
+}
+
+/// Loads a port's register, or from configuration space from `SPACE` on.
+pub fn Function.load_port(f: Function, at: u64, size: u8) -> u64 {
+    if at >= SPACE { f.space.load(at - SPACE, size) } else if at >= PENDING { f.msix.load_pending(at - PENDING, size) } else { f.msix.load(at - TABLE, size) }
+}
+
+pub fn Function.store_port(mut f: Function, at: u64, size: u8, value: u64) needs { vmm.Irq } {
+    if at >= SPACE { f.store(at - SPACE, size, value) } else if at < PENDING { f.msix.store(at - TABLE, size, value) }
+}

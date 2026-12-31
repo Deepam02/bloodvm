@@ -16,6 +16,8 @@ set -eu
 cd "$(dirname -- "$0")/.."
 . tools/arch.sh
 rounds=${1:-5}; [ $# -eq 0 ] || shift
+# The exits measured are those of virtio-mmio registers.
+[ -z "${PCI:-}" ] || [ $# -ne 0 ] || set -- disk vsock net
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 tools/cross/clang --target=$ARCH-linux-musl -static -O2 -s tests/guest/io.c -o "$work/io"
 cat > "$work/init" <<'S'

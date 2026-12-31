@@ -1,0 +1,107 @@
+PCI=1 tests/bench-io.sh 7
+disk-read-4k (us)
+  bloodvm      median 99.5      p95 101.67    runs 101.33 97.5 97.21 101.21 94.17 101.67 99.5
+  firecracker  median 97.17     p95 133.92    runs 133.92 95 96.42 97.17 95.58 100.5 126.88
+disk-read-4k p95 (us)
+  bloodvm      median 134.62    p95 162.71    runs 162.71 124.25 130.08 135.58 127.88 134.62 156
+  firecracker  median 138.67    p95 202.21    runs 202.21 132.54 139.71 133.17 132.46 138.67 188.67
+disk-write-4k (us)
+  bloodvm      median 99        p95 126.04    runs 126.04 97.79 95.88 99.79 93.71 103.33 99
+  firecracker  median 98.75     p95 128.83    runs 122.58 94.42 94.92 99.08 95.46 98.75 128.83
+disk-write-4k p95 (us)
+  bloodvm      median 130.04    p95 189.17    runs 189.17 127.75 130.04 129.92 124.42 141.62 155.67
+  firecracker  median 136.79    p95 182.5     runs 171.71 131.12 133.5 136.79 132.58 136.88 182.5
+disk-read-4k-q32 (iops)
+  bloodvm      median 210010    p5  178333    runs 178333 210010 252169 198006 252334 200005 235255
+  firecracker  median 138103    p5  101007    runs 117088 140813 140204 135160 142113 138103 101007
+disk-write-4k-q32 (iops)
+  bloodvm      median 213067    p5  177975    runs 177975 213067 252260 197420 253178 201332 221501
+  firecracker  median 136755    p5  87562     runs 87562 141880 141899 136755 143631 129756 103980
+disk-read-1m (us)
+  bloodvm      median 130.75    p95 160.96    runs 160.96 128.5 132.92 130.17 125.42 130.75 157.5
+  firecracker  median 127.75    p95 220.33    runs 220.33 125.96 122.88 130.29 127.75 125.92 187.46
+disk-read-1m p95 (us)
+  bloodvm      median 169.54    p95 246.58    runs 223.08 168.04 169.54 164.62 163.46 172.96 246.58
+  firecracker  median 172.38    p95 363.08    runs 363.08 172.38 160.92 198.46 168.96 162.21 238.04
+disk-read-1m-scattered (us)
+  bloodvm      median 202.08    p95 322.17    runs 230.12 197.17 207.79 195.5 193.71 202.08 322.17
+  firecracker  median 1226.62   p95 1738.96   runs 1738.96 1181.33 1206.08 1170.58 1226.62 1248.67 1639.33
+disk-read-1m-scattered p95 (us)
+  bloodvm      median 249.67    p95 418.88    runs 334.67 246.62 249.67 242.75 243.58 254.54 418.88
+  firecracker  median 1462.04   p95 2057.04   runs 2057.04 1249.54 1310.62 1254.75 1520.08 1462.04 1841.04
+vsock-first-ping (us)
+  bloodvm      median 294.96    p95 336.21    runs 296.46 221.79 336.21 209.88 290.29 294.96 305.54
+  firecracker  median 233.79    p95 338.42    runs 221.38 271.5 193.21 209.96 233.79 235.71 338.42
+vsock-first-ping p95 (us)
+  bloodvm      median 360.71    p95 523.46    runs 360.71 354.29 446 290.92 331.92 523.46 376.71
+  firecracker  median 325.46    p95 524.38    runs 269.12 325.46 239.38 275.29 346.92 337.21 524.38
+vsock-ping (us)
+  bloodvm      median 114.88    p95 158.25    runs 123.83 104.75 132.88 109.08 106.58 114.88 158.25
+  firecracker  median 110.88    p95 135.42    runs 118.83 110.33 110.88 91.25 103.21 130.67 135.42
+vsock-ping p95 (us)
+  bloodvm      median 162.92    p95 232.92    runs 201.79 146.04 187.12 149.92 153.46 162.92 232.92
+  firecracker  median 165.17    p95 188.38    runs 165.17 155.96 154.62 143.88 170.75 183.04 188.38
+vsock-connect (us)
+  bloodvm      median 190.58    p95 267.75    runs 213.88 173.46 181.17 267.75 190.58 186.54 233.96
+  firecracker  median 218.46    p95 317.71    runs 317.71 203.67 218.75 171.88 181.79 218.46 244.12
+vsock-connect p95 (us)
+  bloodvm      median 289.79    p95 366.38    runs 320.92 229 289.79 336.79 274.62 234.33 366.38
+  firecracker  median 320.46    p95 390.21    runs 390.21 297.21 320.46 246.08 325.29 288.08 336.79
+vsock-connect-in (us)
+  bloodvm      median 322.62    p95 421.83    runs 421.83 262.83 322.62 338.25 295.17 261.71 333.62
+  firecracker  median 278.04    p95 370.38    runs 310.62 278.04 235.21 236.25 366.12 271.38 370.38
+vsock-connect-in p95 (us)
+  bloodvm      median 396.67    p95 591.88    runs 591.88 353.38 386.42 402.33 396.67 373.12 569.25
+  firecracker  median 382       p95 532.42    runs 382 384.38 350.79 349.54 532.42 341.92 492.58
+net-ping (us)
+  bloodvm      median 69.75     p95 155.04    runs 155.04 68.54 67.08 69.75 67.46 110.92 123.79
+  firecracker  median 120.21    p95 128.04    runs 128.04 120.58 120.21 118.67 125.38 82.83 89.42
+net-ping p95 (us)
+  bloodvm      median 126.58    p95 217.04    runs 217.04 109.42 125.96 93.79 126.58 174.54 180.58
+  firecracker  median 157.62    p95 167.5     runs 157.62 159.79 151.25 150.12 158.58 120.08 167.5
+net-send (frames/s)
+  bloodvm      median 1.63364e+06 p5  1.10303e+06 runs 1.10303e+06 1.63364e+06 1.82216e+06 1.64654e+06 1.90191e+06 1.40302e+06 1.50002e+06
+  firecracker  median 317206    p5  239243    runs 319433 321248 304491 320448 317206 306127 239243
+net-receive (frames/s)
+  bloodvm      median 1.65131e+06 p5  977943    runs 977943 1.71767e+06 1.72644e+06 1.65131e+06 1.69953e+06 1.10828e+06 1.25636e+06
+  firecracker  median 1.50831e+06 p5  956135    runs 1.41735e+06 1.58838e+06 1.50831e+06 1.53118e+06 1.56802e+06 1.10264e+06 956135
+[  100.700903] reboot: Power down
+[1 bloodvm] bloodvm: guest started after 10935 us
+[1 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7165 ms
+[2 bloodvm] bloodvm: guest started after 2048 us
+[2 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7118 ms
+[3 bloodvm] bloodvm: guest started after 2329 us
+[3 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7166 ms
+[4 bloodvm] bloodvm: guest started after 2086 us
+[4 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7122 ms
+[5 bloodvm] bloodvm: guest started after 1874 us
+[5 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7128 ms
+[6 bloodvm] bloodvm: guest started after 1887 us
+[6 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7139 ms
+[7 bloodvm] bloodvm: guest started after 3683 us
+[7 bloodvm] bloodvm: guest stopped (Stop.Reset) after 7152 ms
+
+median of medians                      bloodvm  firecracker
+disk-read-4k               us             99.5        97.17  0.98x as fast
+disk-read-4k p95           us           134.62       138.67  1.03x as fast
+disk-write-4k              us               99        98.75  1.00x as fast
+disk-write-4k p95          us           130.04       136.79  1.05x as fast
+disk-read-4k-q32           iops         210010       138103  1.52x as fast
+disk-write-4k-q32          iops         213067       136755  1.56x as fast
+disk-read-1m               us           130.75       127.75  0.98x as fast
+disk-read-1m p95           us           169.54       172.38  1.02x as fast
+disk-read-1m-scattered     us           202.08      1226.62  6.07x as fast
+disk-read-1m-scattered p95 us           249.67      1462.04  5.86x as fast
+vsock-first-ping           us           294.96       233.79  0.79x as fast
+vsock-first-ping p95       us           360.71       325.46  0.90x as fast
+vsock-ping                 us           114.88       110.88  0.97x as fast
+vsock-ping p95             us           162.92       165.17  1.01x as fast
+vsock-connect              us           190.58       218.46  1.15x as fast
+vsock-connect p95          us           289.79       320.46  1.11x as fast
+vsock-connect-in           us           322.62       278.04  0.86x as fast
+vsock-connect-in p95       us           396.67          382  0.96x as fast
+net-ping                   us            69.75       120.21  1.72x as fast
+net-ping p95               us           126.58       157.62  1.25x as fast
+net-send                   frames/s  1.63364e+06       317206  5.15x as fast
+net-receive                frames/s  1.65131e+06  1.50831e+06  1.09x as fast
+complete
