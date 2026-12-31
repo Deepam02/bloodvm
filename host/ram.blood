@@ -119,8 +119,22 @@ pub struct Region {
     priv notes: u64 = 0
     /// It came from a snapshot, so a page that isn't in memory may still hold something.
     priv restored: bool = false
-    /// The snapshot file behind it, open for as long as the VM lives, or -1.
+    priv kind: Kind = .Anonymous
+    /// The file behind it, open for as long as the VM lives, or -1.
     priv file: i32 = -1
+    /// For `.Snapshot`: which pages have left the file, see `Region.leave_file`.
+    priv left: u64 = 0
+}
+
+/// What its pages are made of, which decides how to give them back.
+@derive(Copy, Eq)
+priv enum Kind {
+    /// Memory of this process alone.
+    Anonymous
+    /// A private mapping of a snapshot file, holes and discarded pages aside.
+    Snapshot
+    /// Memory of a file that another process may map, too: see `Backing`.
+    Shared
 }
 
 const HUGE_PAGE: u64 = 2 << 20
@@ -176,6 +190,7 @@ pub fn Region.noting(r: Region) -> Region needs { RamSys } fails { std.os.Errno 
 }
 
 pub fn page_size() -> u64 needs { RamSys } { RamSys.getpagesize().to_u64() }
+fn Region.page_size(r: Region) -> u64 needs { RamSys } { if r.page == 0 { page_size() } else { r.page } }
 
 /// Notes that this process touches `len` bytes at guest address `at`, which
 /// must be in `r`.
@@ -192,6 +207,7 @@ pub fn Region.unmap(r: Region) needs { RamSys } {
     if r.size == 0 { return }
     let _ = try RamSys.munmap(r.base, r.size)
     if r.notes != 0 { let _ = try RamSys.munmap(r.notes, r.size / page_size() + 1) }
+    if r.left != 0 { let _ = try RamSys.munmap(r.left, r.leavers_size()) }
     if r.slot != 0 { let _ = try RamSys.munmap(r.attached, r.size / r.slot * 2) }
 }
 
@@ -226,13 +242,23 @@ pub struct Memory { pub regions: [Region; 4] }
 
 pub const MAX_REGIONS: u64 = 4
 
-/// The same memory, filled from a snapshot: from the file open as `file`, or by a
-/// page fault handler if that is -1.
-pub fn Memory.restored(m: Memory, file: i32) -> Memory {
+/// The same memory, filled by a page fault handler.
+pub fn Memory.restored(m: Memory) -> Memory {
     let out = m
+    for i in 0..MAX_REGIONS { out.regions[i].restored = true }
+    out
+}
+
+/// The same memory after `map_file` put the file open as `file` behind it and
+/// left `empty` ranges to themselves.
+pub fn Memory.restored_from(m: Memory, file: i32, empty: [(u64, u64)]) -> Memory needs { RamSys } fails { std.os.Errno } {
+    let out = m.restored()
+    let offset: u64 = 0
     for i in 0..MAX_REGIONS {
-        out.regions[i].restored = true
-        out.regions[i].file = file
+        let r = out.regions[i]
+        if r.size == 0 { continue }
+        out.regions[i] = Region { kind: .Snapshot, file, ..r.count_leavers(offset, empty)? }
+        offset += r.size
     }
     out
 }

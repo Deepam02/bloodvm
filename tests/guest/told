@@ -1,0 +1,13 @@
+#!/bin/busybox sh
+# PID 1 of a guest that does what tests/memory-steps.sh tells it: each line from
+# the console is a command, answered with "did STATUS".
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t tmpfs -o size=90% tmp /tmp
+dmesg -n 1; stty -echo
+# marked FILE MIB: a file with a line of text on every page.
+page="MARKED-PAGE$(printf %4084s x)"
+marked() { i=0; while [ $i -lt 256 ]; do echo "$page"; i=$((i + 1)); done > /tmp/mib; i=0; while [ $i -lt $2 ]; do cat /tmp/mib; i=$((i + 1)); done > $1; rm /tmp/mib; }
+free_mib() { awk '/^MemFree/ { print int($2 / 1024) }' /proc/meminfo; }
+echo 'did 0'
+while read -r line; do eval "$line"; echo "did $?"; done

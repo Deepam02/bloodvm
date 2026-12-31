@@ -16,8 +16,12 @@ priv const DEVICE_IO: [str; 4] = ["preadv", "pwritev", "readv", "fsync"]
 // Argument values from the Linux UAPI headers.
 const PROT_EXEC: u64 = 4
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x22
+/// The same with `MAP_FIXED | MAP_NORESERVE`: how a restored guest's memory is given back.
+const MAP_OVER: u64 = 0x4032
 const MADV_DONTNEED: u64 = 4
+const MADV_REMOVE: u64 = 9
 const MADV_POPULATE_WRITE: u64 = 23
+const MSG_NOSIGNAL: u64 = 0x4000
 const SIGABRT: u64 = 6
 /// The signal `host.kvm` kicks a vCPU with.
 const SIGUSR1: u64 = 10
@@ -88,6 +92,8 @@ pub fn vmm_filter(arch: Arch) -> Filter {
     f.allow_open(arch, O_CREAT, 0)
     f.allow_snapshots(arch)
     for name in ["fstat", "lseek"] { f.allow(name) }
+    // Hands a disk's queue to the process that serves it.
+    f.allow_values("sendmsg", 2, [MSG_NOSIGNAL])
     // Interrupts a vCPU; at shutdown the vCPU threads are joined.
     f.allow_values("tkill", 1, [SIGUSR1, SIGABRT])
     f
@@ -139,13 +145,14 @@ priv fn allowing(arch: Arch) -> Filter {
     let f = Filter { default_action: .Trap, filter_action: .Allow, filter: [] }
     for name in COMMON { f.allow(name) }
     f.allow(if arch == .X86_64 { "poll" } else { "ppoll" })
-    f.allow_values("madvise", 2, [MADV_DONTNEED])
+    f.allow_values("madvise", 2, [MADV_DONTNEED, MADV_REMOVE])
     f.allow_values("rt_sigaction", 0, [SIGABRT])
     // Fresh memory only: no files, nothing executable.
-    let flags = Condition { index: 3, width: .Dword, op: .Eq, val: MAP_PRIVATE_ANONYMOUS }
     let access = Condition { index: 2, width: .Dword, op: .MaskedEq(PROT_EXEC), val: 0 }
     f.filter.push(Rule { syscall: "mprotect", args: .Some([access]) })
-    f.filter.push(Rule { syscall: "mmap", args: .Some([flags, access]) })
+    for val in [MAP_PRIVATE_ANONYMOUS, MAP_OVER] {
+        f.filter.push(Rule { syscall: "mmap", args: .Some([Condition { index: 3, width: .Dword, op: .Eq, val }, access]) })
+    }
     f
 }
 

@@ -1,6 +1,7 @@
 /// Proves the built-in filters on a real kernel: `probe vmm|vcpu CALL` installs
 /// one and makes a system call it should forbid. `memory` and `crash` instead do what
 /// the runtime may at any time: use much memory, and stop on a failed check.
+/// `probe discard` is in `discard.blood`.
 namespace probe
 
 pub extern service RawSys {
@@ -9,6 +10,7 @@ pub extern service RawSys {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
+    if args[0] == "discard" { return provide { std.os.Libc, host.RamSys, host.IoSys } { discard(args[1]) } }
     let arch: vmm.seccomp.Arch = if std.os.host_cpu() is .X86_64 { .X86_64 } else { .Aarch64 }
     let number = vmm.seccomp.number(args[1], arch)
     provide { host.PipeSys, host.RamSys, host.seccomp.SeccompSys, RawSys } {

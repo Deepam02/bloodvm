@@ -11,10 +11,10 @@ const PANEL_SLOT: u64 = HOTPLUG_SLOTS - 1
 
 /// Reserves `size` bytes for hotplugged memory in slots of `slot` bytes, none
 /// of them attached.
-pub fn Region.reserve(guest: u64, size: u64, slot: u64, pages: vmm.config.HugePages) -> Region needs { RamSys } fails { std.os.Errno } {
+pub fn Backing.reserve(mut b: Backing, guest: u64, size: u64, slot: u64) -> Region needs { RamSys } fails { std.os.Errno } {
     let table = Region.map(0, size / slot * 2)?
     errdefer table.unmap()
-    Region { slot, attached: table.base, ..Region.map_pages(guest, size, pages, true)? }
+    Region { slot, attached: table.base, ..b.map(guest, size, true)? }
 }
 
 /// Maps the file open as `fd` for guest address `guest`. The guest sees `size`
@@ -52,20 +52,40 @@ fn Region.is_attached(r: Region, at: u64, len: u64) -> bool needs { RamSys } {
     true
 }
 
-/// Frees the pages wholly inside a range of this process's memory. `size` is
-/// that of one page, or zero for the host's usual one.
-priv fn free_pages(at: u64, len: u64, size: u64) needs { RamSys } {
-    let page = if size == 0 { RamSys.getpagesize().to_u64() } else { size }
-    let first = (at + page - 1) / page * page
-    let end = (at + len) / page * page
-    if first >= end { return }
-    // Linux frees the pages at once with MADV_DONTNEED. macOS takes them when
-    // it needs them after MADV_FREE_REUSABLE.
-    let _ = try RamSys.madvise(first, end - first, if std.os.target() is .MacOs { 7 } else { 4 })
+/// Gives the host back `len` bytes of `r` at `at` in this process, which then
+/// read as zeroes. macOS takes the pages only when it needs them.
+priv fn Region.discard(r: Region, at: u64, len: u64) needs { RamSys } {
+    let page = r.page_size()
+    let end = at + len
+    // Only whole pages can go. Those of 2 MiB are larger than what a guest
+    // gives back at a time, so the parts at the ends are cleared.
+    let first = std.num.min((at + page - 1) / page * page, end)
+    let last = std.num.max(end / page * page, first)
+    if std.os.target() is .MacOs {
+        let _ = try RamSys.madvise(first, last - first, MADV_FREE_REUSABLE)
+        return
+    }
+    if first != last {
+        match r.kind {
+            .Anonymous => { let _ = try RamSys.madvise(first, last - first, MADV_DONTNEED) }
+            .Snapshot => r.leave_file(first - r.base, last - first)
+            .Shared => { let _ = try RamSys.madvise(first, last - first, MADV_REMOVE) }
+        }
+    }
+    if at != first { let _ = RamSys.fill(at, 0, first - at) }
+    if last != end { let _ = RamSys.fill(last, 0, end - last) }
 }
 
+const MADV_DONTNEED: i32 = 4
+/// Takes the pages out of the file. Who fills them in hears of it, too.
+const MADV_REMOVE: i32 = 9
+const MADV_FREE_REUSABLE: i32 = 7
+
 pub layer vmm.Reclaim.Pages(m: Memory): vmm.Reclaim needs { RamSys } {
-    fn discard(at: u64, len: u64) -> () fails { vmm.BadAddress } { free_pages(m.host(at, len)?, len, m.page_at(at)) }
+    fn discard(at: u64, len: u64) -> () fails { vmm.BadAddress } {
+        let from = m.host(at, len)?
+        for r in m.regions { if r.size != 0 && at >= r.guest && at - r.guest < r.size { r.discard(from, len) } }
+    }
 }
 
 pub layer vmm.Slots.Vm(vm: Vm, m: Memory): vmm.Slots needs { Hypervisor, RamSys } {
@@ -83,13 +103,8 @@ pub layer vmm.Slots.Vm(vm: Vm, m: Memory): vmm.Slots needs { Hypervisor, RamSys 
             r.set_attached(slot, 1)
             fail vmm.SlotRefused { at }
         }
-        free_pages(slot.host, slot.size, r.page)
+        r.discard(slot.host, slot.size)
     }
-}
-
-priv fn Memory.page_at(m: Memory, at: u64) -> u64 {
-    for r in m.regions { if at >= r.guest && at - r.guest < r.size { return r.page } }
-    0
 }
 
 /// The hotpluggable slot that starts at `at`, and its region.

@@ -1,0 +1,30 @@
+/// Unix sockets to other processes on the host that have a part in the VM.
+namespace host
+
+const MSG_NOSIGNAL: i32 = 0x4000
+
+pub fn connect_to(path: str) -> i32 needs { std.os.Libc } fails { std.os.Errno } { std.os.into_raw(std.os.unix_connect(path)?) }
+
+/// Sends `body` with copies of the descriptors `files` attached. The layouts are
+/// Linux's.
+pub fn send_files(socket: i32, body: [u8], files: [i32]) needs { PipeSys, RamSys } fails { std.os.Errno } {
+    // `struct cmsghdr`: its length, SOL_SOCKET and SCM_RIGHTS, then 32 bits for
+    // each descriptor.
+    let control: Vec<u64> = [16 + 4 * files.len(), 1 | 1 << 32]
+    for i in 0..files.len() { if i % 2 == 0 { control.push(files[i].to_u64()) } else { control[2 + i / 2] |= files[i].to_u64() << 32 } }
+    defer hold(control)
+    let vector = [RamSys.address_of(body), body.len()]
+    defer hold(vector)
+    // `struct msghdr`: no name, one vector, the control data, no flags.
+    let attached = if files.is_empty() { 0 } else { control.len() * 8 }
+    let message = [0u64, 0, RamSys.address(vector), 1, RamSys.address(control), attached, 0]
+    loop {
+        match try PipeSys.sendmsg(socket, message, MSG_NOSIGNAL) {
+            .Ok(n) => return if n.to_u64() != body.len() { fail std.os.Errno { code: std.os.EPIPE } }
+            .Err(e) => if e.code != std.os.EINTR { fail e }
+        }
+    }
+}
+
+/// Holds `v` until the caller's block ends.
+priv fn hold<T>(_v: T) {}

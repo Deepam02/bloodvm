@@ -54,6 +54,11 @@ pub linear struct Control {
     starting: Option<u64> = .None
     /// The snapshot to start from.
     pub loading: Option<vmm.api.LoadSnapshot> = .None
+    /// Who gets the memory of a VM that boots. It isn't in `config`, which
+    /// snapshots hold: a restored VM's memory is where the load says.
+    pub mem_backend: Option<vmm.api.MemoryBackend> = .None
+    /// The connections behind drives with a `socket`.
+    pub served: Vec<Served> = []
     /// The memory being copied while the VM runs.
     pub preparing: Option<Preparing> = .None
     /// The configuration has begun, so no snapshot can take its place.
@@ -70,7 +75,7 @@ pub linear struct Control {
 }
 
 /// Every service the control plane needs besides the VM's.
-pub bundle ControlHost = { JournalHost, std.sys.Fs, host.ClockSys, host.IoSys, host.TapSys, host.SocketHost }
+pub bundle ControlHost = { JournalHost, std.sys.Fs, host.ClockSys, host.RamSys, host.IoSys, host.TapSys, host.SocketHost }
 
 pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } fails { vmm.api.Refused } {
     // The console and the log share standard output. A reader that falls behind
@@ -119,6 +124,7 @@ pub fn Control.close(move c: Control) needs { host.PipeSys } {
     for client in c.clients { let _ = host.PipeSys.close(client.fd) }
     if c.listener >= 0 { let _ = host.PipeSys.close(c.listener) }
     c.opened.close()
+    for s in c.served { let _ = host.PipeSys.close(s.socket) }
     let Control { meters, .. } = move c
     meters.release()
 }
@@ -434,11 +440,13 @@ pub fn Control.tell(c: Control, a: vmm.api.Action) -> Option<str> {
     }
 }
 
-/// The machine and, if it came from a snapshot, where its memory is.
+/// The machine and, if another process has a part in it, where its memory is.
 priv fn Control.describe_machine(c: Control) -> str {
     let machine = std.json.encode(c.config.machine)
     let load = c.loading
-    if load is .Some(p) { "${machine[0..machine.len() - 1]},\"mem_backend\":${std.json.encode(p.backend())}}" } else { machine }
+    let backend = c.mem_backend.clone()
+    if load is .Some(p) { backend = .Some(p.backend()) }
+    if backend is .Some(b) { "${machine[0..machine.len() - 1]},\"mem_backend\":${std.json.encode(b)}}" } else { machine }
 }
 
 @derive(std.Json)

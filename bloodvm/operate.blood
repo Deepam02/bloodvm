@@ -23,7 +23,9 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
         }
         .CreateSnapshot { create } => {
             let start = std.perf.now_ns()
-            if c.state != .Paused { fail vmm.api.Refused { why: "Create snapshot error: Cannot save the microVM state: Operation not allowed: snapshot requires a paused microVM" } }
+            let why = unsaved_drives(c.config)
+            if why.is_empty() && c.state != .Paused { why = "snapshot requires a paused microVM" }
+            if !why.is_empty() { fail vmm.api.Refused { why: "Create snapshot error: Cannot save the microVM state: Operation not allowed: $why" } }
             // It would take the changes that the copy still needs.
             if c.preparing is .Some(_) { fail vmm.api.Refused { why: "Create snapshot error: another snapshot is being prepared" } }
             create_snapshot(create, c.config, board, crew)?
@@ -120,10 +122,15 @@ priv fn memory_error(e: vmm.hotplug.Error) -> str { if e is .NotFound { ABSENT }
 
 /// Puts the file now at `path` behind a drive, or the same path again after
 /// its content changed.
-priv fn Control.refresh_drive(mut c: Control, id: str, path: Option<str>, limited: bool, board: Board) needs { ControlHost, vmm.Irq } fails { vmm.api.Refused } {
+priv fn Control.refresh_drive(mut c: Control, id: str, path: Option<str>, limited: bool, board: Board) needs { ControlHost, vmm.Irq, vmm.Vhost } fails { vmm.api.Refused } {
     let index = c.config.drives.find_index { d => d.drive_id == id }
     let .Some(i) = index else { fail unpatched(ABSENT) }
     let .Some(at) = board.find_drive(id) else { fail unpatched(ABSENT) }
+    if c.config.drives[i].socket is .Some(_) {
+        if path is .Some(_) || limited { fail unpatched("Block: Running method expected different backend.") }
+        board.refresh_served(at)?
+        return
+    }
     if limited { fail vmm.api.not_built("rate_limiter") }
     let .Some(new) = path else { fail unpatched("Block: Running method expected different backend.") }
     let fd = match try open_file(new, !(c.config.drives[i].is_read_only ?? false)) {

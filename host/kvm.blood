@@ -12,9 +12,6 @@ pub shareable extern service KvmSys {
     fn eventfd(count: u32, flags: i32) -> i32 fails { std.os.Errno } = "eventfd";
     fn close(fd: i32) -> i32 = "close";
     fn syscall(number: i64, ...arg: u64) -> i64 fails { std.os.Errno } = "syscall";
-    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket";
-    fn connect(fd: i32, @ptr address: [u8], len: u32) -> i32 fails { std.os.Errno } = "connect";
-    fn sendmsg(fd: i32, @ptr message: [u64], flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
     fn pthread_self() -> u64 = "pthread_self";
     fn pthread_kill(thread: u64, signal: i32) -> i32 = "pthread_kill";
 }
@@ -49,6 +46,7 @@ const KVM_IOEVENTFD: u64 = 0x4040_ae79
 /// Only one value counts.
 const IOEVENTFD_DATAMATCH: u64 = 1 << 0
 const IOEVENTFD_DEASSIGN: u64 = 1 << 2
+const KVM_IRQFD: u64 = 0x4020_ae76
 const KVM_RUN: u64 = 0xae80
 const KVM_SET_ONE_REG: u64 = 0x4010_aeac
 const KVM_ARM_VCPU_INIT: u64 = 0x4020_aeae
@@ -102,7 +100,7 @@ const EXIT_SYSTEM_EVENT: u32 = 24
 const EVENT_SHUTDOWN: u32 = 1
 const EVENT_RESET: u32 = 2
 
-pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
+pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys, host.PipeSys, std.os.Libc } {
     // The first VM on a host also makes KVM take over every CPU.
     fn create_blank() -> Option<host.Blank> { (try open_blank()).ok() }
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
@@ -141,6 +139,8 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     fn doorbell() -> i32 fails { host.Error } { doorbell()? }
     fn bind(vm: host.Vm, bell: i32, at: u64, size: u32, on: bool) -> () fails { host.Error } { bind(vm, bell, at, size, if on { 0 } else { IOEVENTFD_DEASSIGN }, 0)? }
     fn ignore(vm: host.Vm, at: u64, value: u32) -> () fails { host.Error } { ignore(vm, at, value)? }
+    // Shared interrupt 0 is number 0 here.
+    fn interrupter(vm: host.Vm, line: u32) -> i32 fails { host.Error } { interrupter(vm, line)? }
     fn shows_registers() -> bool { true }
     fn raise(vm: host.Vm, line: u32) -> () {
         // Type 1 (SPI) in bits 24 to 27, then the interrupt ID.
@@ -152,6 +152,7 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     // KVM drops a slot that is given size zero.
     fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
     fn serve_faults(ram: host.Memory, handler: str) -> () fails { host.Error, vmm.BadAddress } { serve_faults(ram, handler)? }
+    fn share_memory(ram: host.Memory, handler: str) -> () fails { host.Error, vmm.BadAddress } { introduce(ram, handler, [])? }
     fn note_pause(_cpu: host.Cpu) -> () {}
     fn save_cpu(_vm: host.Vm, cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_cpu(cpu)? }
     fn restore_cpu(_vm: host.Vm, cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_cpu(cpu, saved)? }
@@ -192,6 +193,15 @@ priv fn ignore(vm: host.Vm, at: u64, value: u32) needs { KvmSys } fails { host.E
 /// The guest chose the address, so a refusal is its own problem.
 priv fn signal_msi(vm: host.Vm, address: u64, rest: [u64]) needs { KvmSys } {
     let _ = try KvmSys.ioctl_in(vm.fd, KVM_SIGNAL_MSI, [address, rest[0], rest[1], rest[2]])
+}
+
+/// A descriptor that pulses interrupt `line` whenever a number is written to it.
+priv fn interrupter(vm: host.Vm, line: u32) -> i32 needs { KvmSys } fails { host.Error } {
+    let call = on(.Doorbell, try KvmSys.eventfd(0, O_NONBLOCK_CLOEXEC))?
+    errdefer { let _ = KvmSys.close(call) }
+    // `struct kvm_irqfd`: descriptor and line, no flags.
+    let _ = on(.Doorbell, try KvmSys.ioctl_in(vm.fd, KVM_IRQFD, [call.to_u64() | line.to_u64() << 32, 0, 0, 0]))?
+    call
 }
 
 priv fn kick(who: host.Kick) needs { KvmSys, host.RamSys } {

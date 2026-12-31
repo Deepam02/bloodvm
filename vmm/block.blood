@@ -28,6 +28,7 @@ pub const QUEUE_SIZE: u16 = 256
 const SEG_MAX: u32 = QUEUE_SIZE.to_u32() - 2
 
 pub struct Block {
+    /// The image, or with a `backend` the socket to it.
     pub disk: vmm.DiskId
     /// Size in bytes. A trailing partial sector is out of the guest's reach.
     pub size: u64
@@ -36,6 +37,30 @@ pub struct Block {
     pub writeback: bool = false
     /// What the guest reads as the serial number, at most 20 bytes.
     pub id: str
+    /// Another process serves the queue, and all but `disk` is up to it.
+    pub backend: Option<vmm.vhost_user.Backend> = .None
+    /// The backend has the queue.
+    pub handed_over: bool = false
+}
+
+/// What the monitor would have a backend offer.
+pub fn wanted(writeback: bool) -> u64 {
+    vmm.virtio.F_VERSION_1 | vmm.virtio.F_EVENT_IDX | vmm.vhost_user.F_PROTOCOL | F_RO | (if writeback { F_FLUSH } else { 0 })
+}
+
+/// Whether features agreed with a backend leave the disk read-only.
+pub fn is_read_only(features: u64) -> bool { features & F_RO != 0 }
+
+/// The disk as the guest finds it on interrupt `line`.
+pub fn Block.device(b: Block, line: u32) -> vmm.virtio.Device {
+    match b.backend {
+        .None => vmm.virtio.Device.new(vmm.virtio.ID_BLOCK, line, b.features(), b.config(), [QUEUE_SIZE])
+        .Some(other) => {
+            let d = vmm.virtio.Device.new(vmm.virtio.ID_BLOCK, line, 0, other.config.clone(), [QUEUE_SIZE])
+            d.features = other.features & ~vmm.vhost_user.F_PROTOCOL
+            d
+        }
+    }
 }
 
 pub fn Block.features(b: Block) -> u64 {

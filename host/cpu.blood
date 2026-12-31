@@ -8,7 +8,7 @@ namespace host
 pub struct Error { pub op: Op, pub code: i64 }
 
 @derive(Copy, Eq, Show)
-pub enum Op { OpenHypervisor, CreateVm, MapMemory, CreateGic, CreateIrqChip, CreateCpu, SetCpuid, SetRegister, GetRegister, Run, Seccomp, UnhandledExit, Doorbell, Signal, RestoreState, UserFaults }
+pub enum Op { OpenHypervisor, CreateVm, MapMemory, CreateGic, CreateIrqChip, CreateCpu, SetCpuid, SetRegister, GetRegister, Run, Seccomp, UnhandledExit, Doorbell, Signal, RestoreState, UserFaults, Connect, Send }
 
 /// The host can't give a vCPU what its CPU template asks for, and why.
 @derive(Eq, Show)
@@ -135,6 +135,9 @@ pub shareable service Hypervisor {
     /// Drops the guest's stores of the word `value` at `at`, and no others,
     /// without stopping the vCPU. Only `host.kvm` supports it.
     fn ignore(vm: Vm, at: u64, value: u32) -> () fails { Error }
+    /// A new descriptor that interrupts the guest on `line`, like `raise`,
+    /// whenever a 64-bit number is written to it. Only `host.kvm` supports it.
+    fn interrupter(vm: Vm, line: u32) -> i32 fails { Error }
     /// Whether read-only memory may stand in for device registers: stores to
     /// it must still come out of `run`.
     fn shows_registers() -> bool
@@ -143,8 +146,11 @@ pub shareable service Hypervisor {
     // the same backend; a state that isn't one is refused.
 
     /// Has the process listening on the Unix socket `handler` fill in the pages
-    /// of the still empty `ram` as they are touched. Only Linux can.
+    /// of the still empty `ram` as they are touched. If the memory is shared, it
+    /// gets the file as well. Only Linux can.
     fn serve_faults(ram: Memory, handler: str) -> () fails { Error, vmm.BadAddress }
+    /// Gives that process the file of shared memory, and nothing to fill in.
+    fn share_memory(ram: Memory, handler: str) -> () fails { Error, vmm.BadAddress }
     /// Tells a guest with a watchdog that this vCPU was held up. Its own thread
     /// must ask.
     fn note_pause(cpu: Cpu) -> ()

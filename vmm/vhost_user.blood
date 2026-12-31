@@ -1,0 +1,104 @@
+/// The vhost-user protocol, as far as a disk needs it: another process on the
+/// host serves the queue, and this one only introduces it to the guest. See
+/// https://qemu-project.gitlab.io/qemu/interop/vhost-user.html.
+namespace vmm.vhost_user
+
+/// What a message asks for.
+pub const GET_FEATURES: u32 = 1
+pub const SET_FEATURES: u32 = 2
+pub const SET_OWNER: u32 = 3
+pub const SET_MEMORY: u32 = 5
+pub const SET_RING_SIZE: u32 = 8
+pub const SET_RING_ADDRESS: u32 = 9
+pub const SET_RING_BASE: u32 = 10
+/// Stops the ring. The answer says how far the backend got.
+pub const GET_RING_BASE: u32 = 11
+pub const SET_RING_KICK: u32 = 12
+pub const SET_RING_CALL: u32 = 13
+pub const GET_PROTOCOL: u32 = 15
+pub const SET_PROTOCOL: u32 = 16
+pub const ENABLE_RING: u32 = 18
+pub const GET_CONFIG: u32 = 24
+
+/// Not a feature of the device: the backend knows `GET_PROTOCOL`.
+pub const F_PROTOCOL: u64 = 1 << 30
+/// The backend knows `GET_CONFIG`.
+pub const P_CONFIG: u64 = 1 << 9
+
+pub const HEADER_SIZE: u64 = 12
+const VERSION: u32 = 1
+const REPLY: u32 = 1 << 2
+/// A disk's configuration space, and what comes before it in `GET_CONFIG`.
+const CONFIG_SIZE: u64 = 60
+const CONFIG_HEADER: u64 = 12
+const CONFIG_WRITABLE: u32 = 1
+
+/// The backend of one disk, as it introduced itself.
+pub struct Backend {
+    /// What both sides can do, `F_PROTOCOL` included.
+    pub features: u64
+    pub config: Vec<u8> = []
+    /// The guest rings the first; the second interrupts the guest. Neither
+    /// involves the monitor.
+    pub kick: i32 = -1
+    pub call: i32 = -1
+}
+
+/// The backend answered, but not what it was asked.
+@derive(Copy, Eq, Show)
+pub struct BadReply {}
+
+@derive(Copy, Eq, Show)
+pub struct Region {
+    pub guest: u64
+    pub size: u64
+    /// Where the monitor has it. Rings are named by such addresses.
+    pub host: u64
+    /// Where it starts in its file.
+    pub offset: u64
+}
+
+pub fn message(request: u32, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for word in [request, VERSION, body.len().to_u32()] { out.push_u32_le(word) }
+    out.push_bytes(body)
+    out.into_vec()
+}
+
+/// A message of 64-bit numbers. Two of 32 bits go into one, the first below.
+pub fn numbers(request: u32, values: [u64]) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for v in values { body.push_u64_le(v) }
+    message(request, body.view_of())
+}
+
+/// Asks for all of the configuration space.
+pub fn ask_config() -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for word in [0u32, CONFIG_SIZE.to_u32(), CONFIG_WRITABLE] { body.push_u32_le(word) }
+    body.push_bytes([0u8; 60])
+    message(GET_CONFIG, body.view_of())
+}
+
+/// Tells where guest memory is. Its files go along, in the order of `regions`.
+pub fn describe_memory(regions: [Region]) -> Vec<u8> {
+    let words: Vec<u64> = [regions.len()]
+    for r in regions { for v in [r.guest, r.size, r.host, r.offset] { words.push(v) } }
+    numbers(SET_MEMORY, words)
+}
+
+/// How many bytes follow the header of the answer to `request`.
+pub fn reply_size(header: [u8], request: u32) -> u64 fails { BadReply } {
+    if std.bytes.load_u32_le(header, 0) != request || std.bytes.load_u32_le(header, 4) & (REPLY | 3) != REPLY | VERSION { fail BadReply {} }
+    let size = std.bytes.load_u32_le(header, 8).to_u64()
+    if size > CONFIG_HEADER + CONFIG_SIZE { fail BadReply {} }
+    size
+}
+
+pub fn read_number(body: [u8]) -> u64 fails { BadReply } { if body.len() == 8 { std.bytes.load_u64_le(body, 0) } else { fail BadReply {} } }
+
+/// The configuration space in the answer to `ask_config`.
+pub fn read_config(body: [u8]) -> Vec<u8> fails { BadReply } {
+    if body.len() != CONFIG_HEADER + CONFIG_SIZE || std.bytes.load_u32_le(body, 0) != 0 || std.bytes.load_u32_le(body, 4).to_u64() != CONFIG_SIZE { fail BadReply {} }
+    [b for b in body[CONFIG_HEADER..body.len()]]
+}

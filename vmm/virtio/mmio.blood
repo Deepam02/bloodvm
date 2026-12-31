@@ -9,6 +9,8 @@ const CONFIG_START: u64 = 0x100
 /// The driver stores a queue's index here once it has queued buffers.
 pub const NOTIFY: u64 = 0x050
 
+/// What the driver has done to the device so far. Storing 0 resets it.
+pub const STATUS: u64 = 0x070
 /// Why the device last raised its interrupt.
 const INTERRUPT_STATUS: u64 = 0x060
 /// The driver stores what it read there once it knows.
@@ -41,7 +43,7 @@ fn Device.load_mmio(d: Device, at: u64, size: u8) -> u64 {
         0x034 => match d.current() { .Some(i) => d.queues[i].max_size.to_u64(), .None => 0 }
         0x044 => match d.current() { .Some(i) => if d.queues[i].ready { 1 } else { 0 }, .None => 0 }
         INTERRUPT_STATUS => d.interrupt.to_u64()
-        0x070 => d.status.to_u64()
+        STATUS => d.status.to_u64()
         // Length and base of the selected shared memory region: there is none.
         0x0b0 | 0x0b4 | 0x0b8 | 0x0bc => 0xffff_ffff
         0x0fc => d.generation.to_u64()
@@ -66,7 +68,7 @@ fn Device.store_register(mut d: Device, at: u64, value: u64) -> Event {
         // Whoever serves an unfinished queue finds the new buffers anyway.
         NOTIFY => return if value < d.queues.len() && d.queues[value].unfinished { .Nothing } else { .Notify { queue: value } }
         INTERRUPT_ACK => { d.interrupt &= ~word }
-        0x070 => return d.set_status(word)
+        STATUS => return d.set_status(word)
         _ => d.configure_queue(at, word)
     }
     .Nothing

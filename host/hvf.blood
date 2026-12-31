@@ -114,6 +114,7 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
     fn doorbell() -> i32 fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
     fn bind(_vm: host.Vm, _bell: i32, _at: u64, _size: u32, _on: bool) -> () fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
     fn ignore(_vm: host.Vm, _at: u64, _value: u32) -> () fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
+    fn interrupter(_vm: host.Vm, _line: u32) -> i32 fails { host.Error } { fail host.Error { op: .Doorbell, code: 0 } }
     fn shows_registers() -> bool { false }
     fn raise(_vm: host.Vm, line: u32) -> () {
         let _ = HvfSys.hv_gic_set_spi(vmm.layout.SPI_BASE + line, true)
@@ -127,6 +128,7 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
         check(.MapMemory, HvfSys.hv_vm_unmap(slot.guest, slot.size))?
     }
     fn serve_faults(_ram: host.Memory, _handler: str) -> () fails { host.Error, vmm.BadAddress } { fail host.Error { op: .UserFaults, code: 0 } }
+    fn share_memory(_ram: host.Memory, _handler: str) -> () fails { host.Error, vmm.BadAddress } { fail host.Error { op: .Connect, code: 0 } }
     fn note_pause(_cpu: host.Cpu) -> () {}
     fn save_cpu(_vm: host.Vm, cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_cpu(cpu)? }
     fn restore_cpu(_vm: host.Vm, cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_cpu(cpu, saved)? }

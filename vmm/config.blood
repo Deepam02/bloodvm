@@ -93,6 +93,8 @@ pub struct MachineUpdate {
     pub track_dirty_pages: Option<bool> = .None
     pub huge_pages: Option<HugePages> = .None
     pub pcie_hotplug_ports: Option<u8> = .None
+    /// `null` takes it away.
+    pub mem_backend: std.FieldPatch<vmm.api.MemoryBackend> = .Unchanged
 }
 
 @derive(std.Json)
@@ -172,6 +174,8 @@ pub fn Machine.update(m: Machine, u: MachineUpdate, pci: bool) -> Machine fails 
         "The number of PCIe hot-plug ports must be at most $MAX_PCIE_PORTS."
     } else if new.pcie_hotplug_ports != 0 && !pci {
         "PCIe hot-plug ports require `--enable-pci`."
+    } else if u.mem_backend is .Set { value } && !(value.backend_type is .SharedMemfd) {
+        "Only the `SharedMemfd` backend type is valid for `mem_backend` in the machine configuration."
     } else {
         ""
     }
@@ -192,8 +196,10 @@ fn Machine.check_cpus(m: Machine, arch: std.os.CpuArch) -> str {
 
 /// Refuses what this drive asks for that BloodVM would otherwise silently ignore.
 pub fn Drive.check(d: Drive) fails { vmm.api.Refused } {
-    if d.socket is .Some(_) { fail vmm.api.not_built("a vhost-user drive") }
-    if d.path_on_host is .None { fail vmm.api.Refused { why: "Drive config error: Unable to create the virtio block device: Invalid block config." } }
+    let plain = d.num_queues is .None && d.path_on_host is .None && d.rate_limiter is .None && !d.discard && d.io_engine == .Sync && d.blk_size == 512 && d.topology == (Topology {})
+    // The rest is up to who listens there.
+    if d.socket is .Some(_) && d.is_read_only is .None && plain { return }
+    if d.path_on_host is .None || d.socket is .Some(_) { fail vmm.api.Refused { why: "Drive config error: Unable to create the virtio block device: Invalid block config." } }
     if d.discard { fail vmm.api.not_built("discard") }
     if (d.num_queues ?? 1) != 1 { fail vmm.api.not_built("num_queues") }
     if d.io_engine == .Async { fail vmm.api.not_built("the Async io_engine") }
@@ -206,7 +212,7 @@ pub fn Config.set_drive(mut c: Config, move d: Drive) fails { vmm.api.Refused } 
     if d.is_root_device && c.pmem.any({ p => p.root_device }) {
         fail vmm.api.Refused { why: "Drive config error: Attempt to add block as a root device while the root device defined as a pmem device" }
     }
-    d.is_read_only = .Some(d.is_read_only ?? false)
+    if d.socket is .None { d.is_read_only = .Some(d.is_read_only ?? false) }
     try { add_drive(mut c.drives, move d)? } catch {
         DriveError.SecondRoot => fail vmm.api.Refused { why: "Drive config error: A root block device already exists!" }
     }
@@ -220,5 +226,27 @@ pub fn Config.describe(c: Config) -> str {
     shown.logger = .None
     shown.metrics = .None
     shown.cpu_config = .None
-    std.json.encode(shown)
+    let text = std.json.encode(shown)
+    for d in c.drives {
+        if d.socket is .Some(socket) { text = text.replace(std.json.encode(d), std.json.encode(ServedDrive { drive_id: d.drive_id.clone(), partuuid: d.partuuid.clone(), is_root_device: d.is_root_device, cache_type: d.cache_type, socket: socket.clone() })) }
+    }
+    text
+}
+
+/// A drive with a `socket`, as Firecracker shows it.
+@derive(std.Json)
+priv struct ServedDrive {
+    pub drive_id: str
+    pub partuuid: Option<str>
+    pub is_root_device: bool
+    pub cache_type: CacheType
+    pub is_read_only: Option<bool> = .None
+    pub discard: Option<bool> = .None
+    pub num_queues: Option<u16> = .None
+    pub path_on_host: Option<str> = .None
+    pub rate_limiter: Option<RateLimiter> = .None
+    pub io_engine: Option<IoEngine> = .None
+    pub blk_size: Option<u32> = .None
+    pub topology: Option<Topology> = .None
+    pub socket: str
 }

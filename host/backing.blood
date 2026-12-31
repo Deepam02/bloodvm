@@ -1,0 +1,54 @@
+/// Where a VM's memory comes from: this process alone, or a file without a name
+/// that other processes can be given.
+namespace host
+
+pub struct Backing {
+    pub pages: vmm.config.HugePages
+    /// The open file, laid out like a snapshot's memory file, or -1.
+    priv file: i32 = -1
+    /// How much of the file has been mapped.
+    priv used: u64 = 0
+}
+
+pub fn Backing.new(pages: vmm.config.HugePages) -> Backing { Backing { pages } }
+
+const MFD_CLOEXEC: u32 = 1
+const MFD_ALLOW_SEALING: u32 = 2
+/// `MFD_HUGETLB | MFD_HUGE_2MB`.
+const MFD_HUGE_2MB: u32 = 0x5400_0004
+const F_ADD_SEALS: i32 = 1033
+/// `F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW`. If the file shrank, touching
+/// what it lost would kill this process.
+const SEALS: i32 = 7
+
+/// Memory in a file of `size` bytes, which must be all that is mapped from it.
+/// Only Linux can.
+pub fn Backing.shared(size: u64, pages: vmm.config.HugePages) -> Backing needs { IoSys, PipeSys } fails { std.os.Errno } {
+    if !(std.os.target() is .Linux) { fail std.os.Errno { code: std.os.ENOSYS } }
+    let huge: u32 = if pages is .Huge2M { MFD_HUGE_2MB } else { 0 }
+    let file = IoSys.memfd_create(c"guest_mem", MFD_CLOEXEC | MFD_ALLOW_SEALING | huge)?
+    errdefer { let _ = PipeSys.close(file) }
+    resize(file, size)?
+    let _ = IoSys.seal(file, F_ADD_SEALS, SEALS)?
+    Backing { pages, file }
+}
+
+pub fn Backing.close(b: Backing) needs { PipeSys } { if b.file >= 0 { let _ = PipeSys.close(b.file) } }
+
+/// Maps the next `size` bytes for guest address `guest`. For `later`, see
+/// `Region.map_pages`.
+pub fn Backing.map(mut b: Backing, guest: u64, size: u64, later: bool) -> Region needs { RamSys } fails { std.os.Errno } {
+    if b.file < 0 { return Region.map_pages(guest, size, b.pages, later)? }
+    // The file goes over memory that is aligned as huge pages need it.
+    let r = Region { kind: .Shared, file: b.file, page: if b.pages is .Huge2M { HUGE_PAGE } else { 0 }, ..Region.map(guest, size)? }
+    errdefer r.unmap()
+    // Pages of 2 MiB are set aside now, so that the guest can't run out of them.
+    let no_reserve: i32 = if later || !(b.pages is .Huge2M) { 0x4000 } else { 0 }
+    let _ = RamSys.mmap(r.base, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED | no_reserve, b.file, b.used.to_i64())?
+    if b.pages is .Transparent { let _ = try RamSys.madvise(r.base, size, MADV_HUGEPAGE) }
+    b.used += size
+    r
+}
+
+/// The file that all of this memory is in, if it is shared.
+fn Memory.shared_file(m: Memory) -> Option<i32> { if m.regions[0].kind is .Shared { .Some(m.regions[0].file) } else { .None } }

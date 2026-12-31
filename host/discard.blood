@@ -1,0 +1,76 @@
+/// Giving back memory that came from a snapshot file.
+///
+/// Dropping such a page would bring the file's old contents back. So fresh memory
+/// is mapped over it instead, once: after that the page is like any other.
+namespace host
+
+/// Each mapping amid the file's takes up to two of the 65,530 that Linux gives a
+/// process. This bounds those smaller than `HUGE_PAGE`; the guest's size bounds
+/// the others.
+const LEAVES_MAX: u32 = 20_000
+
+// `Region.left` starts with how many small mappings were made. Then comes a byte
+// for each block of `HUGE_PAGE`, set if none of it was ever the file's, then a byte
+// for each page, set once it has left. Two devices may get here at once. The worst
+// is that a page leaves twice or a mapping isn't counted.
+const BLOCKS_AT: u64 = 64
+
+priv fn Region.pages_at(r: Region) -> u64 { r.left + BLOCKS_AT + r.size / HUGE_PAGE + 1 }
+fn Region.leavers_size(r: Region) -> u64 needs { RamSys } { BLOCKS_AT + r.size / HUGE_PAGE + 1 + r.size / page_size() }
+
+/// Prepares `leave_file` for a region `offset` bytes into its file. The runs of
+/// pages in `empty`, counted through the file, are fresh memory already.
+fn Region.count_leavers(r: Region, offset: u64, empty: [(u64, u64)]) -> Region needs { RamSys } fails { std.os.Errno } {
+    // Nothing leaves on macOS.
+    if !(std.os.target() is .Linux) { return r }
+    let out = Region { left: RamSys.mmap(0, r.leavers_size(), PROT_READ | PROT_WRITE, MAP_PRIVATE | anonymous(), -1, 0)?.to_u64(), ..r }
+    let page = vmm.working_set.PAGE
+    for (first, count) in vmm.pages.within(empty, offset / page, r.size / page) {
+        let _ = RamSys.fill(out.left + BLOCKS_AT + first * page / HUGE_PAGE, 1, count * page / HUGE_PAGE)
+    }
+    out
+}
+
+/// Gives back whole pages: `len` bytes, `at` into the region.
+fn Region.leave_file(r: Region, at: u64, len: u64) needs { RamSys } {
+    let page = page_size()
+    let known: [u8; 512] = [0; 512]
+    let end = at + len
+    // Neighbours are treated as one: `from` to `to`, which have `left` or not.
+    let (from, to, left) = (at, at, false)
+    while to < end {
+        let block = to / HUGE_PAGE
+        let count = (std.num.min(end, (block + 1) * HUGE_PAGE) - to) / page
+        RamSys.copy_out(r.pages_at() + to / page, mut known[0..count])
+        let fresh: [u8; 1] = [0]
+        RamSys.copy_out(r.left + BLOCKS_AT + block, mut fresh)
+        for i in 0..count {
+            let one = fresh[0] | known[i] != 0
+            if one != left && from != to {
+                r.leave_run(from, to - from, left)
+                from = to
+            }
+            left = one
+            to += page
+        }
+    }
+    r.leave_run(from, to - from, left)
+}
+
+priv fn Region.leave_run(r: Region, at: u64, len: u64, left: bool) needs { RamSys } {
+    if !left {
+        let small = len < HUGE_PAGE
+        let made = RamSys.load32(r.left)
+        if small && made >= LEAVES_MAX {
+            // It keeps its memory, but no contents.
+            let _ = RamSys.fill(r.base + at, 0, len)
+            return
+        }
+        if (try RamSys.mmap(r.base + at, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED | anonymous(), -1, 0)) is .Ok(_) {
+            if small { RamSys.store32(r.left, made + 1) }
+            let _ = RamSys.fill(r.pages_at() + at / page_size(), 1, len / page_size())
+            return
+        }
+    }
+    let _ = try RamSys.madvise(r.base + at, len, MADV_DONTNEED)
+}

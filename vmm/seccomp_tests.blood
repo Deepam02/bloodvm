@@ -182,7 +182,11 @@ test "the built-in filters allow the guest's work and little else" {
             assert verdict(f, arch, "mmap", [0, 4096, 3, 0x22, 0, 0])? == ALLOW
             assert verdict(f, arch, "mmap", [0, 4096, 7, 0x22, 0, 0])? == TRAP
             assert verdict(f, arch, "mmap", [0, 4096, 3, 0x32, 0, 0])? == TRAP
+            assert verdict(f, arch, "mmap", [0, 4096, 3, 0x4032, 0, 0])? == ALLOW
+            assert verdict(f, arch, "mmap", [0, 4096, 7, 0x4032, 0, 0])? == TRAP
             assert verdict(f, arch, "mmap", [0, 4096, 3, 0x02, 5, 0])? == TRAP
+            // DONTNEED and REMOVE give memory back; WILLNEED isn't asked for.
+            for (advice, want) in [(4u64, ALLOW), (9, ALLOW), (3, TRAP)] { assert verdict(f, arch, "madvise", [0, 4096, advice, 0, 0, 0])? == want }
             assert verdict(f, arch, "mprotect", [0, 4096, 3, 0, 0, 0])? == ALLOW
             assert verdict(f, arch, "mprotect", [0, 4096, 5, 0, 0, 0])? == TRAP
             assert verdict(f, arch, "ioctl", [3, KVM_IRQ_LINE, 0, 0, 0, 0])? == ALLOW

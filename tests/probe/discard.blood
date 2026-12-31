@@ -1,0 +1,71 @@
+/// Gives guest memory of each kind back the way devices do, and looks at what is
+/// left: `probe discard FILE`. FILE is made, 256 MiB large, and removed.
+namespace probe
+
+const SIZE: u64 = 256 << 20
+const PAGE: u64 = 4096
+const HUGE: u64 = 2 << 20
+
+priv fn discard(path: str) -> u8 needs { std.os.Libc, std.sys.Stdio, host.RamSys, host.IoSys } {
+    try {
+        scattered(path)?
+        for (kind, name) in [(vmm.config.HugePages.None, "small"), (.Huge2M, "2M")] { partial(kind, name)? }
+        0
+    } catch {
+        std.os.Errno { code } => { std.sys.Stdio.eprintln("not ok discard: errno $code"); 1 }
+        vmm.BadAddress { at, .. } => { std.sys.Stdio.eprintln("not ok discard: address $at"); 1 }
+    }
+}
+
+priv fn verdict(ok: bool, name: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("${if ok { "ok" } else { "not ok" }} probe-$name") }
+
+/// Every second page of a snapshot is given back, more than Linux lets a process
+/// have mappings for. One block of it is a hole.
+priv fn scattered(path: str) needs { std.os.Libc, std.sys.Stdio, host.RamSys, host.IoSys } fails { std.os.Errno, vmm.BadAddress } {
+    let file = std.os.open(path, std.os.O_RDWR | std.os.O_CREAT, 0o600)?
+    defer std.os.close_quiet(move file)
+    let fd = file.borrow().raw_fd()
+    host.resize(fd, SIZE)?
+    let block: Vec<u8> = [7 for _ in 0..HUGE]
+    for i in 1..SIZE / HUGE { let _ = file.pwrite(block, i * HUGE)? }
+    let blank = host.Memory.new(host.Region.map(0, SIZE)?)
+    defer blank.unmap()
+    let memory = blank.restored_from(fd, blank.map_file(fd, true, true)?)?
+    provide { vmm.Ram.Mapped(memory), vmm.Reclaim.Pages(memory) } {
+        for round in 0..2 {
+            for i in 0..SIZE / PAGE / 2 {
+                vmm.Ram.store32(i * 2 * PAGE, 9)?
+                vmm.Reclaim.discard(i * 2 * PAGE, PAGE)?
+            }
+            let (gone, kept) = (true, true)
+            for i in 0..SIZE / PAGE / 2 {
+                if vmm.Ram.load32(i * 2 * PAGE)? != 0 || vmm.Ram.load32(i * 2 * PAGE + PAGE - 4)? != 0 { gone = false }
+                if vmm.Ram.load32((i * 2 + 1) * PAGE)? != (if i * 2 * PAGE < HUGE { 0 } else { 0x0707_0707 }) { kept = false }
+            }
+            verdict(gone, "scattered-pages-are-zero-$round")
+            verdict(kept, "their-neighbours-stay-$round")
+        }
+        vmm.Reclaim.discard(0, SIZE)?
+        let gone = true
+        for i in 0..SIZE / PAGE { if vmm.Ram.load32(i * PAGE)? != 0 { gone = false } }
+        verdict(gone, "all-is-zero")
+    }
+}
+
+/// A range that starts and ends inside a page.
+priv fn partial(kind: vmm.config.HugePages, name: str) needs { std.sys.Stdio, host.RamSys } fails { std.os.Errno, vmm.BadAddress } {
+    let memory = host.Memory.new(host.Region.map_pages(0, HUGE * 4, kind, false)?)
+    defer memory.unmap()
+    provide { vmm.Ram.Mapped(memory), vmm.Reclaim.Pages(memory) } {
+        for (from, to) in [(HUGE - 8, HUGE * 3 + 8), (HUGE + 64, HUGE + PAGE - 64), (HUGE * 2 - 16, HUGE * 2 + 16)] {
+            for at in 0..HUGE / 4 { vmm.Ram.store32(at * 16, 5)? }
+            vmm.Reclaim.discard(from, to - from)?
+            let ok = true
+            for i in 0..HUGE / 4 {
+                let at = i * 16
+                if vmm.Ram.load32(at)? != (if at + 4 > from && at < to { 0 } else { 5 }) { ok = false }
+            }
+            verdict(ok, "partial-$name-$from")
+        }
+    }
+}

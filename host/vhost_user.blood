@@ -1,0 +1,110 @@
+/// The connection to a process that serves a disk: see `vmm/vhost_user.blood`.
+namespace host
+
+/// Firecracker would wait for ever. The guest's other devices, and the API, get
+/// no turn meanwhile.
+const PATIENCE_MS: i32 = 3_000
+
+/// Asks the process listening at `path` what it can do and picks what is in
+/// `wanted`, too. Returns the socket and what they agreed on.
+pub fn open_backend(path: str, wanted: u64) -> (i32, vmm.vhost_user.Backend) needs { PipeSys, RamSys, std.os.Libc } fails { vmm.VhostError } {
+    let socket = match try connect_to(path) {
+        .Ok(fd) => fd
+        .Err(e) => fail vmm.VhostError { step: "Failed to connect to UDS Unix stream", code: e.code }
+    }
+    errdefer { let _ = PipeSys.close(socket) }
+    tell(socket, "Set owner failed", vmm.vhost_user.message(vmm.vhost_user.SET_OWNER, []), [])?
+    let step = "Get features failed"
+    let features = wanted & number(ask(socket, step, vmm.vhost_user.message(vmm.vhost_user.GET_FEATURES, []))?, step)?
+    let agreed = vmm.vhost_user.Backend { features }
+    if features & vmm.vhost_user.F_PROTOCOL != 0 {
+        let step = "Get protocol features failed"
+        let known = number(ask(socket, step, vmm.vhost_user.message(vmm.vhost_user.GET_PROTOCOL, []))?, step)? & vmm.vhost_user.P_CONFIG
+        tell(socket, "Set protocol features failed", vmm.vhost_user.numbers(vmm.vhost_user.SET_PROTOCOL, [known]), [])?
+        if known != 0 { agreed.config = ask_config(socket)? }
+    }
+    (socket, move agreed)
+}
+
+priv fn tell(socket: i32, step: str, message: [u8], files: [i32]) needs { PipeSys, RamSys } fails { vmm.VhostError } {
+    if (try send_files(socket, message, files)) is .Err(e) { fail vmm.VhostError { step: step.clone(), code: e.code } }
+}
+
+/// Sends a question without descriptors, which any thread may, and returns the
+/// body of the answer.
+priv fn ask(socket: i32, step: str, message: [u8]) -> Vec<u8> needs { PipeSys } fails { vmm.VhostError } {
+    try {
+        if !write_all(socket, message) { fail std.os.Errno { code: std.os.EPIPE } }
+        let header = take(socket, vmm.vhost_user.HEADER_SIZE)?
+        take(socket, vmm.vhost_user.reply_size(header, std.bytes.load_u32_le(message, 0))?)?
+    } catch {
+        std.os.Errno { code } => fail vmm.VhostError { step: step.clone(), code }
+        vmm.vhost_user.BadReply { .. } => fail vmm.VhostError { step: step.clone() }
+    }
+}
+
+priv fn number(body: [u8], step: str) -> u64 fails { vmm.VhostError } {
+    vmm.vhost_user.read_number(body)? catch { _ => fail vmm.VhostError { step: step.clone() } }
+}
+
+priv fn ask_config(socket: i32) -> Vec<u8> needs { PipeSys } fails { vmm.VhostError } {
+    let step = "Get config failed"
+    let body = ask(socket, step, vmm.vhost_user.ask_config())?
+    vmm.vhost_user.read_config(body)? catch { _ => fail vmm.VhostError { step: step.clone() } }
+}
+
+/// The next `count` bytes, or a failure if they don't come in time.
+priv fn take(socket: i32, count: u64) -> Vec<u8> needs { PipeSys } fails { std.os.Errno } {
+    let out: Vec<u8> = []
+    let end = std.perf.now_ns() + PATIENCE_MS.to_u64() * 1_000_000
+    let piece: [u8; 128] = [0; 128]
+    while out.len() < count {
+        let now = std.perf.now_ns()
+        if now >= end { fail std.os.Errno { code: std.os.ETIMEDOUT } }
+        if !wait_any([Watch { fd: socket }], ((end - now) / 1_000_000 + 1).to_i32())?[0] { continue }
+        match try PipeSys.read(socket, mut piece[0..std.num.min(count - out.len(), 128)]) {
+            .Ok(n) if n > 0 => { for b in piece[0..n.to_u64()] { out.push(b) } }
+            .Ok(_) => fail std.os.Errno { code: std.os.ECONNRESET }
+            .Err(e) => if e.code != std.os.EINTR { fail e }
+        }
+    }
+    out
+}
+
+pub layer vmm.Vhost.Sockets(m: Memory): vmm.Vhost needs { PipeSys, RamSys } {
+    fn start(disk: vmm.DiskId, b: vmm.vhost_user.Backend, accepted: u64, queue: vmm.virtio.Queue) -> () fails { vmm.VhostError } {
+        let socket = disk.id.to_i32()
+        let (regions, files) = m.for_backend()?
+        let size = queue.size.to_u64()
+        let (desc, used, avail) = try {
+            // Each with the event index at its end.
+            (m.host(queue.desc, 16 * size)?, m.host(queue.used, 6 + 8 * size)?, m.host(queue.avail, 6 + 2 * size)?)
+        } catch { _ => fail vmm.VhostError { step: "Set vring addr failed" } }
+        // Which ring each message is about comes first: the only one, 0.
+        tell(socket, "Set features failed", vmm.vhost_user.numbers(vmm.vhost_user.SET_FEATURES, [accepted | b.features & vmm.vhost_user.F_PROTOCOL]), [])?
+        tell(socket, "Set mem table failed", vmm.vhost_user.describe_memory(regions), files)?
+        tell(socket, "Set vring num failed", vmm.vhost_user.numbers(vmm.vhost_user.SET_RING_SIZE, [size << 32]), [])?
+        tell(socket, "Set vring addr failed", vmm.vhost_user.numbers(vmm.vhost_user.SET_RING_ADDRESS, [0, desc, used, avail, 0]), [])?
+        tell(socket, "Set vring base failed", vmm.vhost_user.numbers(vmm.vhost_user.SET_RING_BASE, [queue.next_avail.to_u64() << 32]), [])?
+        tell(socket, "Set vring call failed", vmm.vhost_user.numbers(vmm.vhost_user.SET_RING_CALL, [0]), [b.call])?
+        tell(socket, "Set vring kick failed", vmm.vhost_user.numbers(vmm.vhost_user.SET_RING_KICK, [0]), [b.kick])?
+        tell(socket, "Set vring enable failed", vmm.vhost_user.numbers(vmm.vhost_user.ENABLE_RING, [1 << 32]), [])?
+    }
+    fn stop(disk: vmm.DiskId) -> () fails { vmm.VhostError } { let _ = ask(disk.id.to_i32(), "Get vring base failed", vmm.vhost_user.numbers(vmm.vhost_user.GET_RING_BASE, [0]))? }
+    fn config(disk: vmm.DiskId) -> Vec<u8> fails { vmm.VhostError } { ask_config(disk.id.to_i32())? }
+}
+
+/// All memory, which must be shared, and for each part the file it is in.
+priv fn Memory.for_backend(m: Memory) -> (Vec<vmm.vhost_user.Region>, Vec<i32>) fails { vmm.VhostError } {
+    let regions: Vec<vmm.vhost_user.Region> = []
+    let files: Vec<i32> = []
+    let offset: u64 = 0
+    for r in m.regions {
+        if r.size == 0 { continue }
+        if !(r.kind is .Shared) { fail vmm.VhostError { step: "Guest memory is not a shared file mapping, so the backend cannot map it" } }
+        regions.push(vmm.vhost_user.Region { guest: r.guest, size: r.size, host: r.base, offset })
+        files.push(r.file)
+        offset += r.size
+    }
+    (move regions, move files)
+}

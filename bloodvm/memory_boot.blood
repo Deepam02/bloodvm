@@ -8,12 +8,14 @@ pub struct Extras {
     files: Vec<FileRegion>
     /// Hotplugged memory must be ready for `Diff` snapshots.
     track_dirty: bool
+    pub backing: host.Backing
 }
 
 @derive(Copy)
 priv struct FileRegion { memory: host.Region, read_only: bool }
 
-pub fn Extras.new(track_dirty: bool) -> Extras { Extras { next: vmm.layout.EXTRA_START, hotplug: .None, files: [], track_dirty } }
+/// Boot memory takes its part of `backing` first.
+pub fn Extras.new(track_dirty: bool, move backing: host.Backing) -> Extras { Extras { next: vmm.layout.EXTRA_START, hotplug: .None, files: [], track_dirty, backing } }
 
 /// Takes the next `size` bytes of guest addresses.
 priv fn Extras.take(mut x: Extras, size: u64) -> u64 fails { BootError } {
@@ -25,11 +27,11 @@ priv fn Extras.take(mut x: Extras, size: u64) -> u64 fails { BootError } {
 
 /// Reserves hotpluggable memory. Firecracker puts it before persistent memory,
 /// so call this first.
-pub fn Extras.reserve(mut x: Extras, c: vmm.hotplug.Config, pages: vmm.config.HugePages) -> u64 needs { host.RamSys } fails { BootError, std.os.Errno } {
+pub fn Extras.reserve(mut x: Extras, c: vmm.hotplug.Config) -> u64 needs { host.RamSys } fails { BootError, std.os.Errno } {
     if (try c.validate()) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
     let size = c.total_size_mib.to_u64() << 20
     let at = x.take(size)?
-    let range = host.Region.reserve(at, size, c.slot_size_mib.to_u64() << 20, pages)?
+    let range = x.backing.reserve(at, size, c.slot_size_mib.to_u64() << 20)?
     x.hotplug = .Some(if x.track_dirty { range.noting()? } else { range })
     at
 }
@@ -44,7 +46,8 @@ pub fn Extras.map_file(mut x: Extras, c: vmm.pmem.Config, fd: i32) -> vmm.pmem.P
     vmm.pmem.Pmem { file: vmm.DiskId { id: fd.to_u32() }, at, size }
 }
 
-pub fn Extras.unmap(x: Extras) needs { host.RamSys } {
+pub fn Extras.unmap(x: Extras) needs { host.RamSys, host.PipeSys } {
+    x.backing.close()
     for f in x.files { f.memory.unmap() }
     if x.hotplug is .Some(r) { r.unmap() }
 }

@@ -28,13 +28,16 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | A paused VM does no device work | verified: its memory doesn't change while frames arrive |
 | Jailer, seccomp filters | verified. A filter file is JSON from our `seccompiler`, not Firecracker's format |
 | Metadata service (MMDS) | verified on Linux: V1 and V2 answer a guest as Firecracker does. The Mac has no network to reach it by |
+| Memory given back by a restored guest is freed and empty | verified on KVM, arm64 and x86-64 |
 | Huge pages (`2M`, `Transparent`) | verified on Linux |
 | Snapshots: `Full` and `Diff`, all devices, overrides, memory from a file | verified on arm64, on both hypervisors, and on x86-64 |
 | Snapshots: `Full` ones leave out empty memory, and leave a clone's own memory file sparse | verified on arm64, on both hypervisors |
 | Snapshots: empty memory is restored as huge pages, also with `"huge_pages": "Transparent"` in the load | verified on KVM, arm64 and x86-64 |
 | Snapshots: copying memory while the VM runs (`PUT /snapshot/prepare`), which Firecracker doesn't have | verified on KVM, arm64 and x86-64; refused on macOS and without `track_dirty_pages` |
 | Snapshots: working sets, which Firecracker doesn't have | verified on KVM, arm64 and x86-64, also a list used in a jail, where recording one is refused |
-| Snapshots: memory from a page fault handler (`Uffd`) | verified on x86-64; built on arm64, where the test host's kernel has no userfaultfd |
+| Snapshots: memory from a page fault handler (`Uffd`), also onto and from `2M` pages. It hears of memory given back | verified on x86-64; built on arm64, where the test host's kernel has no userfaultfd |
+| Guest memory shared with another process (`SharedMemfd`) from the start | verified on arm64 |
+| Snapshots: `SharedMemfd`, which adds a page fault handler | built |
 | Snapshots: `clock_realtime` | verified on x86-64, where it goes by the hosts' wall clocks, unlike in Firecracker: see `docs/architecture.md`; refused on arm64, as in Firecracker |
 | Snapshots: loading on another x86-64 host than the one that took them, AMX, shadow stacks, scaling the TSC | built: there is one test machine, and its KVM offers guests neither AMX nor shadow stacks |
 | CPU templates: custom ones through `PUT /cpu-config` and a configuration file, checks of `kvm_capabilities` | verified on x86-64 (AMD) and arm64: a guest sees the same CPUID leaves, model-specific registers or ID registers as under Firecracker |
@@ -42,8 +45,9 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Snapshots with a CPU template | verified, except for templates that change `vcpu_features` or a model-specific register that snapshots don't hold: those are refused |
 | CPU caches and steal time in arm64 guests | verified, steal time across a snapshot too |
 | Guests that run guests of their own | on Linux the host's `kvm` module decides, as with Firecracker 1.19; snapshots of such a guest are refused on x86-64 |
-| Snapshots with `--nested`, onto huge pages or `SharedMemfd` | missing, refused |
 | Async I/O engine, more than one queue per drive, discard | missing, refused |
+| Snapshots with `--nested` | missing, refused |
+| Drives served by another process (vhost-user, `socket`) | verified on arm64. Without the `vhost_user_*` metrics; refused with PCI |
 
 ## Checks
 
@@ -59,6 +63,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | What a guest learns of its processor, on KVM next to Firecracker | `tests/cpu.sh` |
 | The CPU templates with names, next to Firecracker's sources | `tests/templates.sh FIRECRACKER_CHECKOUT` |
 | The README's quickstart, and the terminal, on Linux | `tests/quickstart.sh`, `tests/terminal.sh` |
+| Guest memory: given back, from a page fault handler, shared; drives served by another process | `tests/memory.sh` (needs `PROGRAMS="bloodvm probe"` built) |
 | On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/process.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
 The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `tar` and `unshare`:

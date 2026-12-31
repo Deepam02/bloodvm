@@ -8,6 +8,7 @@ pub shareable extern service PipeSys {
     fn close(fd: i32) -> i32 = "close";
     fn exit(code: i32) = "_exit";
     fn fcntl(fd: i32, command: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
+    fn sendmsg(fd: i32, @ptr message: [u64], flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
     fn pipe(@ptr mut ends: [i32]) -> i32 fails { std.os.Errno } = "pipe";
 }
 

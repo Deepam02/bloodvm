@@ -12,12 +12,24 @@ pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, 
 /// Where this host's guests find their devices and RAM.
 priv fn host_places() -> vmm.Places { if std.os.host_cpu() is .X86_64 { vmm.Places.x86() } else { vmm.Places.arm64() } }
 
+/// What the memory of the VM that `c` describes is made of.
+priv fn back(c: vmm.config.Config, pages: vmm.config.HugePages, shared: bool) -> host.Backing needs { host.IoSys, host.PipeSys } fails { std.os.Errno } {
+    if !shared { return host.Backing.new(pages) }
+    let hotplug: u64 = if c.memory_hotplug is .Some(h) { h.total_size_mib.to_u64() } else { 0 }
+    host.Backing.shared((c.machine.mem_size_mib + hotplug) << 20, pages)?
+}
+
 /// Maps `size` bytes of RAM where the guest expects them.
-priv fn map_ram(size: u64, pages: vmm.config.HugePages, track_dirty: bool) -> host.Memory needs { host.RamSys } fails { std.os.Errno } {
+priv fn map_ram(size: u64, mut backing: host.Backing, track_dirty: bool) -> host.Memory needs { host.RamSys } fails { BootError, std.os.Errno } {
     let memory = host.Memory.empty()
     errdefer memory.unmap()
     for range in host_places().ram(size) {
-        let part = host.Region.map_pages(range.at, range.len, pages, false)?
+        let part = match try backing.map(range.at, range.len, false) {
+            .Ok(r) => r
+            .Err(e) => if e.code == std.os.ENOMEM && backing.pages == .Huge2M {
+                fail BootError.BadConfig { why: "the host has too few free huge pages for the guest's memory" }
+            } else { fail e }
+        }
         errdefer part.unmap()
         memory = memory.with(if track_dirty { part.noting()? } else { part })
     }
@@ -41,7 +53,10 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     if nested && !(std.os.target() is .MacOs) { fail BootError.BadConfig { why: "--nested is for macOS: on Linux, the host's kvm module decides whether guests can run guests" } }
     let pages = c.machine.huge_pages
     if pages != .None && std.os.target() is .MacOs { fail BootError.BadConfig { why: "huge_pages need a Linux host" } }
-    let all_ram = map_ram(ram_size, pages, c.machine.track_dirty_pages)?
+    if control.mem_backend is .Some(_) && std.os.target() is .MacOs { fail BootError.BadConfig { why: "mem_backend needs a Linux host" } }
+    let extras = Extras.new(c.machine.track_dirty_pages, back(c, pages, control.mem_backend is .Some(_) || is_served(c))?)
+    defer extras.unmap()
+    let all_ram = map_ram(ram_size, mut extras.backing, c.machine.track_dirty_pages)?
     defer all_ram.unmap()
     // On x86-64 this is only the RAM below the first hole.
     let ram = all_ram.regions[0]
@@ -83,12 +98,9 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     defer board.close_files()
     board.pci = control.pci
     let args = (boot.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
-    let extras = Extras.new(c.machine.track_dirty_pages)
-    defer extras.unmap()
-
     // There is no PCI bus to look for.
     if !control.pci { args = vmm.x86.with_arg(args, "pci=off") }
-    args = vmm.x86.with_arg(args, board.attach(c, control.opened, mut extras)?.trim())
+    args = vmm.x86.with_arg(args, board.attach(c, control.opened, control.served, mut extras)?.trim())
     if !x86 && args.contains("console=") { args = vmm.x86.with_arg(args, vmm.layout.EARLY_CONSOLE) }
     // The guest would never see what comes after a NUL, such as its root device.
     if args.contains("\0") { fail BootError.BadConfig { why: "the kernel command line contains a NUL" } }
@@ -111,7 +123,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let slots = if control.pci { 0 } else { board.slots.len() }
     panel = host.Panel.open(vm, board.places, slots)?
     let generation = std.sys.Random.bytes(vmm.generation.ID_SIZE)?
-    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory), vmm.Bells.Vm(vm) } {
+    provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Vhost.Sockets(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory), vmm.Bells.Vm(vm) } {
         let context = match x86_kernel {
             .Some(k) => {
                 entry = k.entry
@@ -130,12 +142,19 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
         let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu, move template)?
         for lack in crew.lacks { control.warn(lack) }
         defer crew.dismiss()
+        board.connect_backends(vm)?
         control.debug("event_end: build microvm for boot")
         if !control.is_wanted() {
             if control.await_start(true)? is .Changed { return .None }
             started = std.perf.now_ns()
         }
-
+        // Last, so that nobody gets the memory of a guest that never runs.
+        if control.mem_backend is .Some(backend) {
+            try { host.Hypervisor.share_memory(memory, backend.backend_path)? } catch {
+                host.Error { op, code } => fail BootError.BadConfig { why: "Cannot hand guest memory to the memory backend: ${handshake_error(op, code)}" }
+                e => fail e
+            }
+        }
         control.terminal = host.hand_over_terminal()
         filters.vmm.install()?
         control.debug("event_start: boot microvm")
@@ -149,15 +168,30 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     }
 }
 
-/// Adds the devices `c` asks for, backed by what is open. The order, which is
-/// Firecracker's, decides their slots. Returns what the kernel must be told about them.
-pub fn Board.attach(mut b: Board, c: vmm.config.Config, o: Opened, mut extras: Extras) -> str needs { std.os.Libc, host.IoSys, host.RamSys } fails { BootError, std.os.Errno, vmm.config.NetworkError } {
+/// Why another process didn't get the guest's memory, in Firecracker's words.
+pub fn handshake_error(op: host.Op, code: i64) -> str {
+    let step = match op { .Connect => "Failed to connect to UDS Unix stream: ", .Send => "Failed to send file descriptors: ", _ => "" }
+    "$step${os_error(std.os.Errno { code: code.to_i32() })}"
+}
+
+/// Adds the devices `c` asks for, backed by what is open or `served` by others.
+/// The order, which is Firecracker's, decides their slots. Returns what the
+/// kernel must be told about them.
+pub fn Board.attach(mut b: Board, c: vmm.config.Config, o: Opened, served: [Served], mut extras: Extras) -> str needs { std.os.Libc, host.IoSys, host.RamSys } fails { BootError, std.os.Errno, vmm.config.NetworkError } {
     let args = ""
     if c.balloon is .Some(options) {
         if (try b.add_balloon(options, c.machine.mem_size_mib)) is .Err(e) { fail BootError.BadConfig { why: e.message() } }
     }
-    let hotplug_at = if c.memory_hotplug is .Some(h) { extras.reserve(h, c.machine.huge_pages)? } else { 0 }
+    let hotplug_at = if c.memory_hotplug is .Some(h) { extras.reserve(h)? } else { 0 }
     for d in c.drives {
+        if d.socket is .Some(_) {
+            let found = served.find_index { s => s.drive == d.drive_id }
+            let .Some(i) = found else { fail BootError.BadConfig { why: "nobody serves drive ${d.drive_id}" } }
+            let read_only = vmm.block.is_read_only(served[i].backend.features)
+            if d.is_root_device { args = vmm.x86.with_arg(args, (vmm.config.Drive { is_read_only: .Some(read_only), ..d.clone() }).root_args()) }
+            b.add_block(d.drive_id, vmm.block.Block { disk: vmm.DiskId { id: served[i].socket.to_u32() }, size: 0, id: "", backend: .Some(served[i].backend.clone()) }, vmm.RateLimiter.none())
+            continue
+        }
         let fd = o.get(.Drive, d.drive_id)?
         let model = vmm.block.Block {
             disk: vmm.DiskId { id: fd.to_u32() }

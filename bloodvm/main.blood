@@ -106,7 +106,6 @@ priv fn start(mut c: Control, filters: host.seccomp.Filters, nested: bool) -> Op
     } catch {
         vmm.api.Refused { status, why } => fail vmm.api.Refused { status, why }
         std.sys.IoError { path, kind, .. } => "$path: ${kind.message()}"
-        std.os.Errno { code } if code == std.os.ENOMEM && c.config.machine.huge_pages == .Huge2M => "the host has too few free huge pages for the guest's memory"
         std.os.Errno { code } => "the host refused with errno $code"
         host.Error { op, code } => "the hypervisor refused $op with $code"
         vmm.BadAddress { at, len } => "guest memory has no $len bytes at $at"

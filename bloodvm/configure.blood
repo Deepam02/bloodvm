@@ -4,8 +4,11 @@ namespace bloodvm
 pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { ControlHost } fails { vmm.api.Refused } {
     if c.tell(a) is .Some(json) { return json.clone() }
     match a {
-        .SetMachine { update } => c.set_machine((vmm.config.Machine { cpu_template: c.config.machine.cpu_template }).update(update, c.pci)?, update)?
-        .PatchMachine { update } => c.set_machine(c.config.machine.update(update, c.pci)?, update)?
+        .SetMachine { update } => c.set_machine(vmm.config.Machine { cpu_template: c.config.machine.cpu_template }, .None, update)?
+        .PatchMachine { update } => {
+            let (machine, backend) = (c.config.machine, c.mem_backend.clone())
+            c.set_machine(machine, backend, update)?
+        }
         .SetCpuConfig { template } => c.set_template(template.clone())
         .SetBootSource { source } => c.set_boot_source(source)?
         .SetDrive { drive } => c.set_drive(drive)?
@@ -66,13 +69,17 @@ pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm
     if f.memory_hotplug is .Some(hotplug) { let _ = c.configure(.SetMemoryHotplug { hotplug: hotplug.clone() })? }
 }
 
-priv fn Control.set_machine(mut c: Control, new: vmm.config.Machine, asked: vmm.config.MachineUpdate) fails { vmm.api.Refused } {
+/// Applies `u` on top of the machine `m` that shares its memory with `backend`.
+priv fn Control.set_machine(mut c: Control, m: vmm.config.Machine, move backend: Option<vmm.api.MemoryBackend>, u: vmm.config.MachineUpdate) fails { vmm.api.Refused } {
+    let new = m.update(u, c.pci)?
+    u.mem_backend.clone().apply(mut backend)
     if c.config.balloon is .Some(b) && b.amount_mib.to_u64() > new.mem_size_mib {
         fail vmm.api.Refused { why: "Machine config error: The memory size (MiB) is smaller than the previously set balloon device target size." }
     }
     c.config.machine = new
+    c.mem_backend = move backend
     // There is one template: the last one named, custom or not.
-    if asked.cpu_template is .Some(_) { c.config.cpu_config = .None }
+    if u.cpu_template is .Some(_) { c.config.cpu_config = .None }
 }
 
 priv fn Control.set_template(mut c: Control, move template: vmm.template.Template) {
@@ -221,8 +228,19 @@ priv fn Control.set_boot_source(mut c: Control, source: vmm.config.BootSource) n
     for f in new.files { c.opened.keep(f.role, f.id, f.fd) }
 }
 
-priv fn Control.set_drive(mut c: Control, drive: vmm.config.Drive) needs { std.os.Libc, host.PipeSys } fails { vmm.api.Refused } {
+priv fn Control.set_drive(mut c: Control, drive: vmm.config.Drive) needs { ControlHost } fails { vmm.api.Refused } {
     drive.check()?
+    if drive.socket is .Some(path) {
+        if c.pci { fail vmm.api.not_built("a vhost-user drive with --enable-pci") }
+        // Nobody should hear from a drive that is refused for another reason.
+        let next = c.config.clone()
+        next.set_drive(drive.clone())?
+        let one = serve_from(drive, path)?
+        c.config = move next
+        c.hang_up(drive.drive_id)
+        c.served.push(move one)
+        return
+    }
     let path = drive.path_on_host ?? ""
     let fd = match try open_file(path, !(drive.is_read_only ?? false)) {
         .Ok(it) => it
@@ -231,6 +249,15 @@ priv fn Control.set_drive(mut c: Control, drive: vmm.config.Drive) needs { std.o
     errdefer { let _ = host.PipeSys.close(fd) }
     c.config.set_drive(drive.clone())?
     c.opened.keep(.Drive, drive.drive_id, fd)
+    c.hang_up(drive.drive_id)
+}
+
+/// Closes the connection of the drive that was `id` until now, if it had one.
+priv fn Control.hang_up(mut c: Control, id: str) needs { host.PipeSys } {
+    if c.served.find_index({ s => s.drive == id }) is .Some(i) {
+        let _ = host.PipeSys.close(c.served[i].socket)
+        let _ = try c.served.remove(i)
+    }
 }
 
 pub fn backing_error(e: std.os.Errno, path: str) -> str { "Virtio backend error: Error manipulating the backing file: ${os_error(e)} $path" }

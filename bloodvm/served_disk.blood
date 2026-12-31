@@ -1,0 +1,92 @@
+/// Drives whose queue another process serves, by vhost-user.
+///
+/// The guest rings that process and is interrupted by it without the monitor,
+/// which only hands over the queue when the driver is ready and takes it back
+/// when the driver resets the device. If the process dies, requests stay
+/// unanswered for good, as with Firecracker.
+namespace bloodvm
+
+/// The connection behind a configured drive. It outlasts the VMs that are built
+/// and dropped while the configuration still changes.
+pub struct Served { pub drive: str, pub socket: i32, pub backend: vmm.vhost_user.Backend }
+
+/// Connects to the process that is to serve `d`.
+pub fn serve_from(d: vmm.config.Drive, path: str) -> Served needs { host.PipeSys, host.RamSys, std.os.Libc } fails { vmm.api.Refused } {
+    if !(std.os.target() is .Linux) { fail vmm.api.Refused { why: "a drive with a socket needs a Linux host" } }
+    match move (try host.open_backend(path, vmm.block.wanted(d.cache_type == .Writeback))) {
+        .Ok((socket, backend)) => Served { drive: d.drive_id.clone(), socket, backend: move backend }
+        .Err(e) => fail vmm.api.Refused { why: "Drive config error: Unable to create the virtio block device: Vhost user backend error: ${backend_failure(e)}" }
+    }
+}
+
+/// Firecracker names the step for all but the configuration space.
+pub fn backend_failure(e: vmm.VhostError) -> str {
+    let why = if e.code == 0 { "the backend's answer isn't valid" } else { os_error(std.os.Errno { code: e.code }) }
+    if e.code == std.os.EPIPE || e.code == std.os.ECONNRESET { why = "vhost-user: socket is broken: $why" }
+    if e.step == "Get config failed" { "Vhost error: $why" } else { "Vhost-user error: ${e.step}: $why" }
+}
+
+/// Whether `c` has such a drive, whose backend must see all guest memory.
+pub fn is_served(c: vmm.config.Config) -> bool { c.drives.any { d => d.socket is .Some(_) } }
+
+/// Why this VM can't have a snapshot, or nothing.
+pub fn unsaved_drives(c: vmm.config.Config) -> str {
+    let names = ["vhost-user-block(id: ${d.drive_id})" for d in c.drives if d.socket is .Some(_)]
+    if names.is_empty() { "" } else { "Devices without snapshot support are present: ${std.text.join(names, ",")}" }
+}
+
+priv fn store_served(mut p: Part<vmm.block.Block>, reg: u64, size: u8, value: u64) needs { vmm.Irq, vmm.Vhost } {
+    // Once a reset is through, nobody may touch the driver's memory any more.
+    if reg == vmm.virtio.STATUS && value == 0 && p.model.handed_over {
+        if (try vmm.Vhost.stop(p.model.disk)) is .Err(_) {
+            p.device.stop()
+            return
+        }
+        p.model.handed_over = false
+    }
+    let _ = p.device.store(reg, size, value)
+    // The backend can't say here why it interrupts, so that is always one reason.
+    p.device.interrupt |= vmm.virtio.INTERRUPT_QUEUE
+}
+
+/// Joins the guest and the backends. KVM connects no interrupt before every vCPU
+/// exists and `finish_vm` has completed the interrupt controller.
+pub fn Board.connect_backends(b: Board, vm: host.Vm) needs { host.Hypervisor } fails { host.Error } {
+    for i in 0..b.slots.len() {
+        let .Block { index } = b.slots[i] else { continue }
+        std.sync.Shared.with_mutex(b.blocks[index]) { mut p => try {
+            let backend = p.model.backend.clone()
+            if backend is .Some(old) {
+                let notify = b.places.virtio + i * vmm.layout.MMIO_SLOT + vmm.virtio.NOTIFY
+                let kick = host.Hypervisor.doorbell()?
+                host.Hypervisor.bind(vm, kick, notify, 4, true)?
+                let call = host.Hypervisor.interrupter(vm, p.device.line)?
+                p.model.backend = .Some(vmm.vhost_user.Backend { kick, call, ..old.clone() })
+            }
+        } }?
+    }
+}
+
+/// Hands the queue over once the driver is ready. Descriptors go along, which
+/// only the main thread may send.
+priv fn tend_served(mut p: Part<vmm.block.Block>) needs { vmm.Irq, vmm.Vhost } {
+    let backend = p.model.backend.clone()
+    let .Some(b) = backend else { return }
+    if !p.device.is_active() || p.model.handed_over { return }
+    if p.device.queues[0].is_valid() && (try vmm.Vhost.start(p.model.disk, b, p.device.acked, p.device.queues[0])) is .Ok(_) { p.model.handed_over = true } else { p.device.stop() }
+}
+
+priv fn served_errand(p: Part<vmm.block.Block>) -> Errand { if p.device.is_active() && !p.model.handed_over { Errand { at: 0 } } else { Errand {} } }
+
+/// Shows the guest what the backend now says of drive number `index`.
+pub fn Board.refresh_served(b: Board, index: u64) needs { vmm.Irq, vmm.Vhost } fails { vmm.api.Refused } {
+    let why = std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
+        if !p.device.is_active() { "Device is not active" } else {
+            match move (try vmm.Vhost.config(p.model.disk)) {
+                .Ok(config) => { p.device.set_config(move config); "" }
+                .Err(e) => backend_failure(e)
+            }
+        }
+    }
+    if !why.is_empty() { fail unpatched("Block: Vhost user backend error: $why") }
+}

@@ -235,7 +235,7 @@ priv fn Piece.resident(p: Piece) -> Vec<(u64, u64)> needs { RamSys, IoSys, std.o
     if !p.memory.restored { return p.in_memory() }
     // The rest of a restored guest's memory is still in its file. Holes there
     // aren't read: through a mapping, that would fill them on tmpfs, for good.
-    if p.memory.file < 0 { return [(0, p.size / page_size())] }
+    if !(p.memory.kind is .Snapshot) { return [(0, p.size / page_size())] }
     vmm.pages.joined(p.in_memory(), data_pages(p.memory.file, p.offset, p.size), 0)
 }
 
@@ -243,6 +243,8 @@ priv fn Piece.resident(p: Piece) -> Vec<(u64, u64)> needs { RamSys, IoSys, std.o
 /// can't tell a swapped page from one nobody has touched. So if the host has
 /// anything in swap, the page table is asked, and without `/proc` it is all pages.
 priv fn Piece.in_memory(p: Piece) -> Vec<(u64, u64)> needs { RamSys, IoSys, std.os.Libc } {
+    // Other processes fill the file as well, so this one's page table says little.
+    if p.memory.kind is .Shared { return data_pages(p.memory.file, p.offset, p.size) }
     let pages = p.size / page_size()
     let present = std.bytes.Bytes.zeroed(pages)
     let known = !swaps() && (try RamSys.mincore(p.memory.base + p.at, p.size, mut present.slice_mut(0, pages))) is .Ok(_) && !swaps()

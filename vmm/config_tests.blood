@@ -66,6 +66,9 @@ test "machine limits" {
         assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(255) }).contains("page size")
         assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(256) }) == ""
     }
+    for kind in [vmm.api.MemoryBackendType.File, .Uffd] {
+        assert refusal(MachineUpdate { mem_backend: .Set { value: vmm.api.MemoryBackend { backend_path: "/s", backend_type: kind } } }).contains("Only the `SharedMemfd`")
+    }
     let kept = (Machine { vcpu_count: 4 }).update(MachineUpdate { mem_size_mib: .Some(256) }, false)?
     assert kept == Machine { vcpu_count: 4, mem_size_mib: 256 }
 }

@@ -69,7 +69,7 @@ fn Board.is_x86(b: Board) -> bool { b.places == vmm.Places.x86() }
 pub fn Board.next_line(b: Board) -> u32 { b.places.virtio_irq + b.slots.len().to_u32() }
 
 pub fn Board.add_block(mut b: Board, id: str, move model: vmm.block.Block, limiter: vmm.RateLimiter) {
-    let device = vmm.virtio.Device.new(vmm.virtio.ID_BLOCK, b.next_line(), model.features(), model.config(), [vmm.block.QUEUE_SIZE])
+    let device = model.device(b.next_line())
     b.slots.push(.Block { index: b.blocks.len() })
     b.agenda.add_slot()
     b.blocks.push_linear(std.sync.Shared.new_mutex(Part { device, model, limiter, id: id.clone() }))
@@ -117,6 +117,11 @@ pub fn Board.release(move b: Board) {
 /// Closes what the board opened itself; the rest belongs to `Opened`. The guest
 /// must be gone.
 pub fn Board.close_files(b: Board) needs { host.PipeSys } {
+    for one in b.blocks {
+        // The connection to a backend belongs to the configuration.
+        let ends: Vec<i32> = std.sync.Shared.with_mutex(one) { mut p => match p.model.backend { .Some(b) => [b.kick, b.call], .None => [] } }
+        for fd in ends { if fd >= 0 { let _ = host.PipeSys.close(fd) } }
+    }
     b.agenda.bell.close()
     for fd in b.doorbells { if fd >= 0 { let _ = host.PipeSys.close(fd) } }
 }
@@ -128,7 +133,7 @@ pub const LINE: u64 = 64
 const KEYBOARD: u64 = vmm.x86.PORTS + vmm.x86.KEYBOARD
 
 /// Every service the devices need.
-pub bundle DeviceHost = { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Random, vmm.Tap, vmm.Streams, vmm.Clock, vmm.Reclaim, vmm.Slots, vmm.Bells, std.sys.Clock, host.PipeSys }
+pub bundle DeviceHost = { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Vhost, vmm.Random, vmm.Tap, vmm.Streams, vmm.Clock, vmm.Reclaim, vmm.Slots, vmm.Bells, std.sys.Clock, host.PipeSys }
 
 /// Answers a guest load. An address nothing claims reads as zero.
 pub fn Board.load(b: Board, at: u64, size: u8) -> u64 needs { DeviceHost } {
@@ -206,7 +211,7 @@ fn Board.store_slot(b: Board, slot: Slot, reg: u64, size: u8, value: u64) needs 
     match slot {
         .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
             store_block(b.meters, index, mut p, reg, size, value)
-            b.agenda.post(p.device.line, limiter_errand(p))
+            b.agenda.post(p.device.line, block_errand(p))
         }
         .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
             store_net(mut p, reg, size, value)
@@ -230,8 +235,8 @@ fn Board.store_slot(b: Board, slot: Slot, reg: u64, size: u8, value: u64) needs 
 pub fn Board.tend(b: Board, slot: u64, mut mmds: vmm.mmds.Mmds) needs { DeviceHost } {
     match b.slots[slot] {
         .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
-            if !p.limiter.is_blocked() { serve_block(b.meters, index, mut p, 0) }
-            b.agenda.post(p.device.line, limiter_errand(p))
+            if p.model.backend is .Some(_) { tend_served(mut p) } else if !p.limiter.is_blocked() { serve_block(b.meters, index, mut p, 0) }
+            b.agenda.post(p.device.line, block_errand(p))
         }
         .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
             tend_net(b.meters, index, mut p, b.doorbells[index], mut mmds)
@@ -271,7 +276,11 @@ priv fn Board.find(b: Board, at: u64) -> Option<(Slot, u64)> {
     if i < b.slots.len() { .Some((b.slots[i], offset % vmm.layout.MMIO_SLOT)) } else { .None }
 }
 
-priv fn store_block(m: vmm.metrics.Meters, index: u64, mut p: Part<vmm.block.Block>, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Clock } {
+priv fn store_block(m: vmm.metrics.Meters, index: u64, mut p: Part<vmm.block.Block>, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Vhost, vmm.Clock } {
+    if p.model.backend is .Some(_) {
+        store_served(mut p, reg, size, value)
+        return
+    }
     if p.device.store(reg, size, value) is .Notify { queue } { serve_block(m, index, mut p, queue) }
 }
 
@@ -301,6 +310,8 @@ priv fn serve_rng(m: vmm.metrics.Meters, mut p: Part<()>, queue: u64) needs { vm
     }
     p.limiter = limiter
 }
+
+priv fn block_errand(p: Part<vmm.block.Block>) -> Errand { if p.model.backend is .Some(_) { served_errand(p) } else { limiter_errand(p) } }
 
 /// A stopped device's limiter has nothing left to wake.
 priv fn limiter_errand<M>(p: Part<M>) -> Errand {

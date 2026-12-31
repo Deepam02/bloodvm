@@ -25,6 +25,8 @@ priv fn unprepared(why: str) -> vmm.api.Refused { vmm.api.Refused { why: "Prepar
 /// and gives the answer.
 fn Control.prepare(mut c: Control, i: u64, p: vmm.api.PrepareSnapshot, board: Board, crew: Crew) needs { ControlHost, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } fails { vmm.api.Refused } {
     if c.preparing is .Some(_) { fail unprepared("another snapshot is being prepared") }
+    let unsaved = unsaved_drives(c.config)
+    if !unsaved.is_empty() { fail unprepared(unsaved) }
     if !crew.vm.track_dirty { fail unprepared("this needs a microVM on Linux with track_dirty_pages") }
     check_savable(c.config, crew)?
     let size: u64 = 0

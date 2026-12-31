@@ -65,6 +65,14 @@ test "nested documents can't exhaust the stack" {
     assert why(.Put, "/mmds", "{\"a\":".repeat(10000)).starts_with(JSON_ERROR)
 }
 
+test "a memory backend that is left out differs from one taken away" {
+    let head = "{\"vcpu_count\": 2, \"mem_size_mib\": 256"
+    assert ask(.Put, "/machine-config", "$head}")?.action is .SetMachine { update } && update.mem_backend is .Unchanged
+    assert ask(.Patch, "/machine-config", "{\"mem_backend\": null}")?.action is .PatchMachine { update } && update.mem_backend is .Clear
+    let some = "$head, \"mem_backend\": {\"backend_type\": \"SharedMemfd\", \"backend_path\": \"/s\"}}"
+    assert ask(.Put, "/machine-config", some)?.action is .SetMachine { update } && update.mem_backend is .Set { value } && value.backend_path == "/s"
+}
+
 test "deprecated fields are reported" {
     assert ask(.Put, "/machine-config", "{\"vcpu_count\": 2, \"mem_size_mib\": 256, \"cpu_template\": \"None\"}")?.deprecated is .Some(_)
     assert ask(.Put, "/mmds/config", "{\"network_interfaces\": []}")?.deprecated is .Some(_)

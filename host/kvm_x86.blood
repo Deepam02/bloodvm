@@ -41,7 +41,7 @@ pub shareable extern service ArchSys {
     fn syscall_out(number: i64, ...a: u64, @ptr mut out: [u64]) -> i64 fails { std.os.Errno } = "syscall";
 }
 
-pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.RamSys, std.sys.Clock } {
+pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.RamSys, host.PipeSys, std.sys.Clock, std.os.Libc } {
     fn create_blank() -> Option<host.Blank> { (try open_blank()).ok() }
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
         allow_tile_data()?
@@ -76,6 +76,7 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
     fn doorbell() -> i32 fails { host.Error } { doorbell()? }
     fn bind(vm: host.Vm, bell: i32, at: u64, size: u32, on: bool) -> () fails { host.Error } { bind(vm, bell, at, size, if on { 0 } else { IOEVENTFD_DEASSIGN }, 0)? }
     fn ignore(vm: host.Vm, at: u64, value: u32) -> () fails { host.Error } { ignore(vm, at, value)? }
+    fn interrupter(vm: host.Vm, line: u32) -> i32 fails { host.Error } { interrupter(vm, line)? }
     fn shows_registers() -> bool { true }
     fn map_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, slot.size)? }
     fn unmap_slot(vm: host.Vm, slot: host.Slot) -> () fails { host.Error } { set_slot(vm, slot, 0)? }
@@ -92,6 +93,7 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
     fn raise(vm: host.Vm, line: u32) -> () { pulse(vm, line.to_u64()) }
     fn message(vm: host.Vm, address: u64, data: u32, _sender: u32) -> () { signal_msi(vm, address, [data.to_u64(), 0, 0]) }
     fn serve_faults(ram: host.Memory, handler: str) -> () fails { host.Error, vmm.BadAddress } { serve_faults(ram, handler)? }
+    fn share_memory(ram: host.Memory, handler: str) -> () fails { host.Error, vmm.BadAddress } { introduce(ram, handler, [])? }
     fn note_pause(cpu: host.Cpu) -> () { held_up(cpu) }
     fn save_cpu(vm: host.Vm, cpu: host.Cpu) -> vmm.snapshot.Cpu fails { host.Error } { save_x86_cpu(vm, cpu)? }
     fn restore_cpu(vm: host.Vm, cpu: host.Cpu, saved: [u8]) -> () fails { host.Error } { restore_x86_cpu(vm, cpu, saved)? }

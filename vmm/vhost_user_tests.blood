@@ -1,0 +1,38 @@
+namespace vmm.vhost_user
+
+priv fn reply(request: u32, flags: u32, size: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for word in [request, flags, size] { out.push_u32_le(word) }
+    out.into_vec()
+}
+
+test "messages have the protocol's layout" {
+    assert message(SET_OWNER, []) == [3u8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+    assert numbers(ENABLE_RING, [1 << 32]) == [18u8, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+    let ask = ask_config()
+    assert ask.len() == HEADER_SIZE + 72 && ask[0] == 24 && ask[16] == 60 && ask[20] == 1
+    let memory = describe_memory([Region { guest: 1, size: 2, host: 3, offset: 4 }, Region { guest: 5, size: 6, host: 7, offset: 8 }])
+    assert memory.len() == HEADER_SIZE + 8 + 2 * 32 && memory[12] == 2 && memory[20] == 1 && memory[44] == 4 && memory[76] == 8
+}
+
+test "only the answer to the question counts" {
+    assert reply_size(reply(GET_FEATURES, 5, 8), GET_FEATURES)? == 8
+    // Another question, no answer, another version, more than any answer has.
+    for bad in [reply(GET_PROTOCOL, 5, 8), reply(GET_FEATURES, 1, 8), reply(GET_FEATURES, 6, 8), reply(GET_FEATURES, 5, 73), reply(GET_FEATURES, 5, std.u32.MAX)] {
+        assert (try reply_size(bad, GET_FEATURES)) is .Err(_)
+    }
+    assert read_number([1, 0, 0, 0, 0, 0, 0, 1])? == 1 | 1 << 56
+    assert (try read_number([1, 0, 0, 0])) is .Err(_)
+}
+
+test "a configuration space is whole or refused" {
+    let body: Vec<u8> = [0 for _ in 0..72]
+    body[4] = 60
+    body[12] = 9
+    let config = read_config(body)?
+    assert config.len() == 60 && config[0] == 9
+    body[4] = 59
+    assert (try read_config(body)) is .Err(_)
+    assert (try read_config(body[0..12])) is .Err(_)
+    assert (try read_config([])) is .Err(_)
+}
