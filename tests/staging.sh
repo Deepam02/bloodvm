@@ -58,4 +58,19 @@ check change-with-start sh -c 'printf "%s" "$1" | nc -U -w 2 "$2" | grep -c "204
     body=${r#* }; printf 'PUT %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s' "${r%% *}" ${#body} "$body"; done)" "$work/sock"
 wait $vm || true; kill $timer 2> /dev/null || true
 check guest-passes sh -c 'grep -aq "guest done" "$1" && grep -aq "ok cpus" "$1" && ! grep -aq "^not ok" "$1"' x "$work/out"
+
+# A refused change takes the old device away, also from the VM built already.
+printf '#!/bin/busybox sh\nbusybox mount -t sysfs sys /sys\necho "devices" $(busybox cat /sys/bus/virtio/devices/*/device)\nbusybox reboot -f\n' > "$work/lister"
+python3 -I tools/nested/mkcpio.py "$work/initrd" bin=@dir dev=@dir sys=@dir dev/console=@node:5:1 bin/busybox="$BUSYBOX" init="$work/lister"
+rm -f "$work/sock"; .build/bloodvm --api-sock "$work/sock" < /dev/null > "$work/listed" 2>&1 & vm=$!
+( sleep 20; kill $vm ) > /dev/null 2>&1 & timer=$!
+for _ in $(seq 50); do [ -S "$work/sock" ] && break; sleep 0.1; done
+put /entropy '{}' > /dev/null
+put /vsock "{\"guest_cid\": 3, \"uds_path\": \"$work/w.sock\"}" > /dev/null
+boot_source "$kernel" 1 > /dev/null; sleep 0.3
+got=$(put /vsock "{\"guest_cid\": 3, \"uds_path\": \"$work/nowhere/w.sock\"}")
+check refused-vsock sh -c 'case "$1" in *400) ;; *) false ;; esac' x "$got"
+put /actions '{"action_type": "InstanceStart"}' > /dev/null
+wait $vm || true; kill $timer 2> /dev/null || true
+check refused-vsock-gone sh -c 'tr -d "\r" < "$1" | grep -qx "devices 0x0004"' x "$work/listed"
 [ $fail = 0 ] && echo PASS || { grep -a "ok \|rror\|bloodvm" "$work/out"; echo FAIL; exit 1; }

@@ -391,7 +391,8 @@ pub fn Control.await_start(mut c: Control, staged: bool) -> Wish needs { Control
             // As in Firecracker, these two leave room for a snapshot.
             if action.shapes_vm() && !(action is .SetSerial { .. } | .SetCpuConfig { .. }) { c.shaped = true }
             let result = try c.configure(action)
-            if result is .Ok(_) && action.shapes_vm() {
+            // A refused change may have closed what the staged VM uses.
+            if action.shapes_vm() {
                 stale = staged
                 c.hopeless = false
             }

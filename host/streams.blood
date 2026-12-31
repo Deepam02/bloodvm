@@ -9,22 +9,17 @@ namespace host
 pub shareable extern service StreamSys {
     fn readv(fd: i32, @ptr iov: [u64], count: i32) -> i64 fails { std.os.Errno } = "readv";
     fn writev(fd: i32, @ptr iov: [u64], count: i32) -> i64 fails { std.os.Errno } = "writev";
-    fn signal(number: i32, action: u64) -> u64 = "signal";
 }
 
 /// The system calls sockets need. Only one of the two queues exists on a host.
 pub bundle SocketHost = { StreamSys, PipeSys, std.os.Libc, std.os.KqueueSys, std.os.EpollSys }
 
-const SIGPIPE: i32 = 13
-const SIG_IGN: u64 = 1
 const BACKLOG: i32 = 128
 const BATCH: u64 = 64
 
 /// Listens on a new socket at `path`. It fails if anything is there already,
 /// and leaves nothing of its own behind then.
 pub fn open_hub(path: str) -> vmm.StreamHub needs { SocketHost } fails { std.os.Errno } {
-    // Writing to a stream whose peer is gone must fail, not end the process.
-    let _ = StreamSys.signal(SIGPIPE, SIG_IGN)
     let listener = std.os.unix_listen(path, BACKLOG)?
     errdefer { let _ = try std.os.unlink(path) }
     let ready = try std.os.set_nonblocking(listener)

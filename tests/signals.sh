@@ -9,14 +9,15 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 cat > "$work/script" <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
 same() { if cmp -s "$2" "$3"; then echo "ok $1"; else echo "not ok $1"; diff "$3" "$2" | sed 's/^/  /'; fi; }
+rm -f /tmp/v.sock
 cat > /tmp/vm.json <<J
 {"boot-source": {"kernel_image_path": "/guest/Image", "initrd_path": "/guest/initrd", "boot_args": "console=ttyS0 reboot=k panic=1 quiet i8042.dumbkbd rdinit=/bin/sleep -- 60"},
- "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 128}}
+ "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 128}, "vsock": {"guest_cid": 3, "uds_path": "/tmp/v.sock"}}
 J
 # A field of the last metrics line, and how many lines there are.
 field() { tail -1 /tmp/$1.metrics | grep -o "\"$2\":[0-9]*" | head -1; }
 start() {
-  rm -f /tmp/sock /tmp/$1.log /tmp/$1.metrics; : > /tmp/$1.log; : > /tmp/$1.metrics
+  rm -f /tmp/sock /tmp/v.sock /tmp/$1.log /tmp/$1.metrics; : > /tmp/$1.log; : > /tmp/$1.metrics
   $1 --api-sock /tmp/sock --config-file /tmp/vm.json --log-path /tmp/$1.log --metrics-path "${metrics:-/tmp/$1.metrics}" --show-level < /dev/null > /tmp/$1.out 2>&1 & pid=$!
   for _ in $(seq 40); do [ -S /tmp/sock ] && break; usleep 50000; done; usleep 300000
 }
