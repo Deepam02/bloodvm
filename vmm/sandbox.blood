@@ -1,0 +1,84 @@
+/// Settings for what only Firecracker runs: Nitro Enclaves and devices passed
+/// through from the host. They are read as it reads them, so that a wrong one is
+/// told apart from one we refuse.
+namespace vmm.config
+
+@derive(std.Json, vmm.api.Shaped)
+@std.Json(deny_unknown_fields)
+pub struct Enclave {
+    pub cpu_ids: Option<Vec<u32>> = .None
+    pub debug_mode: bool = false
+    pub direct_mode: bool = false
+    pub cpu_overcommit: bool = false
+    pub cpu_accounting: bool = false
+    pub hotplug_mode: bool = false
+    pub numa_nodes: Option<Vec<EnclaveNode>> = .None
+}
+
+@derive(std.Json, vmm.api.Shaped)
+@std.Json(deny_unknown_fields)
+pub struct EnclaveNode { pub parent_numa: u16, pub vcpu_count: u16, pub mem_size_mib: u64 }
+
+@derive(std.Json, vmm.api.Shaped)
+@std.Json(deny_unknown_fields)
+pub struct Passthrough { pub id: str, pub sbdf: PciAddress }
+
+/// Where a device is on the host's PCI buses, such as `0000:01:02.3`.
+@derive(Eq, Show)
+pub struct PciAddress { pub text: str }
+
+/// How much memory a device of an enclave shares with the host.
+@derive(Copy, Eq, Show)
+pub struct SharedSize { pub mib: u64 }
+
+/// Whether `text` is `[segment:]bus:device.function` in hexadecimal.
+fn is_pci_address(text: str) -> bool {
+    let parts = text.trim().split(":")
+    if parts.len() == 3 && !fits(parts[0], 0xffff) || parts.len() < 2 || parts.len() > 3 { return false }
+    let place = parts[parts.len() - 1].split(".")
+    place.len() == 2 && fits(parts[parts.len() - 2], 0xff) && fits(place[0], 0x1f) && fits(place[1], 7)
+}
+
+priv fn fits(hex: str, most: u64) -> bool {
+    let value: u64 = 0
+    for c in std.bytes.of_str(hex) {
+        let .Some(digit) = std.enc.hex_nibble(c) else { return false }
+        value = value << 4 | digit.to_u64()
+        if value > most { return false }
+    }
+    !hex.is_empty()
+}
+
+impl vmm.api.Shaped for PciAddress { fn shape() -> vmm.api.Shape { .Free } }
+impl vmm.api.Shaped for SharedSize { fn shape() -> vmm.api.Shape { .Free } }
+
+impl std.Json for PciAddress {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.text) }
+    fn from_json(bytes: [u8], mut at: u64) -> PciAddress fails { std.json.Bad } { std.Json.from_json_at<PciAddress>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> PciAddress fails { std.json.Bad } {
+        let start = at
+        let text = std.json.get_str(bytes, mut at)?
+        if !is_pci_address(text) { fail std.json.Bad { at: start, expected: "a PCI address", found: .Str } }
+        PciAddress { text }
+    }
+    fn absent() -> PciAddress fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a PCI address", found: .Missing } }
+}
+
+impl std.Json for SharedSize {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.mib, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> SharedSize fails { std.json.Bad } { std.Json.from_json_at<SharedSize>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SharedSize fails { std.json.Bad } {
+        let start = at
+        let mib = std.Json.from_json_at<u64>(bytes, mut at, depth)?
+        if mib < 2 || mib > 256 || mib % 2 != 0 { fail std.json.Bad { at: start, expected: "a shared size", found: .Number } }
+        SharedSize { mib }
+    }
+    fn absent() -> SharedSize fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a shared size", found: .Missing } }
+}
+
+/// The first device with such memory, which only enclaves have.
+pub fn Config.shares_memory(c: Config) -> Option<str> {
+    for d in c.drives { if d.dmb_size_mib is .Some(_) { return .Some(d.drive_id.clone()) } }
+    for n in c.network { if n.dmb_size_mib is .Some(_) { return .Some(n.iface_id.clone()) } }
+    if c.vsock is .Some(v) && v.dmb_size_mib is .Some(_) { .Some("vsock") } else { .None }
+}

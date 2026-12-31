@@ -65,6 +65,13 @@ pub fn Board.new(places: vmm.Places, meters: vmm.metrics.Meters, console: i32, b
 
 fn Board.is_x86(b: Board) -> bool { b.places == vmm.Places.x86() }
 
+/// Caps the serial console's output; what exceeds it is lost.
+pub fn Board.limit_console(b: Board, to: Option<vmm.config.TokenBucket>) {
+    if to is .None { return }
+    let limiter = vmm.RateLimiter.new(.Some(vmm.config.RateLimiter { bandwidth: to }), std.perf.now_ns())
+    std.sync.Shared.with_mutex(b.uart) { mut u => u.limiter = limiter }
+}
+
 /// The interrupt line for the next device added.
 pub fn Board.next_line(b: Board) -> u32 { b.places.virtio_irq + b.slots.len().to_u32() }
 
@@ -172,8 +179,15 @@ fn Board.load_slot(b: Board, slot: Slot, reg: u64, size: u8) -> u64 {
 /// Carries out a guest store, including any device work it sets off.
 pub fn Board.store(b: Board, at: u64, size: u8, value: u64) needs { DeviceHost } {
     if at >= b.places.serial && at < b.places.serial + 8 {
-        let sent = std.sync.Shared.with_mutex(b.uart) { mut u => u.write(at - b.places.serial, (value & 0xff).to_u8(), b.places.serial_irq) }
-        if sent is .Some(byte) { b.meters.add(if host.write_all(b.console, [byte]) { vmm.metrics.UART_WRITE } else { vmm.metrics.UART_ERROR }, 1) }
+        let (sent, passes) = std.sync.Shared.with_mutex(b.uart) { mut u =>
+            let sent = u.write(at - b.places.serial, (value & 0xff).to_u8(), b.places.serial_irq)
+            (sent, sent is .Some(_) && u.limiter.lets_pass(1))
+        }
+        if sent is .Some(byte) {
+            if !passes { b.meters.add(vmm.metrics.UART_DROPPED, 1) }
+            // The guest did write a byte that is dropped.
+            b.meters.add(if !passes || host.write_all(b.console, [byte]) { vmm.metrics.UART_WRITE } else { vmm.metrics.UART_ERROR }, 1)
+        }
         return
     }
     if at >= KEYBOARD && at < KEYBOARD + vmm.x86.KEYBOARD_PORTS {

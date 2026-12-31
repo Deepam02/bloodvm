@@ -2,7 +2,7 @@
 namespace vmm.config
 
 /// Everything `--config-file` may hold, in the order `GET /vm/config` shows it.
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 pub struct Config {
     pub balloon: Option<vmm.balloon.Config> = .None
     pub drives: Vec<Drive>
@@ -17,10 +17,11 @@ pub struct Config {
     pub entropy: Option<Entropy> = .None
     pub pmem: Vec<vmm.pmem.Config> = []
     @std.Json(rename: "memory-hotplug") pub memory_hotplug: Option<vmm.hotplug.Config> = .None
-    @std.Json(rename: "device-passthrough") pub passthrough: Vec<std.json.Value> = []
+    @std.Json(omit_empty) pub enclave: Option<Enclave> = .None
+    @std.Json(rename: "device-passthrough") pub passthrough: Vec<Passthrough> = []
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Eq, Show)
 @std.Json(deny_unknown_fields)
 pub struct BootSource {
     pub kernel_image_path: str
@@ -28,19 +29,20 @@ pub struct BootSource {
     pub boot_args: Option<str> = .None
 }
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub enum CacheType { Unsafe, Writeback }
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub enum IoEngine { Sync, Async }
 
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 pub struct Drive {
     pub drive_id: str
     pub partuuid: Option<str> = .None
     pub is_root_device: bool
     pub cache_type: CacheType = .Unsafe
+    @std.Json(omit_empty) pub dmb_size_mib: Option<SharedSize> = .None
     pub is_read_only: Option<bool> = .None
     pub discard: bool = false
     pub num_queues: Option<u16> = .None
@@ -53,7 +55,7 @@ pub struct Drive {
 }
 
 /// Hints about the storage behind a drive.
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 @std.Json(deny_unknown_fields)
 pub struct Topology {
     pub physical_block_exp: u8 = 0
@@ -62,10 +64,10 @@ pub struct Topology {
     pub opt_io_size: u32 = 128
 }
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub enum HugePages { None, Transparent, @std.Json(rename: "2M") Huge2M }
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub struct Machine {
     pub vcpu_count: u16 = 1
     pub mem_size_mib: u64 = 128
@@ -76,14 +78,17 @@ pub struct Machine {
     pub pcie_hotplug_ports: u8 = 0
 }
 
-/// The part of a configuration file that takes over a `PUT /machine-config`.
-/// `Config` holds the result, so it can't tell what was left out or unknown.
-@derive(std.Json)
-pub struct MachineSection { @std.Json(rename: "machine-config") pub machine: Option<MachineUpdate> = .None }
+/// The parts of a configuration file that `Config`, which holds the result, can't
+/// judge: what was left out or unknown.
+@derive(std.Json, vmm.api.Shaped)
+pub struct FileSections {
+    @std.Json(rename: "boot-source") pub boot_source: BootSource
+    @std.Json(rename: "machine-config") pub machine: Option<MachineUpdate> = .None
+}
 
 /// A change to the machine. What `PUT` leaves out returns to its default, what
 /// `PATCH` leaves out stays.
-@derive(std.Json, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Eq, Show)
 @std.Json(deny_unknown_fields)
 pub struct MachineUpdate {
     pub vcpu_count: Option<u16> = .None
@@ -97,22 +102,22 @@ pub struct MachineUpdate {
     pub mem_backend: std.FieldPatch<vmm.api.MemoryBackend> = .Unchanged
 }
 
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 pub struct Entropy { pub rate_limiter: Option<RateLimiter> = .None }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Eq, Show)
 @std.Json(deny_unknown_fields)
 pub struct Logger {
     pub log_path: Option<str> = .None
-    pub level: Option<str> = .None
+    pub level: Option<vmm.log.Level> = .None
     pub show_level: Option<bool> = .None
     pub show_log_origin: Option<bool> = .None
     pub module: Option<str> = .None
 }
 
 /// Unlike its neighbours, this ignores fields it doesn't know, as Firecracker does.
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 pub struct Metrics {
     pub metrics_path: str
     pub emit_id: bool = false
@@ -133,7 +138,7 @@ pub fn Metrics.labels(m: Metrics, id: str) -> str {
     out
 }
 
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 pub struct Serial {
     pub serial_out_path: Option<str> = .None

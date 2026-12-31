@@ -1,0 +1,11 @@
+namespace vmm.api
+
+@derive(std.Json, Shaped)
+priv enum Pages { None, @std.Json(rename: "2M") Huge }
+
+@derive(std.Json, Shaped)
+priv struct Two { pub pages: Option<Pages>, @std.Json(rename: "b-c") pub b: u8 }
+
+test "a type tells what it accepts" {
+    assert Shaped.shape<Two>() == Shape.Fields { names: ["pages", "b-c"], inner: [.Words { names: ["None", "2M"] }, .Free] }
+}

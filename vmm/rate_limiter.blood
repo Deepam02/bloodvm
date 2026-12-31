@@ -170,6 +170,11 @@ pub fn RateLimiter.take(mut l: RateLimiter, bytes: u64) -> bool needs { vmm.Cloc
     }
 }
 
+/// Whether `bytes` may pass now. What may not is meant to be lost, so nobody waits.
+pub fn RateLimiter.lets_pass(mut l: RateLimiter, bytes: u64) -> bool needs { vmm.Clock } {
+    l.bandwidth.size == 0 || l.bandwidth.take(vmm.Clock.now(), bytes) is .Yes
+}
+
 /// Undoes a `take` whose operation shouldn't count.
 pub fn RateLimiter.give_back(mut l: RateLimiter, bytes: u64) {
     l.ops.give_back(1)

@@ -1,0 +1,132 @@
+/// The file Firecracker's `seccompiler` writes and `--seccomp-filter` takes: a
+/// map from thread category to program, in the format of the `bitcode` library.
+///
+/// It is a column of values per field: how many entries, how long each name is,
+/// the names, how long each program is, the programs. The library picks the
+/// tightest of several packings per column. We write the plainest and read all.
+namespace vmm.seccomp
+
+/// The largest file Firecracker reads.
+pub const MAX_FILE: u64 = 100_000
+
+/// More values than the tightest packing gets into a file. Keeps sums far from overflow.
+priv const MOST: u64 = MAX_FILE * 8
+
+/// A length that doesn't fit a byte follows after all that do.
+priv const LONG: u8 = 255
+
+/// Columns of up to this many bytes have no tag.
+priv const UNTAGGED: u64 = 2
+
+/// The file for `programs`, or `None` if Firecracker wouldn't read one that large.
+pub fn write_programs(programs: Map<str, Vec<u64>>) -> Option<Vec<u8>> {
+    let entries = programs.entries()
+    let w = std.bytes.Writer.new()
+    push_lengths(mut w, [entries.len()])
+    push_lengths(mut w, entries.map { e => e.0.len() })
+    for (name, _) in entries { w.push_bytes(std.bytes.of_str(name)) }
+    push_lengths(mut w, entries.map { e => e.1.len() })
+    let words: Vec<u64> = []
+    for (_, code) in entries { words.append_cloned(code) }
+    push_words(mut w, words)
+    let file = w.into_vec()
+    if file.len() <= MAX_FILE { .Some(file) } else { .None }
+}
+
+priv fn push_lengths(mut w: std.bytes.Writer, lengths: [u64]) {
+    if lengths.len() > UNTAGGED { w.push_u8(0) }
+    for n in lengths { w.push_u8(if n < LONG.to_u64() { n.to_u8() } else { LONG }) }
+    push_words(mut w, lengths.to_vec().filter { n => n >= LONG.to_u64() })
+}
+
+priv fn push_words(mut w: std.bytes.Writer, words: [u64]) {
+    if !words.is_empty() { w.push_u8(0) }
+    for word in words { w.push_u64_le(word) }
+}
+
+/// The programs in `file`, which is at most `MAX_FILE` long, by category.
+priv fn unpack(file: [u8]) -> Option<Map<str, Vec<u64>>> {
+    let r = std.bytes.Reader.new(file)
+    let count = read_lengths(mut r, 1)?[0]
+    let name_lengths = read_lengths(mut r, count)?
+    let names: Vec<str> = []
+    for n in name_lengths {
+        let .Ok(name) = try std.text.from_utf8_slice(r.take(n)?) else { return .None }
+        names.push(name)
+    }
+    let lengths = read_lengths(mut r, count)?
+    let total: u64 = 0
+    for n in lengths { total += n }
+    let words = read_words(mut r, total)?
+    if !r.is_empty() { return .None }
+    let programs = Map.new<str, Vec<u64>>()
+    let at: u64 = 0
+    for i in 0..count {
+        programs.insert(names[i].clone(), words[at..at + lengths[i]].to_vec())
+        at += lengths[i]
+    }
+    .Some(programs)
+}
+
+/// `count` lengths, none above `MOST`.
+priv fn read_lengths(mut r: std.bytes.Reader, count: u64) -> Option<Vec<u64>> {
+    let lengths = read_bytes(mut r, count)?
+    let long = read_words(mut r, lengths.count { n => n == LONG.to_u64() })?
+    let next: u64 = 0
+    for n in mut lengths {
+        if n == LONG.to_u64() { n = long[next]; next += 1 }
+        if n > MOST { return .None }
+    }
+    .Some(lengths)
+}
+
+/// `count` values below 256. The tag says how many different ones there are at
+/// most, so how many share a byte, and an odd one that the smallest was taken off.
+priv fn read_bytes(mut r: std.bytes.Reader, count: u64) -> Option<Vec<u64>> {
+    if count > MOST { return .None }
+    let tag = if count <= UNTAGGED { 0 } else { r.u8()? }
+    let least = if tag % 2 == 1 { r.u8()?.to_u64() } else { 0 }
+    let (states, shared): (u64, u64) = match tag / 2 + tag % 2 {
+        0 => (256, 1)
+        1 => (16, 2)
+        2 => (6, 3)
+        3 => (4, 4)
+        4 => (3, 5)
+        5 => (2, 8)
+        _ => return .None
+    }
+    let packed = r.take((count + shared - 1) / shared)?
+    let values: Vec<u64> = []
+    for i in 0..count {
+        let rest = packed[i / shared].to_u64()
+        for _ in 0..i % shared { rest /= states }
+        values.push((rest % states + least) & 0xff)
+    }
+    .Some(values)
+}
+
+/// `count` values of 8 bytes, or of the fewer that the tag says they fit in.
+/// An odd tag again says that the smallest was taken off.
+priv fn read_words(mut r: std.bytes.Reader, count: u64) -> Option<Vec<u64>> {
+    if count == 0 { return .Some([]) }
+    if count > MOST { return .None }
+    let tag = r.u8()?
+    let least = if tag % 2 == 1 { r.u64_le()? } else { 0 }
+    let words: Vec<u64> = match tag / 2 + tag % 2 {
+        3 => read_bytes(mut r, count)?
+        width if width < 3 => {
+            let size: u64 = 8 >> width.to_u64()
+            let raw = r.take(count * size)?
+            let wide: Vec<u64> = []
+            for i in 0..count {
+                let word: u64 = 0
+                for j in 0..size { word |= raw[i * size + j].to_u64() << (j * 8) }
+                wide.push(word)
+            }
+            wide
+        }
+        _ => return .None
+    }
+    for word in mut words { word = word.wrapping_add(least) }
+    .Some(words)
+}

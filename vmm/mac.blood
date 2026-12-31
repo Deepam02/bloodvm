@@ -1,0 +1,41 @@
+/// A network card's address, written as six colon-separated pairs of hexadecimal digits.
+namespace vmm.config
+
+@derive(Copy, Eq, Show)
+pub struct Mac { pub bytes: [u8; 6] }
+
+pub fn Mac.parse(text: str) -> Option<Mac> {
+    let mac: [u8; 6] = [0; 6]
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() != 17 { return .None }
+    for i in 0..17u64 {
+        if i % 3 == 2 {
+            if bytes[i] != ':' { return .None }
+            continue
+        }
+        mac[i / 3] = mac[i / 3] << 4 | std.enc.hex_nibble(bytes[i])?
+    }
+    .Some(Mac { bytes: mac })
+}
+
+pub fn Mac.text(m: Mac) -> str {
+    let digits = std.bytes.of_str("0123456789abcdef")
+    let out: [u8; 17] = [':'; 17]
+    for i in 0..6u64 {
+        out[i * 3] = digits[(m.bytes[i] >> 4).to_u64()]
+        out[i * 3 + 1] = digits[(m.bytes[i] & 15).to_u64()]
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+impl vmm.api.Shaped for Mac { fn shape() -> vmm.api.Shape { .Free } }
+
+impl std.Json for Mac {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.text()) }
+    fn from_json(bytes: [u8], mut at: u64) -> Mac fails { std.json.Bad } { std.Json.from_json_at<Mac>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Mac fails { std.json.Bad } {
+        let start = at
+        Mac.parse(std.json.get_str(bytes, mut at)?) ?? fail std.json.Bad { at: start, expected: "a MAC address", found: .Str }
+    }
+    fn absent() -> Mac fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a MAC address", found: .Missing } }
+}

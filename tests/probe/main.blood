@@ -13,8 +13,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     if args[0] == "discard" { return provide { std.os.Libc, host.RamSys, host.IoSys } { discard(args[1]) } }
     let arch: vmm.seccomp.Arch = if std.os.host_cpu() is .X86_64 { .X86_64 } else { .Aarch64 }
     let number = vmm.seccomp.number(args[1], arch)
-    provide { host.PipeSys, host.RamSys, host.seccomp.SeccompSys, RawSys } {
+    provide { host.PipeSys, host.RamSys, host.seccomp.SeccompSys, host.signals.SignalSys, RawSys } {
         let armed = try {
+            host.signals.catch_all()?
             let filters = host.seccomp.Filters.load(vmm.seccomp.default_programs(arch, false)?)?
             if args[0] == "vmm" { filters.vmm.install()? } else { filters.vcpu.install()? }
             true

@@ -51,13 +51,38 @@ test "body errors name the field and the place" {
     assert why(.Put, "/machine-config", "{\"vcpu_count\": 2}") == "${JSON_ERROR}missing field `mem_size_mib` at line 1 column 17."
     assert why(.Put, "/machine-config", "{\"vcpu_count\": -1, \"mem_size_mib\": 256}") == "${JSON_ERROR}invalid value: integer `-1`, expected u16 at line 1 column 17."
     assert why(.Put, "/machine-config", "{\"vcpu_count\": \"2\", \"mem_size_mib\": 256}") == "${JSON_ERROR}invalid type: string \"2\", expected u16 at line 1 column 18."
-    assert why(.Put, "/machine-config", "{\"vcpu_count\": 2, \"mem_size_mib\": 256, \"foo\": 1}") == "${JSON_ERROR}unknown field `foo` at line 1 column 44."
+    assert why(.Put, "/machine-config", "{\"vcpu_count\": 2, \"mem_size_mib\": 256, \"foo\": 1}") == "${JSON_ERROR}unknown field `foo`, expected one of `vcpu_count`, `mem_size_mib`, `smt`, `cpu_template`, `track_dirty_pages`, `huge_pages`, `pcie_hotplug_ports`, `mem_backend` at line 1 column 44."
     assert why(.Put, "/machine-config", "{\"vcpu_count\": 2, \"mem_size_mib\": 256, \"vcpu_count\": 3}") == "${JSON_ERROR}duplicate field `vcpu_count` at line 1 column 51."
-    assert why(.Patch, "/vm", "{\"state\": \"x\"}") == "${JSON_ERROR}unknown variant `x` at line 1 column 13."
+    assert why(.Patch, "/vm", "{\"state\": \"x\"}") == "${JSON_ERROR}unknown variant `x`, expected `Paused` or `Resumed` at line 1 column 13."
     assert why(.Put, "/cpu-config", "x") == "${JSON_ERROR}expected value at line 1 column 1."
     assert why(.Put, "/mmds", "nope") == "${JSON_ERROR}expected ident at line 1 column 2."
     assert why(.Put, "/mmds", "{\"a\": trux}") == "${JSON_ERROR}expected ident at line 1 column 10."
     assert why(.Put, "/boot-source", "{\"a\": \"\\\"}").starts_with(JSON_ERROR)
+}
+
+test "body errors list what the type accepts, at any depth" {
+    let nic = "/network-interfaces/eth0"
+    let limited = r#"{"iface_id": "eth0", "host_dev_name": "tap0", "rx_rate_limiter": {"ops": {"size": 1, "refill_time": 1}, "op": 1}}"#
+    assert why(.Put, nic, limited) == "${JSON_ERROR}unknown field `op`, expected `bandwidth` or `ops` at line 1 column 108."
+    assert why(.Put, "/entropy", "{\"x\": 1}") == "${JSON_ERROR}unknown field `x`, expected `rate_limiter` at line 1 column 4."
+    assert why(.Put, "/actions", "{\"action_type\": \"x\"}") == "${JSON_ERROR}unknown variant `x`, expected one of `FlushMetrics`, `InstanceStart`, `SendCtrlAltDel` at line 1 column 19."
+}
+
+test "a string where an object belongs isn't called an unknown word" {
+    assert why(.Put, "/entropy", "{\"rate_limiter\": \"x\"}") == "${JSON_ERROR}invalid type: string \"x\", expected struct RateLimiter at line 1 column 20."
+}
+
+test "values that are strings of a kind are refused where their object ends" {
+    let nic = "/network-interfaces/eth0"
+    assert why(.Put, nic, r#"{"iface_id": "eth0", "host_dev_name": "tap0", "guest_mac": "zz"}"#) == "${JSON_ERROR}The provided MAC address is invalid. at line 1 column 64."
+    assert why(.Put, "/logger", r#"{"level": "Loud"}"#) == "${JSON_ERROR}Invalid LevelFilter at line 1 column 17."
+    assert why(.Put, "/logger", r#"{"level": "Loud" , "show_level": true}"#) == "${JSON_ERROR}Invalid LevelFilter at line 1 column 17."
+}
+
+test "a body cut short says in what" {
+    for (body, what) in [("", ""), ("{", "an object"), ("{\"a", "a string"), ("{\"a\"", "an object"), ("{\"a\":", "a value"), ("{\"a\": [1", "a list"), ("{\"a\": [1,", "a value"), ("{\"a\": \"\\\"", "a string"), ("{\"a\": \"b\"", "an object")] {
+        if !body.is_empty() { assert why(.Put, "/mmds", body) == "${JSON_ERROR}EOF while parsing $what at line 1 column ${body.len()}." }
+    }
 }
 
 test "nested documents can't exhaust the stack" {
@@ -99,4 +124,18 @@ test "requests are counted and described without metadata" {
     let p = Request { method: .Patch, path: "/vm", body: std.bytes.of_str("{\"a\": 1}") }
     assert p.counter() == ""
     assert p.describe() == "Patch request on \"/vm\" with body \"{\\\"a\\\": 1}\""
+}
+
+test "every counter a request asks for exists" {
+    for top in [
+        "", "version", "vm", "machine-config", "mmds", "hotplug", "enclave", "balloon", "drives", "network-interfaces", "pmem", "entropy",
+        "actions", "boot-source", "logger", "metrics", "serial", "vsock", "cpu-config", "device-passthrough", "snapshot", "nothing"
+    ] {
+        for method in [Method.Get, .Put, .Patch, .Delete] {
+            let counter = Request { method, path: "/$top", body: [] }.counter()
+            if counter.is_empty() { continue }
+            let _ = vmm.metrics.slot("${counter}_count")
+            if method != .Get { let _ = vmm.metrics.slot("${counter}_fails") }
+        }
+    }
 }

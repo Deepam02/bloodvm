@@ -43,9 +43,8 @@ pub struct Setting { pub file: str, pub value: str }
 pub struct Limits { pub file_size: Option<u64> = .None, pub files: u64 = 2048 }
 
 pub fn Options.check(o: Options) fails { Refused } {
-    if !vmm.is_instance_id(o.id) {
-        fail Refused { why: "Invalid instance ID: it takes 1 to 64 letters, digits and hyphens" }
-    }
+    let problem = vmm.instance_id_problem(o.id)
+    if !problem.is_empty() { fail Refused { why: "Invalid instance ID: $problem" } }
     if o.cgroup_version != "1" && o.cgroup_version != "2" {
         fail Refused { why: "${o.cgroup_version} is an invalid cgroup version specifier" }
     }

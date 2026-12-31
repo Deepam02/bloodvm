@@ -4,4 +4,5 @@ export PATH=/bin
 mount -t devtmpfs dev /dev; mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t tmpfs tmp /tmp
 ls -l /dev/kvm
 [ -x /run.sh ] && . /run.sh
-[ -n "$IN_CHROOT" ] || poweroff -f
+# The terminal still sends the last lines, which a power-off would cut.
+[ -n "$IN_CHROOT" ] || { sleep 1; poweroff -f; }

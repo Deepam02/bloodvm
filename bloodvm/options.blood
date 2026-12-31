@@ -54,19 +54,42 @@ pub struct Options {
     pub nested: bool
 }
 
+/// What is wrong with the command line, in Firecracker's words, if that is why
+/// `u` stopped the program.
+pub fn describe_usage(u: cli.Usage) -> Option<str> {
+    let .Error { err } = u.kind else { return .None }
+    let why = match err {
+        .UnknownFlag { flag, .. } => "Found argument '${bare(flag)}' which wasn't expected, or isn't valid in this context."
+        .UnexpectedArgument { token, .. } => "Found argument '${bare(token)}' which wasn't expected, or isn't valid in this context."
+        .MissingValue { flag, .. } => "The argument '${bare(flag)}' requires a value, but none was supplied."
+        .Duplicate { flag, .. } => "The argument '${bare(flag)}' was provided more than once."
+        .Conflict { first_flag, second_flag, .. } => "Argument '${bare(first_flag)}' cannot be used together with argument '${bare(second_flag)}'."
+        .InvalidValue { flag, raw, .. } => "'${bare(flag)}' parameter expected to be a number, but is '$raw'."
+        _ => return .None
+    }
+    .Some(bad_arguments(why))
+}
+
+priv fn bad_arguments(why: str) -> str { "Arguments parsing error: $why \\n\\nFor more information try --help." }
+
+/// `--api-sock <PATH>` without what surrounds the name.
+priv fn bare(flag: str) -> str { flag.trim_matches("-").split(" ")[0].clone() }
+
 /// The filters `o` asks for: none, the built-in ones, or the user's.
-pub fn Options.filters(o: Options) -> host.seccomp.Filters needs { std.sys.Fs, host.seccomp.SeccompSys, host.RamSys } fails { BootError, std.os.Errno, std.sys.IoError } {
+pub fn Options.filters(o: Options) -> host.seccomp.Filters needs { std.os.Libc, host.PipeSys, host.seccomp.SeccompSys, host.RamSys } fails { BootError, std.os.Errno } {
     if o.no_seccomp || !(std.os.target() is .Linux) { return host.seccomp.Filters {} }
     let programs = try {
         match o.seccomp_filter {
-            .Some(path) => vmm.seccomp.read_programs(std.sys.Fs.read_text(path)?)?
+            .Some(path) => {
+                let file = read_filter(path)?
+                match try vmm.seccomp.read_programs(file) {
+                    .Ok(p) => p
+                    .Err(e) => fail BootError.BadConfig { why: e.message() }
+                }
+            }
             .None => vmm.seccomp.default_programs(if std.os.host_cpu() is .X86_64 { .X86_64 } else { .Aarch64 }, o.enable_pci)?
         }
     } catch {
-        std.Malformed { .. } | std.json.Bad { .. } => fail BootError.BadConfig { why: "the system call filter wasn't written by seccompiler" }
-        vmm.seccomp.ProgramsError.Unknown { category } => fail BootError.BadConfig { why: "the system call filter has an unknown thread category, $category" }
-        vmm.seccomp.ProgramsError.Missing { category } => fail BootError.BadConfig { why: "the system call filter has no category $category" }
-        vmm.seccomp.ProgramsError.TooLong { category } => fail BootError.BadConfig { why: "the system call filter for $category is too long for the kernel" }
         // The unit tests compile them.
         vmm.seccomp.Error.UnknownSyscall { .. } | vmm.seccomp.Error.BadCondition { .. } | vmm.seccomp.Error.TooLong { .. } => {
             fail BootError.BadConfig { why: "the built-in system call filters are broken" }
@@ -76,12 +99,30 @@ pub fn Options.filters(o: Options) -> host.seccomp.Filters needs { std.sys.Fs, h
     host.seccomp.Filters.load(programs)?
 }
 
+/// The file at `path`, up to a byte more than a filter may have: it may be endless.
+priv fn read_filter(path: str) -> Vec<u8> needs { std.os.Libc, host.PipeSys } fails { BootError } {
+    let file = match move (try std.os.open(path, std.os.O_RDONLY, 0)) {
+        .Ok(f) => f
+        .Err(e) => fail BootError.BadConfig { why: "Filter file open error: ${os_error(e)}" }
+    }
+    defer std.os.close_quiet(move file)
+    let bytes = std.bytes.Bytes.zeroed(vmm.seccomp.MAX_FILE + 1).into_vec()
+    let end: u64 = 0
+    while end < bytes.len() {
+        match try host.PipeSys.read(file.borrow().raw_fd(), mut bytes[end..]) {
+            .Ok(0) => break
+            .Ok(n) => end += n.to_u64()
+            .Err(e) => fail BootError.BadConfig { why: "Filter deserialization failed: Failed to read input: ${os_error(e)}" }
+        }
+    }
+    bytes[..end].to_vec()
+}
+
 /// Refuses what can't work, including Firecracker options without a BloodVM
 /// counterpart yet: none is ignored silently.
 pub fn Options.check(o: Options) fails { vmm.api.Refused } {
-    if o.no_api && o.config_file is .None { fail vmm.api.Refused { why: "Argument 'config-file' required, but not found." } }
-    let valid = o.id.len() > 0 && o.id.len() <= 64
-    for c in o.id.chars() { if c != '-' && !std.text.is_alphanumeric(c) { valid = false } }
-    if !valid { fail vmm.api.Refused { why: "Invalid instance ID: 1 to 64 alphanumeric characters or hyphens" } }
+    if o.no_api && o.config_file is .None { fail vmm.api.Refused { why: bad_arguments("Argument 'config-file' required, but not found.") } }
+    let problem = vmm.instance_id_problem(o.id)
+    if !problem.is_empty() { fail vmm.api.Refused { why: "Invalid instance ID: $problem" } }
     if o.enable_pci && std.os.target() is .MacOs { fail vmm.api.not_built("--enable-pci on macOS") }
 }

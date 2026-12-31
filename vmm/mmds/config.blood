@@ -4,11 +4,11 @@ namespace vmm.mmds
 pub const DEFAULT_ADDRESS: u32 = 0xa9fe_a9fe
 
 /// Whether a guest needs a session token to read metadata.
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub enum Version { V1, V2 }
 
 /// The body of `PUT /mmds/config` and the `mmds-config` section of a config file.
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 pub struct Config {
     pub version: Version = .V1

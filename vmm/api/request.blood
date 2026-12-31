@@ -45,10 +45,13 @@ pub enum Action {
     LoadSnapshot { load: LoadSnapshot }
     SaveWorkingSet { path: str }
     SetCpuConfig { template: vmm.template.Template }
+    GetEnclave
+    SetEnclave { enclave: vmm.config.Enclave }
+    SetPassthrough { device: vmm.config.Passthrough }
     Unplug { kind: Hotpluggable, id: str, force: bool }
 }
 
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 pub struct NetworkUpdate {
     pub iface_id: str
@@ -65,12 +68,12 @@ pub enum Phase { Always, BeforeStart, AfterStart }
 
 pub fn Action.phase(a: Action) -> Phase {
     match a {
-        .GetInfo | .GetVersion | .GetMachine | .GetConfig | .GetBalloon => .Always
+        .GetInfo | .GetVersion | .GetMachine | .GetConfig | .GetBalloon | .GetEnclave => .Always
         .GetMmds | .PutMmds { .. } | .PatchMmds { .. } => .Always
         // Adding one of these to a running VM is hotplug.
-        .SetDrive { .. } | .SetNetwork { .. } | .SetPmem { .. } => .Always
+        .SetDrive { .. } | .SetNetwork { .. } | .SetPmem { .. } | .SetPassthrough { .. } => .Always
         .SetMachine { .. } | .PatchMachine { .. } | .SetBootSource { .. } | .SetEntropy { .. } | .SetLogger { .. } => .BeforeStart
-        .SetMetrics { .. } | .SetSerial { .. } | .SetVsock { .. } | .SetBalloon { .. } | .SetMmdsConfig { .. } => .BeforeStart
+        .SetMetrics { .. } | .SetSerial { .. } | .SetVsock { .. } | .SetBalloon { .. } | .SetEnclave { .. } | .SetMmdsConfig { .. } => .BeforeStart
         .SetMemoryHotplug { .. } | .SetCpuConfig { .. } | .LoadSnapshot { .. } | .Start => .BeforeStart
         _ => .AfterStart
     }
@@ -114,6 +117,10 @@ pub fn route(r: Request) -> Call fails { Refused } {
             "vm" if id == "config" => .GetConfig
             "mmds" => .GetMmds
             "hotplug" if id == "memory" => .GetMemoryHotplug
+            "enclave" => {
+                r.check_enclave()?
+                .GetEnclave
+            }
             "balloon" => match id {
                 "" => .GetBalloon
                 "statistics" => .GetBalloonStatistics
@@ -146,9 +153,6 @@ pub fn route(r: Request) -> Call fails { Refused } {
                 check_id(id)?
                 let interface = decode<vmm.config.NetworkInterface>(body)?
                 same_interface(id, interface.iface_id)?
-                if interface.guest_mac is .Some(mac) && (try vmm.config.parse_mac(mac)) is .Err(_) {
-                    fail Refused { why: "${BAD_JSON}The provided MAC address is invalid." }
-                }
                 Action.SetNetwork { interface }
             }
             "pmem" => {
@@ -158,13 +162,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
                 Action.SetPmem { pmem }
             }
             "entropy" => Action.SetEntropy { entropy: decode<vmm.config.Entropy>(body)? }
-            "logger" => {
-                let logger = decode<vmm.config.Logger>(body)?
-                if logger.level is .Some(name) && vmm.log.Level.read(name) is .None {
-                    fail Refused { why: "${BAD_JSON}Invalid LevelFilter." }
-                }
-                Action.SetLogger { logger }
-            }
+            "logger" => Action.SetLogger { logger: decode<vmm.config.Logger>(body)? }
             "metrics" => Action.SetMetrics { metrics: decode<vmm.config.Metrics>(body)? }
             "serial" => Action.SetSerial { serial: decode<vmm.config.Serial>(body)? }
             "vsock" => {
@@ -199,7 +197,16 @@ pub fn route(r: Request) -> Call fails { Refused } {
                 _ => fail r.no_such_path("/snapshot/$id")
             }
             "cpu-config" => Action.SetCpuConfig { template: decode_template(body)? }
-            "device-passthrough" => fail not_built("device passthrough")
+            "enclave" => {
+                r.check_enclave()?
+                Action.SetEnclave { enclave: decode<vmm.config.Enclave>(body)? }
+            }
+            "device-passthrough" => {
+                check_id(id)?
+                let device = decode<vmm.config.Passthrough>(body)?
+                same_id(id, device.id)?
+                Action.SetPassthrough { device }
+            }
             _ => fail r.no_such_path(top)
         }
         .Patch => match top {
@@ -246,6 +253,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
                 "drives" => .Drive
                 "pmem" => .Pmem
                 "network-interfaces" => .Network
+                "device-passthrough" => .Passthrough
                 _ => fail r.no_such_path(top)
             }
             check_id(id)?
@@ -266,6 +274,7 @@ pub fn Request.counter(r: Request) -> str {
         "machine-config" => "machine_cfg"
         "mmds" => "mmds"
         "hotplug" => "hotplug_memory"
+        "enclave" if r.method != .Patch => "enclave"
         _ if r.method == .Get => return ""
         "drives" => "drive"
         "network-interfaces" => "network"
@@ -278,6 +287,7 @@ pub fn Request.counter(r: Request) -> str {
         "serial" => "serial"
         "vsock" => "vsock"
         "cpu-config" => "cpu_cfg"
+        "device-passthrough" => "device_passthrough"
         _ => return ""
     }
     "$group.$name"
@@ -319,6 +329,11 @@ priv fn Request.no_such_path(r: Request, path: str) -> Refused {
 }
 
 priv fn unrecognized(verb: str, path: str) -> Refused { Refused { why: "Unrecognized $verb request path `$path`." } }
+
+/// Refuses anything below `/enclave`.
+priv fn Request.check_enclave(r: Request) fails { Refused } {
+    if r.parts().len() > 1 { fail Refused { why: "Enclave endpoint does not support sub-paths." } }
+}
 
 priv fn check_id(id: str) fails { Refused } {
     if id.is_empty() { fail Refused { why: "The ID cannot be empty." } }
@@ -368,23 +383,23 @@ priv fn LoadSnapshot.check_backend(l: LoadSnapshot) fails { Refused } {
     fail Refused { why: "$BAD_JSON$why" }
 }
 
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 priv enum ActionType { FlushMetrics, InstanceStart, SendCtrlAltDel }
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 priv struct ActionBody { pub action_type: ActionType }
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 priv struct WorkingSetBody { pub path: str }
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 priv enum VmState { Paused, Resumed }
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 priv struct StateBody { pub state: VmState }
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 priv struct UnplugBody { pub force: bool = false }
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 priv struct DriveUpdate {
     pub drive_id: str

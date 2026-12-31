@@ -129,3 +129,16 @@ test "extreme sizes don't overflow" {
         assert big.take(u64.MAX / 4)
     }
 }
+
+test "what doesn't fit is lost, and owes nothing" {
+    provide { vmm.testing.Clock.Manual } {
+        let l = bytes_only(3, 2, 300)
+        for _ in 0..5 { assert l.lets_pass(1) }
+        assert !l.lets_pass(1)
+        // More than the bucket holds never passes, nor does it delay anything.
+        assert !l.lets_pass(4)
+        assert l.blocked_until == 0
+        let free = RateLimiter.none()
+        assert free.lets_pass(u64.MAX)
+    }
+}

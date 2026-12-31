@@ -1,0 +1,140 @@
+/// Signals that end the monitor. A handler may interrupt anything, even the
+/// allocator, so it only passes the signal on to a thread that waits for one, and
+/// that thread says the last words. Linux only: elsewhere signals do what they
+/// always do.
+namespace host.signals
+
+pub shareable extern service SignalSys {
+    fn sigaction(signal: i32, @ptr action: [u64], old: u64) -> i32 fails { std.os.Errno } = "sigaction";
+    @c_symbol("host_on_signal") fn handler() -> std.ffi.CFn<fn(i32, u64, u64) -> ()>;
+    /// Blood has no variable that a handler could look into. See `clean.c`.
+    fn keep(value: i32) = "host_keep";
+    fn kept() -> i32 = "host_kept";
+    fn this_is_main() = "host_this_is_main";
+    fn sched_yield() -> i32 = "sched_yield";
+    fn on_main_thread() -> bool = "host_on_main_thread";
+}
+
+// Linux's numbers.
+pub const SIGHUP: i32 = 1
+pub const SIGILL: i32 = 4
+pub const SIGBUS: i32 = 7
+pub const SIGSEGV: i32 = 11
+pub const SIGPIPE: i32 = 13
+pub const SIGXCPU: i32 = 24
+pub const SIGXFSZ: i32 = 25
+pub const SIGSYS: i32 = 31
+
+/// `SA_SIGINFO | SA_ONSTACK`: a thread whose stack ran out has another one.
+const FLAGS: u64 = 0x0800_0004
+/// Offsets of `si_code` and `si_syscall` in `siginfo_t`.
+const INFO_CODE: u64 = 8
+const INFO_SYSCALL: u64 = 24
+/// The code of a signal that a system call filter sent.
+const SYS_SECCOMP: u32 = 1
+/// How long the last words may take, in ns.
+const PATIENCE: u64 = 1_000_000_000
+
+/// Marks a message from a thread that isn't the first.
+const ELSEWHERE: u64 = 1 << 32
+
+/// A signal that arrived.
+pub struct Caught {
+    pub signal: i32
+    /// Who sent it: 0 or less means a process, not the kernel.
+    pub code: i32
+    /// The system call that a filter forbade.
+    pub bad_call: Option<u32>
+    pub on_main_thread: bool
+}
+
+/// Firecracker's exit code for `signal`.
+priv fn exit_code(signal: i32, forbidden: bool) -> i32 {
+    match signal {
+        SIGSYS if forbidden => 148
+        SIGBUS => 149
+        SIGSEGV => 150
+        SIGXFSZ => 151
+        SIGXCPU => 154
+        SIGHUP => 156
+        SIGILL => 157
+        _ => 2
+    }
+}
+
+/// Takes over the signals that end the process, and the one for a lost client,
+/// which doesn't. A failed check isn't among them: Blood reports those itself, and
+/// says where. The caller counts as the main thread from now on.
+pub fn catch_all() needs { SignalSys } fails { std.os.Errno } {
+    if !(std.os.target() is .Linux) { return }
+    SignalSys.this_is_main()
+    // `struct sigaction`: handler, 128 bytes of mask, flags, restorer.
+    let action: [u64; 19] = [0xffff_ffff_ffff_ffff; 19]
+    action[0] = SignalSys.handler().raw()
+    action[17] = FLAGS
+    action[18] = 0
+    for signal in [SIGHUP, SIGILL, SIGBUS, SIGSEGV, SIGPIPE, SIGXCPU, SIGXFSZ, SIGSYS] { let _ = SignalSys.sigaction(signal, action, 0)? }
+}
+
+/// From now on signals go to whoever listens on `p`.
+pub fn pass_on(p: host.Pipe) needs { SignalSys } { SignalSys.keep(p.into) }
+
+/// From now on nobody listens.
+pub fn stop_passing() needs { SignalSys } { SignalSys.keep(0) }
+
+/// Reads what the handler sent.
+pub fn Caught.read(m: host.Message) -> Caught {
+    let signal = (m.tag % ELSEWHERE).to_i32()
+    let code = m.a.to_u32()
+    // `si_code` is signed.
+    let signed = if code < 0x8000_0000 { code.to_i32() } else { (code.to_i64() - 0x1_0000_0000).to_i32() }
+    Caught { signal, code: signed, bad_call: if signal == SIGSYS && code == SYS_SECCOMP { .Some(m.b.to_u32()) } else { .None }, on_main_thread: m.tag < ELSEWHERE }
+}
+
+pub fn Caught.exit_code(c: Caught) -> i32 { exit_code(c.signal, c.bad_call is .Some(_)) }
+
+/// Passes the signal on and, unless a client just went away, ends the process if
+/// nobody else does. It may only use calls every filter allows.
+@c_fn("host_on_signal", signal_safe: true)
+fn on_signal(signal: i32, info: u64, _context: u64) needs { host.PipeSys, host.RamSys, SignalSys } {
+    let code = host.RamSys.load32(info + INFO_CODE)
+    let call = host.RamSys.load32(info + INFO_SYSCALL)
+    let message: [u8; 24] = [0; 24]
+    let tag = signal.to_u64() | (if SignalSys.on_main_thread() { 0 } else { ELSEWHERE })
+    std.bytes.store_u64_le_slice(mut message, 0, tag)
+    std.bytes.store_u64_le_slice(mut message, 8, code.to_u64())
+    std.bytes.store_u64_le_slice(mut message, 16, call.to_u64())
+    let to = SignalSys.kept()
+    // Writing never waits. A signal less in the metrics is better than a halt.
+    let heard = to != 0 && (try host.PipeSys.write(to, message)) is .Ok(_)
+    if signal == SIGPIPE { return }
+    if signal == SIGSYS && code == SYS_SECCOMP { name_call(call) }
+    if heard { wait_for_the_end() }
+    host.PipeSys.exit(exit_code(signal, code == SYS_SECCOMP))
+}
+
+/// Until the last words are said, or have taken too long. Firecracker's filters
+/// forbid `poll`, and a forbidden call in a handler ends the process at once.
+priv fn wait_for_the_end() needs { SignalSys } {
+    let from = std.perf.now_ns()
+    while std.perf.now_ns() - from < PATIENCE { let _ = SignalSys.sched_yield() }
+}
+
+/// Says on standard error which call was forbidden, whatever the log shows. In
+/// one piece, since other threads may be at the same point.
+priv fn name_call(number: u32) needs { host.PipeSys } {
+    let line: [u8; 64] = [0; 64]
+    let digits: u64 = 1
+    let rest = number / 10
+    while rest != 0 { digits += 1; rest /= 10 }
+    let words = b"bloodvm: stopped by forbidden system call "
+    let end = words.len() + digits
+    for i in 0..words.len() { line[i] = words[i] }
+    let left = number
+    for i in 0..digits {
+        line[end - 1 - i] = (left % 10).to_u8() + '0'
+        left /= 10
+    }
+    line[end] = '\n'
+    let _ = try host.PipeSys.write(2, line[..end + 1])
+}

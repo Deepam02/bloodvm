@@ -44,11 +44,9 @@ pub fn Board.connect_doorbells(mut b: Board, vm: host.Vm) needs { host.Hyperviso
 }
 
 /// Builds the model of one configured interface, whose tap is open as `fd`.
-pub fn net_model(c: vmm.config.NetworkInterface, fd: i32) -> vmm.net.Net fails { vmm.config.NetworkError } {
+pub fn net_model(c: vmm.config.NetworkInterface, fd: i32) -> vmm.net.Net {
     let now = std.perf.now_ns()
-    let mac: Option<[u8; 6]> = .None
-    if c.guest_mac is .Some(text) { mac = .Some(vmm.config.parse_mac(text)?) }
-    let net = vmm.net.Net.new(vmm.TapId { id: fd.to_u32() }, mac, c.mtu.map { move m => m.to_u16() })
+    let net = vmm.net.Net.new(vmm.TapId { id: fd.to_u32() }, c.guest_mac.map { move mac => mac.bytes }, c.mtu.map { move m => m.to_u16() })
     net.rx_limiter = vmm.RateLimiter.new(c.rx_rate_limiter, now)
     net.tx_limiter = vmm.RateLimiter.new(c.tx_rate_limiter, now)
     net

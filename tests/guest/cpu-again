@@ -3,7 +3,7 @@
 # Sourced after tests/guest/api-client.
 sock=/tmp/again.sock
 begin() { rm -f $sock; bloodvm --api-sock $sock "$@" < /dev/null > /tmp/out 2>&1 & pid=$!; }
-end() { kill $pid; wait $pid 2> /dev/null; cat /tmp/out; }
+end() { kill $pid; wait $pid 2> /dev/null; cat /tmp/out; echo; }
 # Until the guest has described its processor three times, and has a break.
 three() { n=100; while [ $n -gt 0 ] && [ $(grep -a -c ^stolen /tmp/out) -lt 3 ]; do n=$((n - 1)); usleep 200000; done; }
 save() { req PATCH /vm '{"state": "Paused"}'; req PUT /snapshot/create '{"snapshot_path": "/tmp/state", "mem_file_path": "/tmp/memory"}'; }

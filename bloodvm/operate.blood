@@ -39,7 +39,11 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             if !(load.backend().backend_type is .File) { fail vmm.api.Refused { why: "Working set error: the microVM's memory doesn't come from a file" } }
             save_working_set(path, crew.ram)?
         }
-        .FlushMetrics => c.flush_metrics()
+        .FlushMetrics => {
+            let written = try c.journal.flush(c.meters, c.config)
+            c.update_will()
+            if written is .Err(e) { fail vmm.api.Refused { why: "Internal VMM error: Metrics error: ${os_error(e)}" } }
+        }
         .SendCtrlAltDel => if std.os.host_cpu() is .X86_64 {
             let typed = std.sync.Shared.with_mutex(board.keyboard) { mut k => k.ctrl_alt_del() }
             if !typed { fail vmm.api.Refused { why: "Internal VMM error: I8042 error: i8042 internal buffer full." } }
@@ -88,6 +92,7 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             return c.use_mmds(a)?
         }
         .Unplug { .. } | .SetDrive { .. } | .SetNetwork { .. } | .SetPmem { .. } if board.pci => fail vmm.api.not_built("adding and removing devices of a running microVM")
+        .GetEnclave => fail vmm.api.Refused { why: "Internal VMM error: Operation not supported on Kvm VMs." }
         _ => return pending(a)?
     }
     ""

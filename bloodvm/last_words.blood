@@ -1,0 +1,83 @@
+/// What the log and the metrics say when a signal ends the monitor, as in
+/// Firecracker. A thread of its own says it, since a signal handler hardly may
+/// do anything.
+namespace bloodvm
+
+/// What the thread needs to know, as of the last change.
+pub struct Will { pub journal: Journal, pub config: vmm.config.Config }
+
+/// The waiting thread.
+pub linear struct Witness { priv thread: std.sys.Thread<()>, priv ears: host.Pipe }
+
+const DISMISSED: u64 = 0
+const WITNESS_STACK: u64 = 1 << 18
+
+/// From now on a fatal signal gets last words. The thread keeps to `filter`.
+pub fn Witness.call(c: Control, filter: host.seccomp.Filter) -> Witness needs { Host } fails { std.os.Errno } {
+    let ears = host.Pipe.new()?
+    errdefer ears.close()
+    // The handler must not wait for room.
+    host.dont_block(ears.into)?
+    let thread = match move std.sys.Thread.spawn((ears, filter, c.meters.share(), c.will.share()), std.sys.Thread.Options { stack_bytes: .Some(WITNESS_STACK) }, { move a =>
+        let (from, own, meters, will) = move a
+        listen(from, own, meters, will)
+        meters.release()
+        std.sync.Shared.release_mutex(move will)
+    }) {
+        .Ok(t) => t
+        .Err(refused) => {
+            let (_, _, meters, will) = move refused.arg
+            meters.release()
+            std.sync.Shared.release_mutex(move will)
+            fail std.os.Errno { code: std.os.EAGAIN }
+        }
+    }
+    host.signals.pass_on(ears)
+    Witness { thread, ears }
+}
+
+pub fn Witness.dismiss(move w: Witness) needs { host.PipeSys, host.signals.SignalSys } {
+    host.signals.stop_passing()
+    let Witness { thread, ears } = move w
+    let _ = try ears.send(host.Message { tag: DISMISSED })
+    std.sys.Thread.join(move thread)
+    ears.close()
+}
+
+/// Counts lost clients until a signal ends the process, or nobody needs it any more.
+priv fn listen(ears: host.Pipe, filter: host.seccomp.Filter, m: vmm.metrics.Meters, will: std.sync.Shared<std.sync.Mutex<Will>>) needs { JournalHost, host.seccomp.SeccompSys } {
+    // Without its filter it would be the way around everyone else's.
+    if (try filter.install()) is .Err(_) { host.PipeSys.exit(EXIT_FAILED.to_i32()) }
+    loop {
+        let message = match try ears.receive() { .Ok(one) => one, .Err(_) => return }
+        if message.tag == DISMISSED { return }
+        let caught = host.signals.Caught.read(message)
+        if caught.signal == host.signals.SIGPIPE {
+            m.add(vmm.metrics.slot("signals.sigpipe"), 1)
+        } else {
+            m.set(vmm.metrics.slot(counter_of(caught.signal)), 1)
+            std.sync.Shared.with_mutex(will) { mut w => w.say(caught, m) }
+            host.PipeSys.exit(caught.exit_code())
+        }
+    }
+}
+
+priv fn Will.say(mut w: Will, caught: host.signals.Caught, m: vmm.metrics.Meters) needs { JournalHost } {
+    let from = vmm.log.Origin { module: "vmm::signal_handler", file: "bloodvm/last_words.blood" }
+    if !caught.on_main_thread { w.journal.format.thread = "fc_vcpu" }
+    let _ = w.journal.write(.Error, from, "Shutting down VM after intercepting signal ${caught.signal}, code ${caught.code}.")
+    if caught.bad_call is .Some(number) { let _ = w.journal.write(.Error, from, "Shutting down VM after intercepting a bad syscall ($number).") }
+    if (try w.journal.flush(m, w.config)) is .Err(e) { let _ = w.journal.write(.Error, from, "Failed to write metrics while stopping: ${os_error(e)}") }
+}
+
+priv fn counter_of(signal: i32) -> str {
+    match signal {
+        host.signals.SIGHUP => "signals.sighup"
+        host.signals.SIGILL => "signals.sigill"
+        host.signals.SIGBUS => "signals.sigbus"
+        host.signals.SIGSEGV => "signals.sigsegv"
+        host.signals.SIGXCPU => "signals.sigxcpu"
+        host.signals.SIGXFSZ => "signals.sigxfsz"
+        _ => "seccomp.num_faults"
+    }
+}

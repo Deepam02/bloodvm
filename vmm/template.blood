@@ -15,7 +15,7 @@ pub enum Template {
     Arm64 { it: Arm64 }
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Eq, Show)
 @std.Json(deny_unknown_fields)
 pub struct X86 {
     @std.Json(omit_empty) pub kvm_capabilities: Vec<Text<Capability>> = []
@@ -23,7 +23,7 @@ pub struct X86 {
     @std.Json(omit_empty) pub msr_modifiers: Vec<MsrChange> = []
 }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Eq, Show)
 @std.Json(deny_unknown_fields)
 pub struct Arm64 {
     @std.Json(omit_empty) pub kvm_capabilities: Vec<Text<Capability>> = []
@@ -39,7 +39,7 @@ pub enum Static { C3, T2, T2S, T2CL, T2A, V1N1, None }
 @derive(Copy, Eq, Show)
 pub enum Capability { Need { number: u32 }, Ignore { number: u32 } }
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Eq, Show)
 pub struct LeafChange {
     pub leaf: Text<u32>
     pub subleaf: Text<u32>
@@ -48,21 +48,21 @@ pub struct LeafChange {
     pub modifiers: Vec<CpuidChange>
 }
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub struct CpuidChange { pub register: Text<CpuidRegister>, pub bitmap: Text<Bits32> }
 
 @derive(Copy, Eq, Show)
 pub enum CpuidRegister { Eax, Ebx, Ecx, Edx }
 
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub struct MsrChange { pub addr: Text<u32>, pub bitmap: Text<Bits64> }
 
 /// Changes word `index` of the features a vCPU is created with.
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub struct FeatureChange { pub index: u32, pub bitmap: Text<Bits32> }
 
 /// Changes the register KVM knows as `addr`, which says how wide it is.
-@derive(std.Json, Copy, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Copy, Eq, Show)
 pub struct RegisterChange { pub addr: Text<u64>, pub bitmap: Text<Bits128> }
 
 /// Bits to change: those in `mask` become those of `value`.
@@ -199,6 +199,11 @@ priv fn is_member(bytes: [u8], at: u64) -> bool {
     let next = std.json.skip_ws(bytes, i)
     read is .Ok(_) && next < bytes.len() && bytes[next] == ':'
 }
+
+/// What is wrong with these is said by `refuse`.
+impl<T> vmm.api.Shaped for Text<T> { fn shape() -> vmm.api.Shape { .Free } }
+impl vmm.api.Shaped for Template { fn shape() -> vmm.api.Shape { .Free } }
+impl vmm.api.Shaped for Static { fn shape() -> vmm.api.Shape { .Free } }
 
 impl std.Json for Template {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {

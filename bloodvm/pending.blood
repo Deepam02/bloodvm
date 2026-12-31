@@ -6,14 +6,19 @@ namespace bloodvm
 
 pub fn pending(a: vmm.api.Action) -> str fails { vmm.api.Refused } {
     let what = match a {
-        .Unplug { .. } | .SetDrive { .. } | .SetNetwork { .. } | .SetPmem { .. } => fail vmm.api.Refused { why: "PCI is not enabled" }
+        .Unplug { .. } | .SetDrive { .. } | .SetNetwork { .. } | .SetPmem { .. } | .SetPassthrough { .. } => fail vmm.api.Refused { why: "PCI is not enabled" }
         .PatchPmem { .. } => "pmem rate limiters"
+        .GetEnclave => fail vmm.api.Refused { why: "Enclave config error: No enclave has been configured" }
+        .SetEnclave { .. } => fail vmm.api.Refused { why: NO_ENCLAVES }
         _ => "this request"
     }
     fail vmm.api.not_built(what)
 }
 
+const NO_ENCLAVES: str = "Enclave config error: BloodVM does not run Nitro Enclaves"
+pub const NO_PASSTHROUGH: str = "Incompatible device configuration: Passthrough devices attached, but PCI disabled"
+
 /// Refuses a configuration file that asks for them.
 pub fn check_pending(c: vmm.config.Config) fails { vmm.api.Refused } {
-    if !c.passthrough.is_empty() { fail vmm.api.not_built("device passthrough") }
+    if c.enclave is .Some(_) { fail vmm.api.Refused { why: NO_ENCLAVES } }
 }

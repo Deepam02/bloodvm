@@ -1,6 +1,9 @@
 namespace vmm
 
 test "an instance id can't leave its folder" {
-    for id in ["a", "551e7604-e35c-42b3-b825-416853441234", "-"] { assert is_instance_id(id) }
-    for id in ["", "..", "a/b", "a b", "a_b", "a\0", "é", "x".repeat(65)] { assert !is_instance_id(id) }
+    for id in ["a", "551e7604-e35c-42b3-b825-416853441234", "-", "\u{e9}"] { assert instance_id_problem(id) == "" }
+    for id in ["..", "a/b", "a b", "a\0"] { assert instance_id_problem(id) != "" }
+    assert instance_id_problem("12_3") == "Invalid char (_) at position 2"
+    assert instance_id_problem("") == "Invalid len (0);  the length must be between 1 and 64"
+    assert instance_id_problem("x".repeat(65)) == "Invalid len (65);  the length must be between 1 and 64"
 }

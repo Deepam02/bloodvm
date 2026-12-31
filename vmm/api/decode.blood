@@ -9,50 +9,73 @@ pub const BAD_JSON: str = "An error occurred when deserializing the json body of
 @derive(Eq, Show)
 pub struct Refused { pub why: str, pub status: u16 = 400 }
 
-pub fn decode<T: std.Json>(body: [u8]) -> T fails { Refused } {
-    try { std.json.decode_bytes<T>(body)? } catch {
-        std.json.Bad { at, field, expected, found } => fail Refused {
-            why: "$BAD_JSON${explain(std.json.Bad { at, field, expected, found }, body)}."
-        }
-    }
+/// Reads the body of a request.
+pub fn decode<T: std.Json + Shaped>(body: [u8]) -> T fails { Refused } {
+    try { parse<T>(body)? } catch { Unread { why } => fail unread(why) }
 }
 
 /// Reads a configuration file.
-pub fn decode_file<T: std.Json>(text: [u8]) -> T fails { Refused } {
-    try { std.json.decode_bytes<T>(text)? } catch {
-        std.json.Bad { at, field, expected, found } => fail Refused { why: "Invalid JSON: ${explain(std.json.Bad { at, field, expected, found }, text)}" }
+pub fn decode_file<T: std.Json + Shaped>(text: [u8]) -> T fails { Refused } {
+    try { parse<T>(text)? } catch { Unread { why } => fail Refused { why: "Invalid JSON: $why" } }
+}
+
+priv struct Unread { why: str }
+priv fn unread(why: str) -> Refused { Refused { why: "An error occurred when deserializing the json body of a request: $why." } }
+
+priv fn parse<T: std.Json + Shaped>(body: [u8]) -> T fails { Unread } {
+    try { std.json.decode_bytes<T>(body)? } catch {
+        std.json.Bad { at, field, expected, found } => fail Unread { why: explain(std.json.Bad { at, field, expected, found }, body, Shaped.shape<T>()) }
     }
 }
 
 /// What a missing field sounds like where decoding can't tell by itself.
-pub fn missing(field: str, body: [u8]) -> Refused {
-    Refused { why: "${BAD_JSON}missing field `$field` at ${place(body, body.len())}." }
+pub fn missing(field: str, body: [u8]) -> Refused { unread("missing field `$field` at ${place(body, body.len())}") }
+
+/// The same for a section of a configuration file.
+pub fn missing_in(section: str, field: str, text: [u8]) -> Refused {
+    let end = try { path_end(text, section)? } catch { std.json.Bad { .. } => text.len() }
+    Refused { why: "Invalid JSON: missing field `$field` at ${place(text, end)}" }
 }
 
-/// `bad` as serde would put it.
-pub fn explain(bad: std.json.Bad, body: [u8]) -> str {
+priv fn path_end(text: [u8], section: str) -> u64 fails { std.json.Bad } {
+    let value = std.json.Cursor.new(text).field(section)?
+    value.offset() + value.raw()?.len()
+}
+
+/// `bad` as serde would put it. `whole` is what the body should look like.
+pub fn explain(bad: std.json.Bad, body: [u8], whole: Shape) -> str {
     if bad.expected.starts_with(vmm.template.SAID) { return "${bad.expected[1..]} at ${place(body, bad.at)}" }
     let field = bad.field ?? ""
     let start = std.num.min(bad.at, body.len())
-    while start < body.len() && std.bytes.of_str(" \t\r\n").contains(body[start]) { start += 1 }
+    start += skip_space(body[start..])
     let end = token_end(body, start)
     let token = std.text.from_utf8_lossy(body[start..end])
     let numeric = bad.expected.starts_with("u")
-    let wanted = match bad.expected { "bool" => "a boolean", "str" => "a string", other => other }
+    let path = path_to(body, start)
+    let shape = whole.at(path)
+    let wanted = match shape {
+        .Fields { .. } if bad.expected != "a list" => "struct ${bad.expected}"
+        _ => match bad.expected { "bool" => "a boolean", "str" => "a string", other => other }
+    }
     let what = match bad.found {
         .Missing => "missing field `$field`"
-        .End => return "EOF while parsing a value at ${place(body, body.len())}"
+        .End => return "EOF while parsing ${unfinished(body)} at ${place(body, body.len())}"
         _ if bad.expected == "a unique field" => "duplicate field `$field`"
-        _ if bad.expected == "a known field" => "unknown field `$field`"
+        _ if bad.expected == "a known field" => "unknown field `$field`${whole.at(path[..path.len().saturating_sub(1)]).listed()}"
         _ if bad.expected == "a JSON value" => return match broken_word(body, start) {
             .Some(at) => "expected ident at ${place(body, at + 1)}"
             .None => "expected value at ${place(body, start + 1)}"
         }
         _ if bad.expected == "the end of the input" => return "trailing characters at ${place(body, start + 1)}"
+        .Number if bad.expected == "a shared size" => return "dmb_size_mib ($token) must be a multiple of 2 between 2 and 256 MiB at ${place(body, after_object(body, end))}"
         .Number if numeric && !token.contains(".") => "invalid value: integer `$token`, expected ${bad.expected}"
         .Number => "invalid type: ${if token.contains(".") { "floating point" } else { "integer" }} `$token`, expected $wanted"
-        .Str if numeric || bad.expected == "bool" => "invalid type: string $token, expected $wanted"
-        .Str => "unknown variant `${token.trim_matches("\"")}`"
+        // These two are only noticed when the object around them has been read.
+        .Str if bad.expected == "a MAC address" => return "The provided MAC address is invalid. at ${place(body, after_object(body, end))}"
+        .Str if bad.expected == "a PCI address" => return "Invalid device passthrough SBDF: ${token.trim_matches("\"")} at ${place(body, after_object(body, end))}"
+        .Str if bad.expected == "a log level" => return "Invalid LevelFilter at ${place(body, after_object(body, end))}"
+        .Str if !(shape is .Words { .. }) => "invalid type: string $token, expected $wanted"
+        .Str => "unknown variant `${token.trim_matches("\"")}`${shape.listed()}"
         .True | .False => "invalid type: boolean `$token`, expected $wanted"
         .Null => "invalid type: null, expected $wanted"
         .Open if wanted == "a list" => return "invalid type: map, expected a sequence at ${place(body, start)}"
@@ -61,6 +84,39 @@ pub fn explain(bad: std.json.Bad, body: [u8]) -> str {
         _ => return "expected ${bad.expected} at ${place(body, start + 1)}"
     }
     "$what at ${place(body, end)}"
+}
+
+/// What the end of `body` cuts short.
+priv fn unfinished(body: [u8]) -> str {
+    let open: Vec<u8> = []
+    let last: u8 = ','
+    let i: u64 = 0
+    while i < body.len() {
+        let c = body[i]
+        if c == '"' {
+            i = token_end(body, i)
+            if i == body.len() && !ends_string(body) { return "a string" }
+            last = c
+            continue
+        }
+        match c {
+            '{' | '[' => open.push(c)
+            '}' | ']' => { let _ = try open.pop() }
+            _ => {}
+        }
+        if skip_space([c]) == 0 { last = c }
+        i += 1
+    }
+    if last == ',' || last == ':' || open.is_empty() { return "a value" }
+    if open[open.len() - 1] == '{' { "an object" } else { "a list" }
+}
+
+/// Whether the string that reaches the end of `body` ends there too.
+priv fn ends_string(body: [u8]) -> bool {
+    let slashes: u64 = 0
+    let n = body.len()
+    while slashes + 1 < n && body[n - 2 - slashes] == '\\' { slashes += 1 }
+    body[n - 1] == '"' && slashes % 2 == 0
 }
 
 /// Where the word at `at` stops being the `null`, `true` or `false` it starts as.
@@ -88,6 +144,42 @@ priv fn place(body: [u8], at: u64) -> str {
         }
     }
     "line $line column $column"
+}
+
+/// The end of the object whose last member ends at `at`, or `at` if more follow.
+priv fn after_object(body: [u8], at: u64) -> u64 {
+    let end = at + skip_space(body[at..])
+    if end < body.len() && body[end] == '}' { end + 1 } else { end }
+}
+
+priv fn skip_space(text: [u8]) -> u64 {
+    let n: u64 = 0
+    while n < text.len() && std.bytes.of_str(" \t\r\n").contains(text[n]) { n += 1 }
+    n
+}
+
+/// The keys that lead to the token at `at`, or to that key itself.
+priv fn path_to(body: [u8], at: u64) -> Vec<str> {
+    let path: Vec<str> = []
+    let i: u64 = 0
+    while i < at {
+        match body[i] {
+            '{' => path.push("")
+            '}' => { let _ = try path.pop() }
+            '"' => {
+                let end = token_end(body, i)
+                let next = end + skip_space(body[end..])
+                if next < body.len() && body[next] == ':' && !path.is_empty() {
+                    path[path.len() - 1] = std.text.from_utf8_lossy(body[i + 1..std.num.max(end, i + 2) - 1])
+                }
+                i = end
+                continue
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    path
 }
 
 /// Where the token at `at` ends. An object ends at its closing brace.

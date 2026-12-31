@@ -5,24 +5,44 @@ namespace vmm.seccomp
 pub struct Programs { pub vmm: Vec<u64>, pub vcpu: Vec<u64> }
 
 @derive(Eq, Show)
-pub enum ProgramsError { Unknown { category: str }, Missing { category: str }, TooLong { category: str } }
+pub enum ProgramsError {
+    TooLarge { bytes: u64 }
+    Malformed
+    Unknown { categories: str }
+    Missing { category: str }
+    TooLong { category: str }
+}
+
+/// Firecracker's words, after "Seccomp error: ".
+pub fn ProgramsError.message(e: ProgramsError) -> str {
+    match e {
+        .TooLarge { bytes } => "Filter deserialization failed: Input size $bytes exceeds limit of $MAX_FILE bytes"
+        .Malformed => "Filter deserialization failed: Bitcode deserialization failed: bitcode error"
+        .Unknown { categories } => "Invalid thread categories: $categories"
+        .Missing { category } => "Missing thread category: $category"
+        .TooLong { category } => "The filter for $category exceeds the kernel's $MAX_INSTRUCTIONS instructions"
+    }
+}
 
 /// The categories Firecracker takes. BloodVM has no `api` or `blk_worker`
 /// thread; their filters are accepted and unused.
 priv const CATEGORIES: [str; 4] = ["vmm", "api", "vcpu", "blk_worker"]
 priv const OPTIONAL: str = "blk_worker"
 
-/// Reads what the `seccompiler` command wrote: compiled programs by category, in any case.
-pub fn read_programs(text: str) -> Programs fails { std.json.Bad, ProgramsError } {
+/// Reads what a `seccompiler` wrote: Firecracker's, ours, or that of BloodVM
+/// 0.1, which was JSON. Categories come in any case.
+pub fn read_programs(file: [u8]) -> Programs fails { ProgramsError } {
+    if file.len() > MAX_FILE { fail ProgramsError.TooLarge { bytes: file.len() } }
+    // As a binary file, this would have 123 categories.
+    let found = if file.len() > 0 && file[0] == 0x7b { (try std.json.decode_bytes<Map<str, Vec<u64>>>(file)).ok() } else { unpack(file) }
+    let .Some(programs) = found else { fail .Malformed }
     let all = Map.new<str, Vec<u64>>()
-    for (name, code) in move std.json.decode<Map<str, Vec<u64>>>(text)?.into_entries() {
-        let category = name.ascii_lower_str()
-        if !CATEGORIES[..].any({ c => c == category }) { fail ProgramsError.Unknown { category } }
-        if code.len() > MAX_INSTRUCTIONS { fail ProgramsError.TooLong { category } }
-        all.insert(category, code)
-    }
+    for (name, code) in move programs.into_entries() { all.insert(name.ascii_lower_str(), code) }
+    let unknown = all.keys().filter { name => !CATEGORIES[..].any({ c => c == name }) }
+    if !unknown.is_empty() { fail ProgramsError.Unknown { categories: std.text.join(unknown, ",") } }
     for category in CATEGORIES {
         if category != OPTIONAL && !all.contains(category) { fail ProgramsError.Missing { category: category.clone() } }
+        if (all.get(category) ?? []).len() > MAX_INSTRUCTIONS { fail ProgramsError.TooLong { category: category.clone() } }
     }
     Programs { vmm: all.get("vmm") ?? [], vcpu: all.get("vcpu") ?? [] }
 }

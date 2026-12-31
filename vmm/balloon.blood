@@ -25,7 +25,7 @@ const CONFIG_ACTUAL: u64 = 4
 const HINT_STOP: u32 = 0
 const HINT_DONE: u32 = 1
 
-@derive(std.Json, Eq, Show)
+@derive(std.Json, vmm.api.Shaped, Eq, Show)
 @std.Json(deny_unknown_fields)
 pub struct Config {
     pub amount_mib: u32

@@ -16,7 +16,7 @@ priv fn load_x86_kernel(file: std.os.Fd, memory: host.Memory) -> vmm.x86.Kernel 
     let kernel = match move examined {
         .Ok(k) => k
         .Err(e) => fail BootError.BadConfig { why: match e {
-            .NotAKernel => "the kernel is neither an x86-64 ELF file nor a bzImage"
+            .NotAKernel => "System configuration error: Cannot load kernel due to invalid memory configuration or invalid kernel image: Kernel Loader: failed to load bzImage kernel image: Kernel Loader: Invalid bzImage"
             .Truncated => "the kernel file is cut short"
             .Malformed => "the kernel file is malformed"
             .TooLow => "the kernel wants to load below 1 MiB"

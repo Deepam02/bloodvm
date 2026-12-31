@@ -23,6 +23,11 @@ cat > "$work/no-fsync.json" <<'J'
  "api": {"default_action": "allow", "filter_action": "trap", "filter": []},
  "vcpu": {"default_action": "allow", "filter_action": "trap", "filter": [{"syscall": "fsync", "comment": "for the test"}]}}
 J
+echo '{"boot-source": {"kernel_image_path": "/guest/Image", "initrd_path": "/guest/initrd", "boot_args": "console=ttyS0 reboot=k panic=1 i8042.dumbkbd rdinit=/bin/true"}, "drives": []}' > "$work/small.json"
+theirs=
+if [ -e "$FIRECRACKER/seccompiler-bin-v1.19.0-$ARCH" ]; then
+  theirs="guest/seccompiler=$FIRECRACKER/seccompiler-bin-v1.19.0-$ARCH guest/firecracker.json=$FIRECRACKER/seccomp-filter-v1.19.0-$ARCH.json"
+fi
 module drivers/block/loop "$work/loop.ko"
 cat > "$work/script" <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
@@ -31,8 +36,8 @@ run() { rm -f /guest/v.sock; (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm
 threads() { cat $(grep -l -E '^Name:.(bloodvm|fc_vcpu)' /proc/$(pidof bloodvm)/task/*/status) | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
 
 run & sleep 2
-expect every-thread-filtered test "$(threads Seccomp)" = " 5 Seccomp: 2"
-expect no-new-privileges test "$(threads NoNewPrivs)" = " 5 NoNewPrivs: 1"
+expect every-thread-filtered test "$(threads Seccomp)" = " 6 Seccomp: 2"
+expect no-new-privileges test "$(threads NoNewPrivs)" = " 6 NoNewPrivs: 1"
 wait
 expect default-exit test "$(cat /tmp/code)" = 0
 expect default-guest-passes sh -c "grep -q 'ok console-input' /tmp/log && grep -q 'guest done' /tmp/log && ! grep -q 'not ok' /tmp/log"
@@ -43,13 +48,30 @@ run --seccomp-filter /tmp/filter
 expect forbidden-call-kills test "$(cat /tmp/code)" = 148
 expect forbidden-call-named grep -q "forbidden system call $([ $(uname -m) = x86_64 ] && echo 74 || echo 82)" /tmp/log
 run --seccomp-filter /guest/no-fsync.json
-expect uncompiled-filter-refused grep -q "wasn't written by seccompiler" /tmp/log
+expect uncompiled-filter-refused grep -q 'Seccomp error: Filter deserialization failed' /tmp/log
+# Programs of one project run under filters compiled by the other's tool.
+firecracker --seccomp-filter /tmp/filter --no-api --config-file /none > /tmp/log 2>&1
+expect firecracker-reads-our-filter sh -c "! grep -q Seccomp /tmp/log && grep -q 'config' /tmp/log"
+if [ -s /guest/seccompiler ]; then
+  cp /guest/seccompiler /tmp/; chmod +x /tmp/seccompiler
+  /tmp/seccompiler --target-arch $(uname -m) --input-file /guest/no-fsync.json --output-file /tmp/theirs
+  run --seccomp-filter /tmp/theirs
+  expect their-filter-works test "$(cat /tmp/code)" = 148
+  /tmp/seccompiler --target-arch $(uname -m) --input-file /guest/firecracker.json --output-file /tmp/theirs
+  # It lacks calls that BloodVM makes, which must not end it silently.
+  run --seccomp-filter /tmp/theirs
+  expect their-built-in-filter-says-what-it-forbids sh -c "test $(cat /tmp/code) = 148 && grep -aq 'forbidden system call' /tmp/log"
+  grep -a 'forbidden' /tmp/log
+  seccompiler --target-arch $(uname -m) --input-file /guest/firecracker.json --output-file /tmp/ours
+  timeout 12 firecracker --seccomp-filter /tmp/ours --no-api --config-file /guest/small.json < /dev/null > /tmp/log 2>&1
+  expect firecracker-runs-under-our-filter test $? = 0
+fi
 run --seccomp-filter /tmp/filter --no-seccomp
 expect flags-exclude-each-other test "$(cat /tmp/code)" = 153
 run --log-path /dev/full --metrics-path /tmp/metrics
 expect lost-log-lines-counted grep -q '"missed_log_count":[1-9]' /tmp/metrics
 run --no-seccomp & sleep 2
-expect no-seccomp test "$(threads Seccomp)" = " 5 Seccomp: 0"
+expect no-seccomp test "$(threads Seccomp)" = " 6 Seccomp: 0"
 wait
 
 # A running VM moves to another disk and logs its first line, which takes the
@@ -93,7 +115,7 @@ for thread in vmm vcpu; do
 done
 echo finished
 S
-tools/nested/run.sh "$work/script" 60 bin/seccompiler=.build/seccompiler-$ARCH bin/probe=.build/probe-$ARCH \
+tools/nested/run.sh "$work/script" 110 $theirs guest/small.json="$work/small.json" bin/seccompiler=.build/seccompiler-$ARCH bin/probe=.build/probe-$ARCH \
   guest/loop.ko="$work/loop.ko" guest/zone=/usr/share/zoneinfo/Asia/Kolkata guest/test-initrd="$work/initrd" guest/vm.json="$work/vm.json" guest/disk.img="$work/disk.img" guest/pmem.img="$work/pmem.img" guest/no-fsync.json="$work/no-fsync.json" > "$work/out"
 grep -aE '^(ok|not ok|finished)|forbidden' "$work/out" || true
 grep -q '^finished' "$work/out" && ! grep -q '^not ok' "$work/out" && echo PASS || { echo FAIL; exit 1; }

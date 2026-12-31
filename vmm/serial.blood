@@ -25,6 +25,8 @@ pub struct Uart {
     priv divisor: u16 = 12
     priv tx_pending: bool = false
     priv input: std.VecDeque<u8> = std.VecDeque.new()
+    /// Limits output. A snapshot doesn't keep it, as in Firecracker.
+    pub limiter: vmm.RateLimiter = vmm.RateLimiter.none()
 }
 
 pub fn Uart.new() -> Uart { Uart {} }

@@ -54,7 +54,11 @@ pub fn Board.save_devices(b: Board) -> Vec<Vec<u8>> needs { vmm.Ram, vmm.Irq, vm
 pub fn Board.restore(b: Board, s: vmm.snapshot.State, mut mmds: vmm.mmds.Mmds) needs { DeviceHost } fails { vmm.snapshot.Bad } {
     if s.devices.len() != b.slots.len() { fail .Contents }
     let uart = vmm.serial.Uart.restore(s.serial)?
-    std.sync.Shared.with_mutex(b.uart) { mut u => u = uart.clone() }
+    std.sync.Shared.with_mutex(b.uart) { mut u =>
+        let limiter = u.limiter
+        u = uart.clone()
+        u.limiter = limiter
+    }
     if b.is_x86() {
         let keyboard = vmm.x86.Keyboard.restore(s.platform)?
         std.sync.Shared.with_mutex(b.keyboard) { mut k => k = keyboard.clone() }

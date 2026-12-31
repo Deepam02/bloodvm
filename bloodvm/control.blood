@@ -8,7 +8,6 @@ const VERSION: str = "0.1.0"
 
 const CLIENTS_MAX: u64 = 10
 const READ_SIZE: u64 = 4096
-const HERE: str = "bloodvm/control.blood"
 /// Linux's number for it.
 const ENOSYS: i64 = 38
 
@@ -23,8 +22,8 @@ priv struct Client {
     pub output: Vec<u8> = []
     /// The client has been told to send the body it announced.
     pub invited: bool = false
-    /// The request being answered uses something deprecated.
-    pub deprecated: bool = false
+    /// What the request being answered uses that is deprecated.
+    pub deprecated: Option<str> = .None
     /// Nothing more will be read.
     pub done: bool = false
     /// When the request being answered was read.
@@ -43,8 +42,12 @@ pub linear struct Control {
     pub state: VmState = .NotStarted
     pub journal: Journal
     pub meters: vmm.metrics.Meters
+    /// What to log and report if a signal ends the monitor.
+    pub will: std.sync.Shared<std.sync.Mutex<Will>>
     /// Where the guest's serial output goes.
     pub console: i32 = 1
+    /// How much of it there may be.
+    pub console_limit: Option<vmm.config.TokenBucket> = .None
     pub boot_timer: bool
     /// Whether new microVMs have their devices behind PCI.
     pub pci: bool
@@ -84,17 +87,25 @@ pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } 
     let mmds = open_mmds(o)?
     let meters = vmm.metrics.Meters.new()
     let journal = Journal.new(o.id, meters)
-    let c = Control { body_limit: o.http_api_max_payload_size, config: vmm.config.Config { drives: [] }, mmds, journal, meters, boot_timer: o.boot_timer, pci: o.enable_pci }
-    errdefer c.close()
-    c.journal.set_logger(vmm.config.Logger {
+    let config = vmm.config.Config { drives: [] }
+    let will = std.sync.Shared.new_mutex(Will { journal: journal.clone(), config: config.clone() })
+    Control { body_limit: o.http_api_max_payload_size, config, mmds, journal, meters, will, boot_timer: o.boot_timer, pci: o.enable_pci }
+}
+
+/// Opens the log and the metrics file that `o` names.
+pub fn Control.open_journal(mut c: Control, o: Options) needs { ControlHost } fails { vmm.api.Refused } {
+    let logger = vmm.config.Logger {
         log_path: o.log_path.clone()
-        level: o.level.clone()
+        level: vmm.log.Level.read(o.level ?? "")
         show_level: .Some(o.show_level)
         show_log_origin: .Some(o.show_log_origin)
         module: o.module.clone()
-    })?
-    c.log("Running BloodVM v$VERSION")
-    if o.metrics_path is .Some(path) { c.journal.set_metrics(vmm.config.Metrics { metrics_path: path.clone() })? }
+    }
+    try { c.journal.set_logger(logger)? } catch { vmm.api.Refused { why, .. } => fail at_start("logger", why) }
+    c.write(.Info, from_main(), "Running BloodVM v$VERSION")
+    if o.metrics_path is .Some(path) {
+        try { c.journal.set_metrics(vmm.config.Metrics { metrics_path: path.clone() })? } catch { vmm.api.Refused { why, .. } => fail at_start("metrics", why) }
+    }
     if o.start_time_us is .Some(us) {
         // The jailer reads the same clock.
         let now = std.perf.now_ns() / 1000
@@ -104,7 +115,6 @@ pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } 
         let used = host.cpu_time_ns() / 1000
         if used > us { c.meters.set(vmm.metrics.slot("api_server.process_startup_time_cpu_us"), used - us + (o.parent_cpu_time_us ?? 0)) }
     }
-    c
 }
 
 /// Opens the API socket and reads the metadata, as `o` says.
@@ -112,12 +122,18 @@ pub fn Control.open(mut c: Control, o: Options) needs { ControlHost } fails { vm
     if !o.no_api {
         c.listener = match try host.open_socket(o.api_sock) {
             .Ok(fd) => fd
-            .Err(_) => fail vmm.api.Refused { why: "RunWithApiError error: Failed to open the API socket at: ${o.api_sock}. Check that it is not already used." }
+            .Err(e) if e.code == std.os.EADDRINUSE => fail vmm.api.Refused { why: "RunWithApiError error: Failed to open the API socket at: ${o.api_sock}. Check that it is not already used." }
+            .Err(e) => fail vmm.api.Refused { why: "RunWithApiError error: Failed to bind and run the HTTP server: IO error: ${os_error(e)}" }
         }
-        c.log("Listening on API socket (${std.json.encode(o.api_sock)}).")
-        c.log("API server started.")
+        c.write(.Info, vmm.log.Origin { module: "firecracker::api_server_adapter", file: "bloodvm/control.blood" }, "Listening on API socket (${std.json.encode(o.api_sock)}).")
+        c.write(.Info, from_server(), "API server started.")
     }
     if o.metadata is .Some(path) { c.load_metadata(path)? }
+}
+
+/// How Firecracker puts an error of the API's when an option caused it.
+priv fn at_start(what: str, why: str) -> vmm.api.Refused {
+    vmm.api.Refused { why: "Could not initialize $what: ${std.text.join(why.split(": ")[1..].to_vec(), ": ")}" }
 }
 
 pub fn Control.close(move c: Control) needs { host.PipeSys } {
@@ -125,20 +141,41 @@ pub fn Control.close(move c: Control) needs { host.PipeSys } {
     if c.listener >= 0 { let _ = host.PipeSys.close(c.listener) }
     c.opened.close()
     for s in c.served { let _ = host.PipeSys.close(s.socket) }
-    let Control { meters, .. } = move c
+    let Control { meters, will, .. } = move c
+    std.sync.Shared.release_mutex(move will)
     meters.release()
 }
 
-pub fn Control.log(c: Control, message: str) needs { JournalHost } { c.write(.Info, message) }
-pub fn Control.debug(c: Control, message: str) needs { JournalHost } { c.write(.Debug, message) }
-pub fn Control.warn(c: Control, message: str) needs { JournalHost } { c.write(.Warn, message) }
-pub fn Control.error(c: Control, message: str) needs { JournalHost } { c.write(.Error, message) }
+pub fn Control.log(c: Control, message: str) needs { JournalHost } { c.write(.Info, from_vmm(), message) }
+pub fn Control.warn(c: Control, message: str) needs { JournalHost } { c.write(.Warn, from_vmm(), message) }
+pub fn Control.debug(c: Control, message: str) needs { JournalHost } { c.write(.Debug, from_vmm(), message) }
+pub fn Control.error(c: Control, message: str) needs { JournalHost } { c.write(.Error, from_vmm(), message) }
 
-priv fn Control.write(c: Control, level: vmm.log.Level, message: str) needs { JournalHost } {
-    if !c.journal.write(level, HERE, message) { c.meters.add(vmm.metrics.slot("logger.missed_log_count"), 1) }
+priv fn from_vmm() -> vmm.log.Origin { vmm.log.Origin { module: "vmm::rpc_interface", file: "bloodvm/control.blood" } }
+priv fn from_server() -> vmm.log.Origin { vmm.log.Origin { module: "firecracker::api_server", file: "bloodvm/control.blood" } }
+priv fn from_api() -> vmm.log.Origin { vmm.log.Origin { module: "firecracker::api_server::parsed_request", file: "bloodvm/control.blood" } }
+pub fn from_main() -> vmm.log.Origin { vmm.log.Origin { module: "firecracker", file: "bloodvm/main.blood" } }
+
+pub fn Control.write(c: Control, level: vmm.log.Level, from: vmm.log.Origin, message: str) needs { JournalHost } {
+    if !c.journal.write(level, from, message) { c.meters.add(vmm.metrics.slot("logger.missed_log_count"), 1) }
 }
 
-pub fn Control.flush_metrics(mut c: Control) needs { JournalHost } { c.journal.flush(c.meters, c.config) }
+/// Writes the metrics that are due.
+pub fn Control.flush_metrics(mut c: Control) needs { JournalHost } {
+    if (try c.journal.flush(c.meters, c.config)) is .Err(e) {
+        c.meters.add(vmm.metrics.slot("logger.missed_metrics_count"), 1)
+        c.write(.Error, from_main(), "Failed to write metrics: ${os_error(e)}")
+    }
+    c.update_will()
+}
+
+/// Makes a signal's last words go where the log and the metrics go now.
+pub fn Control.update_will(c: Control) {
+    std.sync.Shared.with_mutex(c.will) { mut w =>
+        w.journal = c.journal.clone()
+        w.config = c.config.clone()
+    }
+}
 
 /// What to wait for: the listening socket, then the clients.
 pub fn Control.watches(c: Control) -> Vec<host.Watch> {
@@ -257,22 +294,19 @@ priv fn Control.invite(mut c: Control, i: u64) needs { host.PipeSys } {
 
 priv fn Control.understand(mut c: Control, i: u64, r: vmm.api.Request) -> Option<vmm.api.Action> needs { ControlHost } {
     c.clients[i].asked_ns = std.perf.now_ns()
-    c.log("The API server received a ${r.describe()}.")
+    c.write(.Info, from_api(), "The API server received a ${r.describe()}.")
     let counter = r.counter()
     if !counter.is_empty() { c.meters.add(vmm.metrics.slot("${counter}_count"), 1) }
     match try vmm.api.route(r) {
         .Err(e) => {
             if !counter.is_empty() && r.method != .Get { c.meters.add(vmm.metrics.slot("${counter}_fails"), 1) }
-            c.clients[i].deprecated = false
-            c.answer(i, .Err(e.clone()))
+            c.write(.Error, from_server(), e.why)
+            c.respond(i, vmm.api.Response.fault(e.status, e.why))
             .None
         }
         .Ok(call) => {
-            c.clients[i].deprecated = call.deprecated is .Some(_)
-            if call.deprecated is .Some(why) {
-                c.meters.add(vmm.metrics.slot("deprecated_api.deprecated_http_api_calls"), 1)
-                c.write(.Warn, why)
-            }
+            c.clients[i].deprecated = call.deprecated.clone()
+            if call.deprecated is .Some(_) { c.meters.add(vmm.metrics.slot("deprecated_api.deprecated_http_api_calls"), 1) }
             if (try call.action.check_phase(c.state != .NotStarted)) is .Err(e) {
                 c.answer(i, .Err(e.clone()))
                 return .None
@@ -290,10 +324,13 @@ pub fn Control.answer(mut c: Control, i: u64, result: Result<str, vmm.api.Refuse
         .Err(e) => vmm.api.Response.fault(e.status, e.why)
     }
     match result {
-        .Ok(_) => c.log("The request was executed successfully. Status code: ${if r.status == 204 { "204 No Content" } else { "200 OK" }}.")
-        .Err(e) => c.error("Received Error. Status code: ${e.status} ${status_name(e.status)}. Message: ${e.why}")
+        .Ok(_) => c.write(.Info, from_api(), "The request was executed successfully. Status code: ${if r.status == 204 { "204 No Content" } else { "200 OK" }}.")
+        .Err(e) => c.write(.Error, from_api(), "Received Error. Status code: ${e.status} ${status_name(e.status)}. Message: ${e.why}")
     }
-    r.deprecated = c.clients[i].deprecated
+    if c.clients[i].deprecated is .Some(what) {
+        c.write(.Warn, from_server(), what)
+        r.deprecated = true
+    }
     c.respond(i, r)
     // Firecracker's test harness wants this after every request.
     c.debug("Total previous API call duration: ${since_us(c.clients[i].asked_ns)} us.")

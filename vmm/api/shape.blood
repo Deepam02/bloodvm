@@ -1,0 +1,79 @@
+/// What a JSON type accepts, read off the type itself, so that errors can list it.
+namespace vmm.api
+
+/// The names of an object's fields or an enum's words, and what each field takes.
+@derive(Eq, Show)
+pub enum Shape { Free, Fields { names: Vec<str>, inner: Vec<Shape> }, Words { names: Vec<str> } }
+
+@deriver(vmm.api.derive_shaped, attr_owner: std.Json)
+pub trait vmm.api.Shaped { fn shape() -> Shape from {} }
+
+impl Shaped for bool { fn shape() -> Shape { .Free } }
+impl Shaped for u8 { fn shape() -> Shape { .Free } }
+impl Shaped for u16 { fn shape() -> Shape { .Free } }
+impl Shaped for u32 { fn shape() -> Shape { .Free } }
+impl Shaped for u64 { fn shape() -> Shape { .Free } }
+impl Shaped for str { fn shape() -> Shape { .Free } }
+impl Shaped for std.json.Value { fn shape() -> Shape { .Free } }
+impl<T> Shaped for std.Map<str, T> { fn shape() -> Shape { .Free } }
+impl<T: Shaped> Shaped for Option<T> { fn shape() -> Shape { Shaped.shape<T>() } }
+impl<T: Shaped> Shaped for Vec<T> { fn shape() -> Shape { Shaped.shape<T>() } }
+impl<T: Shaped> Shaped for std.FieldPatch<T> { fn shape() -> Shape { Shaped.shape<T>() } }
+
+/// What is found by following the keys `path`.
+pub fn Shape.at(s: Shape, path: [str]) -> Shape {
+    let here = s.clone()
+    for key in path {
+        here = match here {
+            .Fields { names, inner } => match names.find_index({ n => n == key }) {
+                .Some(i) => inner[i].clone()
+                .None => .Free
+            }
+            _ => .Free
+        }
+    }
+    here
+}
+
+/// The names to choose from, the way serde lists them, or nothing.
+pub fn Shape.listed(s: Shape) -> str {
+    let names = match s { .Fields { names, .. } | .Words { names } => names.clone(), .Free => return "" }
+    let quoted = ["`$n`" for n in names]
+    match quoted.len() {
+        0 => ", there are no fields"
+        1 => ", expected ${quoted[0]}"
+        2 => ", expected ${quoted[0]} or ${quoted[1]}"
+        _ => ", expected one of ${std.text.join(quoted, ", ")}"
+    }
+}
+
+pub fn derive_shaped(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let b = std.meta.builder(s)
+    try {
+        let names: Vec<std.meta.ListItem> = []
+        let body = match std.meta.def_info(s, s.target).shape {
+            .Struct { fields, .. } => {
+                let inner: Vec<std.meta.ListItem> = []
+                for f in fields {
+                    names.push(name(mut b, f.name, f.attrs)?)
+                    inner.push(.Value { expr: std.meta.trait_call_typed(mut b, s.trait_def, "shape", [f.ty], []) })
+                }
+                let list = std.meta.push_expr(mut b, .List { items: names, clause: .None })
+                let deep = std.meta.push_expr(mut b, .List { items: inner, clause: .None })
+                quote { Shape.Fields { names: $list, inner: $deep } }
+            }
+            .Enum { variants, .. } => {
+                for v in variants { names.push(name(mut b, v.name, v.attrs)?) }
+                let list = std.meta.push_expr(mut b, .List { items: names, clause: .None })
+                quote { Shape.Words { names: $list } }
+            }
+            _ => fail std.meta.Refused { field: "", reason: "Shaped expects a struct or an enum" }
+        }
+        std.meta.emit_one(b, "shape", .Default, body)
+    } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn name(mut b: std.meta.Builder, own: str, attrs: Vec<std.meta.AttrArg>) -> std.meta.ListItem fails { std.meta.Refused } {
+    let renamed = std.meta.attr_str(attrs, "rename", "")?
+    .Value { expr: std.meta.str_lit(mut b, if renamed.is_empty() { own } else { renamed }) }
+}

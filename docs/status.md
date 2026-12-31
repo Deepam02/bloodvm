@@ -20,13 +20,20 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Network and rate limiters | verified on Linux |
 | Devices behind PCI (`--enable-pci`), with empty root ports (`pcie_hotplug_ports`) | verified on KVM, arm64 and x86-64; refused on macOS |
 | With PCI: snapshots, adding and removing devices of a running VM | missing, refused |
-| Vsock | verified |
-| Balloon, pmem, memory hotplug | verified, with resizing, statistics and hinting through the API |
-| API, logger, metrics | verified: 16 of 346 test requests are answered differently, see `tests/parity.expected` |
 | Up to 64 vCPUs; device order, kernel command line, limits, vCPU thread names, reasons for failures in the log | verified on arm64 and x86-64: as in Firecracker, see `tests/process.sh` |
 | Files, taps and the vsock socket are opened by the request that names them | verified: refusals read as in Firecracker, see `tests/parity.sh` |
 | A paused VM does no device work | verified: its memory doesn't change while frames arrive |
-| Jailer, seccomp filters | verified. A filter file is JSON from our `seccompiler`, not Firecracker's format |
+| Rate limiter for serial output | verified next to Firecracker on arm64, also after a restore, see `tests/serial.sh` |
+| Vsock | verified |
+| Balloon, pmem, memory hotplug | verified, with resizing, statistics and hinting through the API |
+| API, logger, metrics | verified: 4 of 356 test requests are answered differently on arm64, see `tests/parity.expected` |
+| Errors in the command line and the configuration file, and their exit codes | verified: the same words as Firecracker's in 55 cases, see `tests/failures.sh` |
+| Logger: levels, module filter, origin | verified in 14 cases, see `tests/failures.sh`. Lines name Firecracker's modules, so filters keep working, but our source files, with `?` for the line |
+| Fatal signals: exit codes, log, last metrics | verified, see `tests/signals.sh` |
+| Metrics that can't be written: the refusal, the log and the counters | the refusal and the log are verified |
+| Jailer, seccomp filters | verified |
+| Nitro Enclaves, host devices passed through | not built. Requests for them are read and refused in Firecracker's words, except that `PUT /enclave` fails at once instead of at the start |
+| Seccomp filter files | verified on arm64: Firecracker runs with a file from our `seccompiler`, and we read those from Firecracker's. Filters made for Firecracker lack calls that BloodVM makes, though: it stops at the first one and names it. Files from BloodVM 0.1 still work |
 | Metadata service (MMDS) | verified on Linux: V1 and V2 answer a guest as Firecracker does. The Mac has no network to reach it by |
 | Memory given back by a restored guest is freed and empty | verified on KVM, arm64 and x86-64 |
 | Huge pages (`2M`, `Transparent`) | verified on Linux |
@@ -64,7 +71,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | The CPU templates with names, next to Firecracker's sources | `tests/templates.sh FIRECRACKER_CHECKOUT` |
 | The README's quickstart, and the terminal, on Linux | `tests/quickstart.sh`, `tests/terminal.sh` |
 | Guest memory: given back, from a page fault handler, shared; drives served by another process | `tests/memory.sh` (needs `PROGRAMS="bloodvm probe"` built) |
-| On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/process.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
+| On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/process.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/failures.sh`, `tests/signals.sh`, `tests/serial.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
 The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `tar` and `unshare`:
 

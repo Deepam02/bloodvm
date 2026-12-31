@@ -31,17 +31,19 @@ pub fn dont_block(fd: i32) needs { PipeSys } fails { std.os.Errno } {
     let _ = PipeSys.fcntl(fd, std.os.F_SETFL, flags | std.os.O_NONBLOCK)?
 }
 
-/// Writes all of `data`, or returns false if the reader has no room.
-pub fn write_all(fd: i32, data: [u8]) -> bool needs { PipeSys } {
+/// Writes all of `data`, or says whether that failed.
+pub fn write_all(fd: i32, data: [u8]) -> bool needs { PipeSys } { (try write_fully(fd, data)) is .Ok(_) }
+
+/// Writes all of `data`.
+pub fn write_fully(fd: i32, data: [u8]) needs { PipeSys } fails { std.os.Errno } {
     let done: u64 = 0
     while done < data.len() {
         match try PipeSys.write(fd, data[done..data.len()]) {
-            .Ok(n) if n > 0 => { done += n.to_u64() }
-            .Err(e) if e.code == std.os.EINTR => {}
-            _ => return false
+            .Ok(0) => fail std.os.Errno { code: std.os.EIO }
+            .Ok(n) => { done += n.to_u64() }
+            .Err(e) => if e.code != std.os.EINTR { fail e }
         }
     }
-    true
 }
 
 /// A descriptor to wait for: until it has input, or until it takes output.

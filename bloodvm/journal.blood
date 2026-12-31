@@ -4,6 +4,8 @@ namespace bloodvm
 pub struct Journal {
     pub format: vmm.log.Format
     limit: vmm.log.Level = .Info
+    /// Which modules may log: all of them, or those whose name starts so.
+    module: Option<str> = .None
     log: i32 = 1
     /// The metrics file, or -1.
     metrics: i32 = -1
@@ -25,18 +27,17 @@ pub fn Journal.new(id: str, meters: vmm.metrics.Meters) -> Journal needs { std.s
     Journal { format: vmm.log.Format { id: id.clone() }, last: meters.read() }
 }
 
-/// Follows `PUT /logger`. The level returns to Info if it isn't given.
+/// Follows `PUT /logger`. What isn't given stays, but the level returns to Info.
 pub fn Journal.set_logger(mut j: Journal, to: vmm.config.Logger) needs { JournalHost } fails { vmm.api.Refused } {
-    if to.module is .Some(_) { fail vmm.api.not_built("the logger's module filter") }
-    let limit = vmm.log.Level.read(to.level ?? "info") ?? fail vmm.api.Refused { why: "Invalid LevelFilter" }
     if to.log_path is .Some(path) {
         let fd = open_for(path, "Logger error: Failed to open target file: ")?
         if j.log != 1 { let _ = host.PipeSys.close(j.log) }
         j.log = fd
     }
-    j.limit = limit
+    j.limit = to.level ?? .Info
     j.format.show_level = to.show_level ?? j.format.show_level
     j.format.show_origin = to.show_log_origin ?? j.format.show_origin
+    if to.module is .Some(_) { j.module = to.module.clone() }
 }
 
 /// Follows `PUT /metrics`, which works once.
@@ -53,15 +54,15 @@ pub fn Journal.set_metrics(mut j: Journal, to: vmm.config.Metrics) needs { Journ
 }
 
 /// Logs `message` if its level is wanted. Returns false if the line was lost.
-pub fn Journal.write(j: Journal, level: vmm.log.Level, origin: str, message: str) -> bool needs { JournalHost } {
-    if !level.passes(j.limit) { return true }
+pub fn Journal.write(j: Journal, level: vmm.log.Level, origin: vmm.log.Origin, message: str) -> bool needs { JournalHost } {
+    if !level.passes(j.limit) || !origin.passes(j.module) { return true }
     let now = std.sys.Clock.wall()
     let at = match try std.time.local(now) { .Ok(t) => t, .Err(_) => std.time.at_offset(now, 0) }
     host.write_all(j.log, std.bytes.of_str(j.format.line(at, level, origin, message)))
 }
 
 /// Writes one line of metrics, if anyone wants them.
-pub fn Journal.flush(mut j: Journal, meters: vmm.metrics.Meters, c: vmm.config.Config) needs { JournalHost } {
+pub fn Journal.flush(mut j: Journal, meters: vmm.metrics.Meters, c: vmm.config.Config) needs { JournalHost } fails { std.os.Errno } {
     if j.metrics < 0 { return }
     j.due = std.perf.now_ns() + METRICS_PERIOD_NS
     let now = meters.read()
@@ -71,8 +72,9 @@ pub fn Journal.flush(mut j: Journal, meters: vmm.metrics.Meters, c: vmm.config.C
     for n in c.network { nets.push(n.iface_id.clone()) }
     let ms = std.sys.Clock.wall().ns / 1_000_000
     let line = vmm.metrics.line(now, j.last, drives, nets, "\"utc_timestamp_ms\":$ms${j.head}")
-    if !host.write_all(j.metrics, std.bytes.of_str(line)) { meters.add(vmm.metrics.slot("logger.metrics_fails"), 1) }
+    // What a lost line would have told isn't told again, as in Firecracker.
     j.last = now
+    host.write_fully(j.metrics, std.bytes.of_str(line))?
 }
 
 /// Milliseconds until metrics are due, or -1 if nobody wants them.

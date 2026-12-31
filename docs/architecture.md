@@ -20,7 +20,7 @@ BloodVM is one process per microVM. Three packages keep what can be proven pure 
 
 **Network work is the exception.** Transmitting on the vCPU was about ten times slower than Firecracker, so a doorbell (`ioeventfd`) wakes the main thread, which sends frames in batches while the guest runs on. It keeps looking for more in both directions until 30 us pass without a frame, at most 1 ms before other devices get a turn. The guest hears of sent frames in batches too: after a pause of 10 us, half a ring, or with a received frame. The price: each burst ends with up to 30 us of extra host CPU time. `tend_net` does this.
 
-**The guest reads device registers without leaving.** On KVM each virtio device's registers are also a read-only page of guest memory (`host.Panel`), rewritten whenever the device changes. The kernel drops the usual interrupt acknowledgement, a store of 1. An interrupt otherwise costs two exits to the monitor, more than the work of a small request. The price: a store to a register takes 2 to 8 us longer when nested, and `InterruptStatus` keeps its queue bit after such an acknowledgement, so a driver told of a new configuration also looks at its queues. Guests map registers uncached, so each change is cleaned out of the host's cache by `host/clean.c`, the one instruction Blood can't express. A hypervisor that can't do this falls back to exits.
+**The guest reads device registers without leaving.** On KVM each virtio device's registers are also a read-only page of guest memory (`host.Panel`), rewritten whenever the device changes. The kernel drops the usual interrupt acknowledgement, a store of 1. An interrupt otherwise costs two exits to the monitor, more than the work of a small request. The price: a store to a register takes 2 to 8 us longer when nested, and `InterruptStatus` keeps its queue bit after such an acknowledgement, so a driver told of a new configuration also looks at its queues. Guests map registers uncached, so each change is cleaned out of the host's cache by `host/clean.c`, an instruction Blood can't express. A hypervisor that can't do this falls back to exits.
 
 **The transport doesn't know the models.** `vmm.virtio.Device` handles registers, features and queues, and `store` returns an `Event`. The board then lets the right model serve the queue. A model declares only the services it uses.
 
@@ -87,11 +87,14 @@ The list is untrusted and only advice. `vmm/working_set.blood` bounds its size a
 
 **Orders, then a kick.** Each vCPU thread has an inbox. To interrupt a vCPU, put an order there and kick it. An order is never missed and a stray kick does nothing.
 
+**A thread says the last words.** A signal can arrive anywhere, even inside the allocator, so the handler for a fatal one only writes to a pipe. On Linux a thread that otherwise sleeps reads it, logs the signal, writes the last metrics and leaves with Firecracker's exit code. If that takes over a second, because the process died holding a lock, the handler ends the process without them. A failed check in our own code is no signal: Blood prints where it is and aborts.
+
 ## Threads
 
 - The main thread waits on host events (`attend` in `bloodvm/boot.blood`): vCPU reports, the console, the API socket, network and vsock descriptors.
 - One thread per vCPU runs the guest and its device accesses.
-- Both reach devices through `Board`, a reference-counted handle with one lock per device.
+- One more sleeps until a signal ends the process (`bloodvm/last_words.blood`).
+- The first two reach devices through `Board`, a reference-counted handle with one lock per device.
 
 ## Trust
 

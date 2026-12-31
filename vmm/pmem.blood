@@ -10,7 +10,7 @@ const FLUSH: u32 = 0
 const OK: u32 = 0
 const FAILED: u32 = 0xffff_ffff
 
-@derive(std.Json)
+@derive(std.Json, vmm.api.Shaped)
 @std.Json(deny_unknown_fields)
 pub struct Config {
     pub id: str

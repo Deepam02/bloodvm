@@ -236,21 +236,93 @@ test "on x86-64 the main thread may open files with the older call too" {
 }
 
 test "programs are read back by category" {
-    let p = read_programs("{\"VMM\":[6],\"vcpu\":[7,18446744073709551615],\"api\":[]}")?
+    let p = read_programs(b"{\"VMM\":[6],\"vcpu\":[7,18446744073709551615],\"api\":[]}")?
     assert p.vmm == [6]
     assert p.vcpu == [7, 0xffff_ffff_ffff_ffff]
-    assert unreadable("{\"vmm\":[],\"vcpu\":[]}") == "missing api"
-    assert unreadable("{\"vmm\":[],\"vcpu\":[],\"api\":[],\"net\":[]}") == "unknown net"
-    assert unreadable("{\"vmm\":[-1]}") == "not JSON"
-    assert unreadable("") == "not JSON"
+    assert unreadable(b"{\"vmm\":[],\"vcpu\":[]}") == "Missing thread category: api"
+    assert unreadable(b"{\"vmm\":[],\"vcpu\":[],\"api\":[],\"net\":[]}") == "Invalid thread categories: net"
+    let malformed = "Filter deserialization failed: Bitcode deserialization failed: bitcode error"
+    assert unreadable(b"{\"vmm\":[-1]}") == malformed
+    assert unreadable(b"") == malformed
+    assert unreadable([0u8; 100_001][..]) == "Filter deserialization failed: Input size 100001 exceeds limit of 100000 bytes"
 }
 
-priv fn unreadable(text: str) -> str {
-    try { let _ = read_programs(text)?; "fine" } catch {
-        std.json.Bad { .. } => "not JSON"
-        ProgramsError.Unknown { category } => "unknown $category"
-        ProgramsError.Missing { category } => "missing $category"
-        ProgramsError.TooLong { category } => "too long $category"
+priv fn unreadable(file: [u8]) -> str {
+    try { let _ = read_programs(file)?; "fine" } catch { e => e.message() }
+}
+
+/// Written by Firecracker's seccompiler 1.19.0: `vmm` and `vcpu` forbid one call.
+priv const OFFICIAL: str = "03048761706976637075766d6d02740700200000000400000015000001b70000c0060000000000ff7f0600000000000000200000000400000015000004b70000c020000000000000001500010052000000060000000000ff7f06000000000003000600000000000000200000000400000015000004b70000c020000000000000001500010052000000060000000000ff7f06000000000003000600000000000000"
+
+test "Firecracker's filter files are read" {
+    let p = read_programs(std.enc.hex_decode_vec(OFFICIAL)?)?
+    assert p.vmm.len() == 7 && p.vmm == p.vcpu
+    // Loads the architecture; allows the call.
+    assert p.vmm[0] == 0x0000_0004_0000_0020 && p.vmm[4] == 0x7fff_0000_0000_0006
+}
+
+// These columns too are from files that Firecracker's seccompiler wrote.
+test "every packing of lengths is read" {
+    for (column, lengths) in [
+        ("0639", [1u64, 2, 3][..].to_vec())
+        ("09040000", [4u64; 9][..].to_vec())
+        ("001415141514", [20u64, 21, 20, 21, 20][..].to_vec())
+        ("09142a", [20u64, 21, 20, 21, 20, 21][..].to_vec())
+        ("0714664107", every(12, 20, 1, 3))
+        ("0514e4e4e4", every(12, 20, 1, 4))
+        ("03144ecf4ecf", every(12, 20, 1, 6))
+        ("01141032547698ba", every(12, 20, 1, 16))
+        ("0004182c4054687c90", every(8, 4, 20, 8))
+        ("0004feffff04ff000001", [4u64, 254, 255, 256][..].to_vec())
+        ("09ff00052c010000000000000210325476", every(8, 300, 1, 8))
+        ("09ff00042c0154017c01a401cc01f4011c024402", every(8, 300, 40, 8))
+        ("09ff000000000504010000000000000000020406080a0c0e10121416181a1c1e20222426282a2c2e30323436383a", every(30, 260, 2, 30))
+        ("ff0502d0010100", [66000u64, 5][..].to_vec())
+    ] {
+        let bytes = std.enc.hex_decode_vec(column)?
+        let r = std.bytes.Reader.new(bytes)
+        assert read_lengths(mut r, lengths.len()) == .Some(lengths.clone())
+        assert r.is_empty()
+    }
+}
+
+/// `count` lengths from `first`, `step` apart, over again after `period`.
+priv fn every(count: u64, first: u64, step: u64, period: u64) -> Vec<u64> {
+    let lengths: Vec<u64> = []
+    for i in 0..count { lengths.push(first + i % period * step) }
+    lengths
+}
+
+test "a filter file is read back as written" {
+    let programs = Map.new<str, Vec<u64>>()
+    programs.insert("vmm", every(300, 0, 0x0123_4567_89ab, 300))
+    programs.insert("api", [])
+    programs.insert("vcpu", [u64.MAX])
+    let .Some(file) = write_programs(programs) else { assert false; return }
+    assert unpack(file) == .Some(programs.clone())
+    // Nothing may be missing, and nothing may follow.
+    for n in 0..file.len() { assert unpack(file[..n]) is .None }
+    file.push(0)
+    assert unpack(file) is .None
+    programs.insert("vmm", [0u64; 12_500][..].to_vec())
+    assert write_programs(programs) is .None
+}
+
+test "a damaged file doesn't end the monitor" {
+    let good = std.enc.hex_decode_vec(OFFICIAL)?
+    for at in 0..good.len() {
+        for byte in [0u8, 1, 5, 6, 7, 0x7f, 0x80, 255] {
+            let bad = good.clone()
+            bad[at] = byte
+            let _ = unpack(bad)
+            let _ = unpack(bad[at..])
+        }
+    }
+}
+
+test "a file can't claim more than it holds" {
+    for hex in ["ff00ffffffffffffffff", "ff0000000000000000ff", "01ff00ffffffffffffffff", "0104", "ff0700", "03ff", "030b000000", "0300616161"] {
+        assert unpack(std.enc.hex_decode_vec(hex)?) is .None
     }
 }
 

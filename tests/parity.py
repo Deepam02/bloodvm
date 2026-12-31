@@ -39,12 +39,23 @@ def plain(answer):
     return text.replace('"vmm_version":"0.1.0","app_name":"BloodVM"', '"vmm_version":"1.19.0","app_name":"Firecracker"').split("\n")
 
 
+def settled(request, answer):
+    """Firecracker lists the drives of a running VM in no particular order."""
+    if request == "GET /vm/config" and answer[-1].startswith("{"):
+        shown = json.loads(answer[-1])
+        shown["drives"].sort(key=lambda d: d["drive_id"])
+        return answer[:-1] + [json.dumps(shown, separators=(",", ":"))]
+    return answer
+
+
 answers, logs = load(sys.argv[1])
 ours, theirs = answers["bloodvm"], answers["firecracker"]
-found = []
+found, running = [], False
 for (request, a), (other, b) in zip(ours, theirs):
     assert request.replace("/tmp/bloodvm/", "/tmp/firecracker/") == other, (request, other)
     a, b = plain(a), plain(b)
+    if running: a, b = settled(request, a), settled(request, b)
+    if "InstanceStart" in request: running = running or "204" in b[0]
     if a != b:
         differs = lambda x, y: [l for l in x if l not in y]
         found += [f">>> {request[:150]}", *(f"bloodvm     {l[:300]}" for l in differs(a, b)), *(f"firecracker {l[:300]}" for l in differs(b, a))]

@@ -6,17 +6,7 @@ pub shareable extern service SeccompSys {
     fn prctl(option: i32, ...a: u64, b: u64, c: u64, d: u64) -> i32 fails { std.os.Errno } = "prctl";
     /// `prctl` whose second argument is a structure, given as 64-bit words.
     fn prctl_in(option: i32, ...a: u64, @ptr b: [u64]) -> i32 fails { std.os.Errno } = "prctl";
-    fn sigaction(signal: i32, @ptr action: [u64], old: u64) -> i32 fails { std.os.Errno } = "sigaction";
-    @c_symbol("host_on_bad_call") fn bad_call_handler() -> std.ffi.CFn<fn(i32, u64, u64) -> ()>;
 }
-
-/// SIGSYS on Linux.
-const BAD_CALL_SIGNAL: i32 = 31
-const SA_SIGINFO: u64 = 4
-/// Offset of `si_syscall` in Linux's `siginfo_t`.
-const INFO_SYSCALL: u64 = 24
-/// Firecracker's exit code for a forbidden system call.
-const EXIT_BAD_CALL: i32 = 148
 
 const MAP_PRIVATE_ANONYMOUS: i32 = 0x22
 const PR_SET_SECCOMP: i32 = 22
@@ -32,15 +22,9 @@ pub struct Filter { priv at: u64 = 0, priv len: u64 = 0 }
 @derive(Copy)
 pub struct Filters { pub vmm: Filter = Filter {}, pub vcpu: Filter = Filter {} }
 
-/// Loads `programs` and prepares the process to report a forbidden call before
-/// it dies of one.
-pub fn Filters.load(programs: vmm.seccomp.Programs) -> Filters needs { SeccompSys, host.RamSys } fails { std.os.Errno } {
+/// Loads `programs`. `host.signals` reports a forbidden call.
+pub fn Filters.load(programs: vmm.seccomp.Programs) -> Filters needs { host.RamSys } fails { std.os.Errno } {
     if !(std.os.target() is .Linux) { return Filters {} }
-    // `struct sigaction`: handler, 128 bytes of mask, flags, restorer.
-    let action: [u64; 19] = [0; 19]
-    action[0] = SeccompSys.bad_call_handler().raw()
-    action[17] = SA_SIGINFO
-    let _ = SeccompSys.sigaction(BAD_CALL_SIGNAL, action, 0)?
     Filters { vmm: Filter.load(programs.vmm)?, vcpu: Filter.load(programs.vcpu)? }
 }
 
@@ -74,25 +58,4 @@ const PR_SPEC_FORCE_DISABLE: u64 = 8
 pub fn forbid_store_bypass() -> Option<std.os.Errno> needs { SeccompSys } {
     if !(std.os.target() is .Linux) || std.os.host_cpu() is .X86_64 { return .None }
     (try SeccompSys.prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_STORE_BYPASS, PR_SPEC_FORCE_DISABLE, 0, 0)).err()
-}
-
-/// Says which call was forbidden and ends the process. It may only use calls
-/// every filter allows.
-@c_fn("host_on_bad_call", signal_safe: true)
-fn on_bad_call(_signal: i32, info: u64, _context: u64) needs { host.PipeSys, host.RamSys } {
-    let raw: [u8; 4] = [0; 4]
-    host.RamSys.copy_out(info + INFO_SYSCALL, mut raw)
-    let number = std.bytes.load_u32_le(raw, 0)
-    let digits: [u8; 10] = [0; 10]
-    let from: u64 = 10
-    loop {
-        from -= 1
-        digits[from] = (number % 10).to_u8() + '0'
-        number /= 10
-        if number == 0 { break }
-    }
-    let _ = try host.PipeSys.write(2, b"bloodvm: stopped by forbidden system call ")
-    let _ = try host.PipeSys.write(2, digits[from..])
-    let _ = try host.PipeSys.write(2, b"\n")
-    host.PipeSys.exit(EXIT_BAD_CALL)
 }

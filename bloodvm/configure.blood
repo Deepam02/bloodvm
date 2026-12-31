@@ -15,14 +15,20 @@ pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { Contr
         .SetEntropy { entropy } => {
             c.config.entropy = .Some(entropy.clone())
         }
-        .SetLogger { logger } => c.journal.set_logger(logger)?
-        .SetMetrics { metrics } => c.journal.set_metrics(metrics)?
+        .SetLogger { logger } => {
+            c.journal.set_logger(logger)?
+            c.update_will()
+        }
+        .SetMetrics { metrics } => {
+            c.journal.set_metrics(metrics)?
+            c.update_will()
+        }
         .SetSerial { serial } => {
-            if serial.rate_limiter is .Some(_) { fail vmm.api.not_built("rate_limiter") }
             let fd: i32 = 1
             if serial.serial_out_path is .Some(path) { fd = open_for(path, "Serial error: Failed to open target file: ")? }
             if c.console != 1 { let _ = host.PipeSys.close(c.console) }
             c.console = fd
+            c.console_limit = serial.rate_limiter
         }
         .SetNetwork { interface } => c.set_network(interface)?
         .SetVsock { vsock } => c.set_vsock(vsock)?
@@ -38,33 +44,50 @@ pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { Contr
         }
         .SetMmdsConfig { config } => c.set_mmds(config)?
         .GetMmds | .PutMmds { .. } | .PatchMmds { .. } => return c.use_mmds(a)?
+        .SetPassthrough { .. } => fail vmm.api.Refused { why: NO_PASSTHROUGH }
         _ => return pending(a)?
     }
     ""
 }
 
-/// Takes over a configuration file, with the checks of the API.
+/// Takes over a configuration file, with the checks of the API but, like
+/// Firecracker, other names for what failed.
 pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm.api.Refused } {
-    let f = vmm.api.decode_file<vmm.config.Config>(std.bytes.of_str(text))?
-    if f.boot_source is .None { fail vmm.api.missing("boot-source", std.bytes.of_str(text.trim_end())) }
+    let why = try { c.load_sections(std.bytes.of_str(text))?; return } catch { vmm.api.Refused { why, .. } => why }
+    for (asked, filed) in FILE_ERRORS {
+        if why.starts_with(asked) { fail vmm.api.Refused { why: "$filed${why[asked.len()..]}" } }
+    }
+    fail vmm.api.Refused { why }
+}
+
+/// How errors begin through the API, and in a configuration file.
+priv const FILE_ERRORS: [(str, str); 7] = [
+    ("Machine config error:", "VM config error:"), ("Drive config error:", "Block device error:"),
+    ("Network config error:", "Network device error:"), ("Vsock config error:", "Vsock device error:"),
+    ("Balloon config error:", "Balloon device error:"), ("Pmem config error:", "Pmem device error:"),
+    ("MMMDS config error:", "MMDS config error:")
+]
+
+priv fn Control.load_sections(mut c: Control, text: [u8]) needs { ControlHost } fails { vmm.api.Refused } {
+    let f = vmm.api.decode_file<vmm.config.Config>(text)?
+    let sections = vmm.api.decode_file<vmm.config.FileSections>(text)?
     check_pending(f)?
-    if f.logger is .Some(logger) { let _ = c.configure(.SetLogger { logger: logger.clone() })? }
-    if f.metrics is .Some(metrics) { let _ = c.configure(.SetMetrics { metrics: metrics.clone() })? }
-    let section = vmm.api.decode_file<vmm.config.MachineSection>(std.bytes.of_str(text))?
-    if section.machine is .Some(update) {
-        let end = std.bytes.of_str(text.trim_end())
-        if update.vcpu_count is .None { fail vmm.api.missing("vcpu_count", end) }
-        if update.mem_size_mib is .None { fail vmm.api.missing("mem_size_mib", end) }
+    if f.logger is .Some(logger) { c.journal.set_logger(logger)? }
+    if f.metrics is .Some(metrics) { c.journal.set_metrics(metrics)? }
+    if sections.machine is .Some(update) {
+        if update.vcpu_count is .None { fail vmm.api.missing_in("machine-config", "vcpu_count", text) }
+        if update.mem_size_mib is .None { fail vmm.api.missing_in("machine-config", "mem_size_mib", text) }
         let _ = c.configure(.SetMachine { update: update.clone() })?
     }
     if f.cpu_config is .Some(template) { c.set_template(open_template(template)?) }
-    if f.boot_source is .Some(source) { c.set_boot_source(source)? }
+    c.set_boot_source(sections.boot_source)?
     for d in f.drives { c.set_drive(d)? }
-    if f.entropy is .Some(entropy) { let _ = c.configure(.SetEntropy { entropy: entropy.clone() })? }
     for n in f.network { c.set_network(n)? }
+    c.config.passthrough = f.passthrough.clone()
     if f.vsock is .Some(vsock) { let _ = c.configure(.SetVsock { vsock: vsock.clone() })? }
     if f.balloon is .Some(balloon) { c.set_balloon(balloon)? }
     if f.mmds is .Some(mmds) { c.set_mmds(mmds)? }
+    if f.entropy is .Some(entropy) { let _ = c.configure(.SetEntropy { entropy: entropy.clone() })? }
     for p in f.pmem { c.set_pmem(p)? }
     if f.memory_hotplug is .Some(hotplug) { let _ = c.configure(.SetMemoryHotplug { hotplug: hotplug.clone() })? }
 }
@@ -150,8 +173,7 @@ priv fn Control.set_network(mut c: Control, one: vmm.config.NetworkInterface) ne
         c.config.network = move all
         return
     } catch {
-        vmm.config.NetworkError.BadMac { mac } => "$mac is not a MAC address"
-        vmm.config.NetworkError.MacInUse { mac } => "The MAC address is already in use: $mac"
+        vmm.config.NetworkError.MacInUse { mac } => "The MAC address is already in use: ${mac.text()}"
         vmm.config.NetworkError.BadMtu { mtu } => {
             c.drop_network(one.iface_id)
             "Could not create the network device: MTU $mtu is out of range [68, 65535]"

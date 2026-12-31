@@ -1,7 +1,19 @@
 namespace vmm
 
-/// Whether `id` can name a microVM: 1 to 64 letters, digits and hyphens. The
-/// jailer builds paths from it, so nothing else may get through.
-pub fn is_instance_id(id: str) -> bool {
-    id.len() >= 1 && id.len() <= 64 && id.skip_bytes(0, { c => std.text.is_ascii_alnum(c) || c == '-' }) == id.len()
+/// Why `id` can't name a microVM, in Firecracker's words, or nothing: it takes 1 to
+/// 64 letters, digits and hyphens. The jailer builds paths from it, so nothing
+/// else may get through.
+pub fn instance_id_problem(id: str) -> str {
+    if id.is_empty() || id.len() > 64 { return "Invalid len (${id.len()});  the length must be between 1 and 64" }
+    let at: u64 = 0
+    for c in id.chars() {
+        if c != '-' && !std.text.is_alphanumeric(c) {
+            let why = "Invalid char ("
+            why.push_char(c)
+            why.push(") at position $at")
+            return why
+        }
+        at += 1
+    }
+    ""
 }

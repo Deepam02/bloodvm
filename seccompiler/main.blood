@@ -49,7 +49,10 @@ priv fn compile(o: Options) needs { std.sys.Fs } fails { Refused, std.sys.IoErro
         programs.insert(thread, vmm.seccomp.compile(filter, arch)?)
     }
     if !o.split_output {
-        std.sys.write_text(o.output_file, std.json.encode(programs))?
+        let .Some(file) = vmm.seccomp.write_programs(programs) else {
+            fail Refused { why: "the compiled filters exceed the ${vmm.seccomp.MAX_FILE} bytes that Firecracker reads" }
+        }
+        std.sys.Fs.write(o.output_file, file)?
         return
     }
     let folder = std.path.parent(o.output_file) ?? "."

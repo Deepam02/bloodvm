@@ -83,10 +83,15 @@ test "only x86-64 has vCPUs that share a core, and they come in pairs" {
 }
 
 test "a file's machine is as strict as a request's" {
-    let s = std.json.decode<MachineSection>("{\"drives\": [], \"machine-config\": {\"vcpu_count\": 2}}")?
+    let s = std.json.decode<FileSections>("{\"boot-source\": {\"kernel_image_path\": \"k\"}, \"drives\": [], \"machine-config\": {\"vcpu_count\": 2}}")?
     assert s.machine is .Some(m) && m.vcpu_count == .Some(2) && m.mem_size_mib is .None
-    assert (try std.json.decode<MachineSection>("{\"machine-config\": {\"cpus\": 2}}")) is .Err(_)
-    assert std.json.decode<MachineSection>("{}")?.machine is .None
+    assert (try std.json.decode<FileSections>("{\"boot-source\": {\"kernel_image_path\": \"k\"}, \"machine-config\": {\"cpus\": 2}}")) is .Err(_)
+    assert std.json.decode<FileSections>("{\"boot-source\": {\"kernel_image_path\": \"k\"}}")?.machine is .None
+}
+
+test "a PCI address has a bus, a device and a function" {
+    for good in ["00:00.0", "ff:1f.7", "0000:01:02.3", "ABCD:e:f.1", " 00:01.0 "] { assert is_pci_address(good) }
+    for bad in ["", ":", "00:00", "00.0", "00:20.0", "00:00.8", "100:00.0", "10000:00:00.0", "0:0:0:0.0", "0:0.0.0", "00:.0", "x0:00.0", "-1:00.0"] { assert !is_pci_address(bad) }
 }
 
 test "metrics properties are strings" {

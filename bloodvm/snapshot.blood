@@ -145,6 +145,7 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     let ram = map_ram(c.machine.mem_size_mib << 20, mut extras.backing, track_dirty)?
     defer ram.unmap()
     let board = Board.new(host_places(), control.meters, control.console, control.boot_timer)?
+    board.limit_console(control.console_limit)
     defer board.release()
     defer board.close_files()
     control.opened.open_all(c)?

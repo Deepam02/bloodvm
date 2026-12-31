@@ -105,8 +105,11 @@ req PUT /boot-source '{"kernel_image_path": "/guest/Image", "boot_args": "a -- b
 req PUT /boot-source '{"kernel_image_path": "/guest/Image", "boot_args": ""}'
 req PUT /boot-source "{\"kernel_image_path\": \"/guest/Image\", \"boot_args\": \"$(head -c 2047 /dev/zero | tr '\0' a)\"}"
 req PUT /boot-source "{\"kernel_image_path\": \"/guest/Image\", \"boot_args\": \"$(head -c 2048 /dev/zero | tr '\0' a)\"}"
+# On x86-64 this makes Firecracker abort.
+if [ "$(uname -m)" != x86_64 ]; then
 req PUT /boot-source '{"kernel_image_path": "/guest/Image", "boot_args": "a\u0000b"}'
 req PUT /actions '{"action_type": "InstanceStart"}'
+fi
 req PUT /boot-source '{"kernel_image_path": "/guest/vm1.json"}'
 req PUT /actions '{"action_type": "InstanceStart"}'
 req PUT /boot-source '{"kernel_image_path": "/guest/Image", "initrd_path": "/guest/test-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 i8042.dumbkbd quiet t.cpus=2 t.wait=30 t.resized=2"}'
@@ -125,6 +128,7 @@ req PATCH /drives/data '{"drive_id": "data", "path_on_host": "/guest/disk.img"}'
 req PUT /entropy '{"x": 1}'
 req PUT /entropy '{}'
 req PUT /serial '{"x": 1}'
+req PUT /serial '{"rate_limiter": {"size": 1}}'
 req PUT /serial "{\"serial_out_path\": \"$out\"}"
 req PUT /network-interfaces/eth0 '{"iface_id": "eth1", "host_dev_name": "tap0"}'
 req PUT /network-interfaces/eth0 '{"iface_id": "eth0"}'
@@ -146,6 +150,34 @@ req PUT /vsock '{"guest_cid": 4, "uds_path": "/tmp/v2"}'
 ls /tmp/v1 /tmp/v2 2>&1
 req PUT /vsock '{"guest_cid": 4, "uds_path": "/guest/vm1.json"}'
 req GET /vm/config
+req PUT /vsock '{"guest_cid": 3, "uds_path": "/tmp/v", "dmb_size_mib": 0}'
+req GET /enclave
+req GET /enclave/x
+req PUT /enclave/x '{}'
+req PUT /enclave '{"cpu_ids": [-1]}'
+req PUT /enclave '{"debug_mode": 1}'
+req PUT /enclave '{"foo": 1}'
+req PUT /enclave '{"numa_nodes": [{"parent_numa": 0}]}'
+req PUT /enclave '{"numa_nodes": [{"foo": 0}]}'
+req PATCH /enclave '{}'
+req DELETE /enclave
+req PUT /device-passthrough '{}'
+req PUT /device-passthrough/a-b '{}'
+req PUT /device-passthrough/gpu '{}'
+req PUT /device-passthrough/gpu '{"id": "gpu", "sbdf": 1}'
+req PUT /device-passthrough/gpu '{"id": "gpu", "foo": 1}'
+req PUT /device-passthrough/gpu '{"id": "gpu", "sbdf": "0000:00:20.0"}'
+req PUT /device-passthrough/gpu '{"sbdf": "nope", "id": "gpu"}'
+req PUT /device-passthrough/gpu '{"id": "gpu", "sbdf": "00:00.0:1"}'
+req PUT /device-passthrough/gpu '{"id": "x", "sbdf": "0000:00:1f.7"}'
+req PUT /device-passthrough/gpu '{"id": "gpu", "sbdf": "00:1f.7"}'
+req DELETE /device-passthrough/gpu
+req DELETE /device-passthrough
+req PUT /drives/dmb '{"drive_id": "dmb", "is_root_device": false, "path_on_host": "/guest/disk.img", "dmb_size_mib": 3}'
+req PUT /drives/dmb '{"drive_id": "dmb", "dmb_size_mib": 258, "is_root_device": false, "path_on_host": "/guest/disk.img"}'
+req PUT /drives/dmb '{"drive_id": "dmb", "dmb_size_mib": "3", "is_root_device": false, "path_on_host": "/guest/disk.img"}'
+req PUT /network-interfaces/dmb '{"iface_id": "dmb", "host_dev_name": "tap0", "dmb_size_mib": -2}'
+req PUT /network-interfaces/eth0 '{"iface_id": "eth0", "host_dev_name": "tap0", "rx_rate_limiter": {"bandwidth": {"size": "1"}}}'
 req PUT /balloon '{"amount_mib": 1}'
 req PUT /balloon '{"amount_mib": 100000, "deflate_on_oom": true}'
 req PATCH /balloon '{"amount_mib": 1}'
@@ -160,6 +192,7 @@ req PATCH /balloon/hinting/start
 req PATCH /balloon/hinting/x '{}'
 req PUT /pmem/p '{"id": "p"}'
 req PATCH /pmem/p '{"id": "p"}'
+req PUT /pmem/p '{"id": "p", "path_on_host": "/guest/disk.img", "rate_limiter": {"ops": {"size": 1, "refill_time": 1}, "op": 1}}'
 req PUT /mmds/config '{"network_interfaces": []}'
 req PUT /mmds/config '{"network_interfaces": ["eth9"]}'
 req PUT /mmds/config '{"network_interfaces": ["eth9"], "ipv4_address": "1.2.3.4"}'
@@ -187,6 +220,8 @@ req PUT /actions '{"action_type": "x"}'
 req PUT /actions '{}'
 req PUT /logger '{"log_path": "/none/x"}'
 req PUT /logger '{"level": "Loud"}'
+req PUT /logger '{"level": "Loud", "show_level": true}'
+req PUT /logger '{"level": 1}'
 req PUT /logger '{"level": "debug", "show_level": true, "show_log_origin": false}'
 req PUT /metrics '{}'
 req PUT /metrics '{"metrics_path": "/none/x"}'
@@ -209,6 +244,10 @@ req PATCH /balloon/hinting/stop
 req PUT /boot-source '{"kernel_image_path": "/guest/Image"}'
 req PUT /drives/late '{"drive_id": "late", "is_root_device": false, "path_on_host": "/guest/disk.img"}'
 req DELETE /drives/data
+req GET /enclave
+req PUT /enclave '{}'
+req PUT /device-passthrough/gpu '{"id": "gpu", "sbdf": "00:1f.7"}'
+req DELETE /device-passthrough/gpu
 req PUT /entropy '{}'
 req PUT /logger '{"level": "Info"}'
 req PUT /metrics '{"metrics_path": "/tmp/m2"}'

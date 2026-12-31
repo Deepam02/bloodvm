@@ -24,15 +24,37 @@ priv fn Level.rank(l: Level) -> u8 { match l { .Off => 0, .Error => 1, .Warn => 
 
 priv fn Level.name(l: Level) -> str { match l { .Off => "OFF", .Error => "ERROR", .Warn => "WARN", .Info => "INFO", .Debug => "DEBUG", .Trace => "TRACE" } }
 
-/// What every line shows.
-pub struct Format { pub id: str, pub show_level: bool = false, pub show_origin: bool = false }
+impl vmm.api.Shaped for Level { fn shape() -> vmm.api.Shape { .Free } }
 
-/// One line, with its end. `origin` is the source file it comes from.
-pub fn Format.line(f: Format, at: std.time.DateTime, level: Level, origin: str, message: str) -> str {
+impl std.Json for Level {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.name()) }
+    fn from_json(bytes: [u8], mut at: u64) -> Level fails { std.json.Bad } { std.Json.from_json_at<Level>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Level fails { std.json.Bad } {
+        let start = at
+        Level.read(std.json.get_str(bytes, mut at)?) ?? fail std.json.Bad { at: start, expected: "a log level", found: .Str }
+    }
+    fn absent() -> Level fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a log level", found: .Missing } }
+}
+
+/// Where a line comes from.
+pub struct Origin {
+    /// The module Firecracker logs the same event from, which is what a filter names.
+    pub module: str
+    pub file: str
+}
+
+/// Whether the filter lets through what `o` logs: the start of a module's name.
+pub fn Origin.passes(o: Origin, filter: Option<str>) -> bool { filter is .None || filter is .Some(start) && o.module.starts_with(start) }
+
+/// What every line shows.
+pub struct Format { pub id: str, pub thread: str = "main", pub show_level: bool = false, pub show_origin: bool = false }
+
+/// One line, with its end. Like Firecracker's, it has a `?` for a source line that isn't known.
+pub fn Format.line(f: Format, at: std.time.DateTime, level: Level, origin: Origin, message: str) -> str {
     let out = std.time.format_civil(at, "%FT%T.%N")
-    out.push(" [${f.id}:main")
+    out.push(" [${f.id}:${f.thread}")
     if f.show_level { out.push(":${level.name()}") }
-    if f.show_origin { out.push(":$origin") }
+    if f.show_origin { out.push(":${origin.file}:?") }
     out.push("] ")
     // One message is one line, whatever a client put in it.
     out.push(message.replace("\n", "\\n"))

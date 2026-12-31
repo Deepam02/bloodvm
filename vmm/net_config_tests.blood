@@ -1,16 +1,17 @@
 namespace vmm.config
 
 priv fn nic(id: str, mac: Option<str>) -> NetworkInterface {
-    NetworkInterface { iface_id: id.clone(), host_dev_name: "tap0", guest_mac: mac.clone() }
+    NetworkInterface { iface_id: id.clone(), host_dev_name: "tap0", guest_mac: Mac.parse(mac ?? "") }
 }
 priv fn net_drive(id: str, root: bool) -> Drive { Drive { drive_id: id.clone(), is_root_device: root } }
 priv fn nic_ids(all: [NetworkInterface]) -> str { std.text.join([n.iface_id.clone() for n in all], ",") }
 priv fn drive_ids(all: [Drive]) -> str { std.text.join([d.drive_id.clone() for d in all], ",") }
 
 test "a MAC address is six pairs of hex digits" {
-    assert parse_mac("06:00:AC:10:00:0f")? == [6, 0, 0xac, 0x10, 0, 15]
+    let .Some(mac) = Mac.parse("06:00:AC:10:00:0f") else { assert false; return }
+    assert mac.bytes == [6, 0, 0xac, 0x10, 0, 15] && mac.text() == "06:00:ac:10:00:0f"
     for bad in ["", "06:00:ac:10:00", "06:00:ac:10:00:0", "06-00-ac-10-00-02", "0g:00:ac:10:00:02", "06:00:ac:10:00:02:"] {
-        assert (try parse_mac(bad)) is .Err(.BadMac { .. })
+        assert Mac.parse(bad) is .None
     }
 }
 
