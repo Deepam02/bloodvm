@@ -5,8 +5,8 @@ namespace jailer
 @derive(Eq, Show)
 pub struct Hierarchy { pub path: str, pub options: Vec<str> }
 
-pub fn hierarchies(mounts: str, version: str) -> Vec<Hierarchy> fails { Refused } {
-    let kind = if version == "2" { "cgroup2" } else { "cgroup" }
+pub fn hierarchies(mounts: str, version: u64) -> Vec<Hierarchy> fails { Refused } {
+    let kind = match version { 1 => "cgroup", 2 => "cgroup2", _ => "" }
     let found: Vec<Hierarchy> = []
     for line in mounts.lines() {
         // Source, mount point, type, options.
@@ -19,52 +19,53 @@ pub fn hierarchies(mounts: str, version: str) -> Vec<Hierarchy> fails { Refused 
     found
 }
 
-/// Puts this process, `pid`, in the cgroup `<hierarchy>/<parent>/<id>` with `settings` applied.
-pub fn enter_cgroup(settings: [Setting], version: str, parent: str, id: str, pid: i32) needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
-    if settings.len() == 0 && version == "1" { return }
-    let found = hierarchies(std.sys.Fs.read_text("/proc/mounts")?, version)?
-    if version == "2" {
-        if settings.len() == 0 { return join_existing("${found[0].path}/$parent", pid)? }
-        let home = "${found[0].path}/$parent/$id"
-        std.sys.Fs.make_dir_all(home)?
-        let offered = std.sys.Fs.read_text("${found[0].path}/cgroup.controllers")?.split_whitespace()
-        for s in settings {
-            let controller = s.controller()
-            if !offered.contains(controller) { fail Refused { why: "Controller $controller is unavailable" } }
-            delegate(found[0].path, parent, controller)?
-            put("$home/${s.file}", s.value)?
-        }
-        return put("$home/cgroup.procs", "$pid")?
-    }
-    let homes: Vec<str> = []
+/// A setting for the cgroup `<root>/<parent>/<id>`, which is `home`.
+pub struct Step { pub root: str, pub parent: str, pub home: str, pub setting: Setting, pub unified: bool }
+
+/// Finds out where `settings` go, and that the host has their controllers.
+pub fn plan_cgroups(settings: [Setting], version: u64, parent: str, id: str) -> Vec<Step> needs { std.sys.Fs } fails { Refused } {
+    let steps: Vec<Step> = []
+    if settings.len() == 0 { return steps }
+    let found = hierarchies(read("/proc/mounts")?, version)?
+    // Version 1 lists the controllers of a hierarchy among its options.
+    if version == 2 { found[0].options = (std.sys.Fs.read_text("${found[0].path}/cgroup.controllers") ?? "").split_whitespace() }
     for s in settings {
         let controller = s.controller()
         let .Some(h) = found.find_index({ h => h.options.contains(controller) }) else {
             fail Refused { why: "Controller $controller is unavailable" }
         }
-        let home = "${found[h].path}/$parent/$id"
-        std.sys.Fs.make_dir_all(home)?
-        inherit(home, s.file, parent.split("/").len())?
-        put("$home/${s.file}", s.value)?
-        if !homes.contains(home) { homes.push(home) }
+        let root = found[h].path.clone()
+        steps.push(Step { home: "$root/$parent/$id", root, parent: parent.clone(), setting: s.clone(), unified: version == 2 })
+    }
+    steps
+}
+
+/// Makes the cgroups and puts this process, `pid`, in them.
+pub fn enter_cgroups(steps: [Step], pid: i32) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
+    let lists: Vec<str> = []
+    for s in steps {
+        io("create directory ${s.home}", try std.sys.Fs.make_dir_all(s.home))?
+        if s.unified { delegate(s.root, s.parent, s.setting.controller())? } else { inherit(s.home, s.setting.file, s.parent.split("/").len())? }
+        put("${s.home}/${s.setting.file}", s.setting.value)?
+        let list = "${s.home}/${if s.unified { "cgroup.procs" } else { "tasks" }}"
+        if !lists.contains(list) { lists.push(list) }
     }
     // A cpuset takes a process only once both its files are set, so this comes last.
-    for home in homes { put("$home/tasks", "$pid")? }
+    for list in lists { put(list, "$pid")? }
 }
 
 /// Without settings, version 2 moves the process into a cgroup the user made,
 /// if there is one.
-priv fn join_existing(home: str, pid: i32) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
-    if !std.sys.Fs.exists(home)? { return }
-    try { put("$home/cgroup.procs", "$pid")? } catch {
-        std.sys.IoError { kind, .. } => fail Refused {
-            why: "Failed to move process to cgroup ($home): $kind.\nHint: If you intended to create a child cgroup under $home, pass any --cgroup parameters."
-        }
+pub fn join_existing(parent: str, pid: i32) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
+    let home = "${hierarchies(read("/proc/mounts")?, 2)?[0].path}/$parent"
+    if !(std.sys.Fs.exists(home) ?? false) { return }
+    if (try write("$home/cgroup.procs", "$pid")) is .Err(why) {
+        fail Refused { why: "Failed to move process to cgroup ($home): ${why.why}.\nHint: If you intended to create a child cgroup under $home, pass any --cgroup parameters." }
     }
 }
 
 /// Lets every cgroup from the root down to `parent` hand `controller` to its children.
-priv fn delegate(root: str, parent: str, controller: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn delegate(root: str, parent: str, controller: str) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
     let at = root.clone()
     put("$at/cgroup.subtree_control", "+$controller")?
     for part in parent.split("/") {
@@ -75,21 +76,35 @@ priv fn delegate(root: str, parent: str, controller: str) needs { std.sys.Fs } f
 
 /// Fills an empty `file` from the cgroup above, up to `depth` levels: a new
 /// version 1 cpuset starts empty, and then accepts no value.
-priv fn inherit(home: str, file: str, depth: u64) needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+priv fn inherit(home: str, file: str, depth: u64) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
     let above = std.path.parent(home) ?? "/"
-    let value = std.sys.Fs.read_text("$above/$file")?.trim()
+    let value = read("$above/$file")?.trim()
     if value == "" && depth > 0 {
         // Another jailer may fill it first, so only the second look counts.
         let _ = inherit(above, file, depth - 1) ?? ()
-        value = std.sys.Fs.read_text("$above/$file")?.trim()
+        value = read("$above/$file")?.trim()
     }
     if value == "" { fail Refused { why: "Failed to inherit cgroups configurations from file $file in path $home" } }
     put("$home/$file", value)?
 }
 
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path, kind } => fail Refused { why: "Failed to read file $path into a string: ${io_error(std.sys.IoError { path, kind })}" }
+        std.Malformed { .. } => fail Refused { why: "Failed to read file $path into a string: stream did not contain valid UTF-8" }
+    }
+}
+
+priv fn put(path: str, value: str) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
+    if (try write(path, value)) is .Err(e) { fail Refused { why: "Failed to write to $path: ${e.why}" } }
+}
+
 /// Writes a control file in place. `std.sys.Fs.write` would rename a new one over it.
-priv fn put(path: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = std.sys.Fs.open(path, .WriteOnly)?
-    defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, std.bytes.of_str("$value\n"))?
+priv fn write(path: str, value: str) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
+    let file = match move (try std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 0o666)) {
+        .Ok(f) => f
+        .Err(e) => fail Refused { why: os_error(e) }
+    }
+    defer std.os.close_quiet(move file)
+    if (try std.sys.Fs.write_all(file, std.bytes.of_str("$value\n"))) is .Err(e) { fail Refused { why: io_error(e) } }
 }

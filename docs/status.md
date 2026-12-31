@@ -31,7 +31,8 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Logger: levels, module filter, origin | verified in 14 cases, see `tests/failures.sh`. Lines name Firecracker's modules, so filters keep working, but our source files, with `?` for the line |
 | Fatal signals: exit codes, log, last metrics | verified, see `tests/signals.sh` |
 | Metrics that can't be written: the refusal, the log and the counters | the refusal and the log are verified |
-| Jailer, seccomp filters | verified |
+| Jailer | verified: the same jail, process and, for 36 mistakes, words and leftovers as Firecracker's, see `tests/jailer.sh`. It gives no `/dev/nitro_enclaves` |
+| Seccomp filters | verified |
 | Nitro Enclaves, host devices passed through | not built. Requests for them are read and refused in Firecracker's words, except that `PUT /enclave` fails at once instead of at the start |
 | Seccomp filter files | verified on arm64: Firecracker runs with a file from our `seccompiler`, and we read those from Firecracker's. Filters made for Firecracker lack calls that BloodVM makes, though: it stops at the first one and names it. Files from BloodVM 0.1 still work |
 | Metadata service (MMDS) | verified on Linux: V1 and V2 answer a guest as Firecracker does. The Mac has no network to reach it by |

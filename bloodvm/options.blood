@@ -54,26 +54,7 @@ pub struct Options {
     pub nested: bool
 }
 
-/// What is wrong with the command line, in Firecracker's words, if that is why
-/// `u` stopped the program.
-pub fn describe_usage(u: cli.Usage) -> Option<str> {
-    let .Error { err } = u.kind else { return .None }
-    let why = match err {
-        .UnknownFlag { flag, .. } => "Found argument '${bare(flag)}' which wasn't expected, or isn't valid in this context."
-        .UnexpectedArgument { token, .. } => "Found argument '${bare(token)}' which wasn't expected, or isn't valid in this context."
-        .MissingValue { flag, .. } => "The argument '${bare(flag)}' requires a value, but none was supplied."
-        .Duplicate { flag, .. } => "The argument '${bare(flag)}' was provided more than once."
-        .Conflict { first_flag, second_flag, .. } => "Argument '${bare(first_flag)}' cannot be used together with argument '${bare(second_flag)}'."
-        .InvalidValue { flag, raw, .. } => "'${bare(flag)}' parameter expected to be a number, but is '$raw'."
-        _ => return .None
-    }
-    .Some(bad_arguments(why))
-}
-
-priv fn bad_arguments(why: str) -> str { "Arguments parsing error: $why \\n\\nFor more information try --help." }
-
-/// `--api-sock <PATH>` without what surrounds the name.
-priv fn bare(flag: str) -> str { flag.trim_matches("-").split(" ")[0].clone() }
+pub fn bad_arguments(why: str) -> str { "Arguments parsing error: $why \\n\\nFor more information try --help." }
 
 /// The filters `o` asks for: none, the built-in ones, or the user's.
 pub fn Options.filters(o: Options) -> host.seccomp.Filters needs { std.os.Libc, host.PipeSys, host.seccomp.SeccompSys, host.RamSys } fails { BootError, std.os.Errno } {

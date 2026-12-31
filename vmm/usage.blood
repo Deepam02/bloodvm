@@ -1,0 +1,19 @@
+/// What is wrong with a command line, in the words of Firecracker's programs.
+namespace vmm
+
+/// `None` if `u` isn't about a mistake we have words for, such as `--help`.
+pub fn usage_problem(u: cli.Usage) -> Option<str> {
+    let .Error { err } = u.kind else { return .None }
+    match err {
+        .UnknownFlag { flag, .. } => .Some("Found argument '${bare(flag)}' which wasn't expected, or isn't valid in this context.")
+        .UnexpectedArgument { token, .. } => .Some("Found argument '${bare(token)}' which wasn't expected, or isn't valid in this context.")
+        .MissingValue { flag, .. } => .Some("The argument '${bare(flag)}' requires a value, but none was supplied.")
+        .Duplicate { flag, .. } => .Some("The argument '${bare(flag)}' was provided more than once.")
+        .Conflict { first_flag, second_flag, .. } => .Some("Argument '${bare(first_flag)}' cannot be used together with argument '${bare(second_flag)}'.")
+        .InvalidValue { flag, raw, .. } => .Some("'${bare(flag)}' parameter expected to be a number, but is '$raw'.")
+        _ => .None
+    }
+}
+
+/// `--api-sock <PATH>` without what surrounds the name.
+priv fn bare(flag: str) -> str { flag.trim_matches("-").split(" ")[0].clone() }

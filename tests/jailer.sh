@@ -62,7 +62,7 @@ describe() {
   : > $jail/out; : > $jail/host-fds; chmod 666 $jail/out $jail/host-fds
   SECRET=1 $program --id $id --exec-file /guest/show --uid 123 --gid 456 "$@" -- --extra "two words" 7< /etc-file > $jail/out 2>&1
   echo "exit $?"; sleep 1
-  sed -e 's/^jailer: //' -e '/^Error: /d' $jail/out
+  sed '/^Error: /d' $jail/out
   umount $jail/proc
   (cd $jail; find . -not -name proc -not -name host-\* | sort | xargs stat -c '%n %F %a %u:%g %t:%T')
   find $jail/sys -type f 2> /dev/null | sort | xargs cat 2> /dev/null
@@ -95,6 +95,69 @@ same cgroup-v2-existing h --cgroup-version 2 --parent-cgroup plain
 expect cgroup-v2-existing-entered grep -q '0::/plain' /tmp/ours
 same cgroup-missing i --cgroup cpu.shares=10
 same bad-cgroup j --cgroup pids.max
+
+# What each says about a mistake, how it ends, and what then lies in the jail.
+# Their C libraries have different words for error 40.
+says() {
+  program=$1; shift
+  timeout 5 $program "$@" < /dev/null > /tmp/said 2>&1; echo "exit $?"
+  sed -e '/^Error: /d' -e 's/BloodVM/Firecracker/; s/Symbolic link loop/Too many levels of symbolic links/' /tmp/said
+  (cd /srv/jailer; find . | sort | xargs stat -c '%n %F %a %u:%g %s %h' | sed '/show.pid/s/ [0-9]* 1$//')
+}
+# mistake NAME PREPARATION ARGUMENTS...
+mistake() {
+  name=$1; before=$2; shift 2
+  for who in jailer fc-jailer; do
+    rm -rf /srv/jailer/*; root=/srv/jailer/show/x/root; mkdir -p $root; eval "$before"
+    says $who "$@" > /tmp/$who.says
+  done
+  rm -rf /srv/jailer/*
+  expect "mistake-$name" cmp -s /tmp/jailer.says /tmp/fc-jailer.says
+  cmp -s /tmp/jailer.says /tmp/fc-jailer.says || diff /tmp/fc-jailer.says /tmp/jailer.says
+}
+plain="--id x --exec-file /guest/show --uid 123 --gid 456"
+rest="--exec-file /guest/show --uid 123 --gid 456"
+mistake no-id : --id "" $rest
+mistake long-id : --id $(head -c 65 /dev/zero | tr '\0' a) $rest
+mistake bad-id : --id a_b $rest
+mistake no-program : --id x --exec-file /none --uid 1 --gid 1
+mistake folder-as-program : --id x --exec-file /guest --uid 1 --gid 1
+mistake bad-uid : --id x --exec-file /guest/show --uid x --gid 1
+mistake negative-gid : --id x --exec-file /guest/show --uid 1 --gid -1
+mistake no-base : $plain --chroot-base-dir /none
+mistake file-as-base : $plain --chroot-base-dir /etc-file
+mistake parent-above : $plain --parent-cgroup ../x
+mistake parent-absolute : $plain --parent-cgroup /x
+mistake cgroup-version-3 : $plain --cgroup-version 3 --cgroup cpu.shares=1
+mistake cgroup-version-x : $plain --cgroup-version x
+mistake cgroup-format : $plain --cgroup cpu.shares
+mistake cgroup-empty : $plain --cgroup cpu.shares=
+mistake cgroup-file : $plain --cgroup ../cpu.shares=1
+mistake cgroup-no-controller : $plain --cgroup shares=1
+mistake cgroup-value : $plain --cgroup-version 2 --cgroup pids.max=x
+mistake cgroup-unknown-file : $plain --cgroup-version 2 --cgroup pids.none=1
+mistake limit-format : $plain --resource-limit fsize
+mistake limit-value : $plain --resource-limit fsize=x
+mistake limit-empty : $plain --resource-limit fsize=
+mistake limit-large : $plain --resource-limit fsize=18446744073709551616
+mistake limit-name : $plain --resource-limit cpu=1
+mistake no-netns : $plain --netns /none
+mistake file-as-netns : $plain --netns /etc-file
+mistake unknown-argument : $plain --nope
+mistake missing-argument : --id x --exec-file /guest/show --uid 1
+mistake missing-value : --exec-file /guest/show --uid 1 --gid 1 --id
+mistake repeated-argument : $plain --id y
+mistake program-there 'echo old > $root/show; chmod 700 $root/show' $plain
+# Firecracker leaves the end of a longer one.
+mkdir -p /srv/jailer/show/y/root; head -c 100000 /dev/zero > /srv/jailer/show/y/root/show
+jailer --id y $rest > /dev/null 2>&1
+expect longer-program-replaced cmp /guest/show /srv/jailer/show/y/root/show
+mistake program-is-link 'echo safe > /tmp/victim; ln -s /tmp/victim $root/show' $plain
+expect link-not-followed grep -q safe /tmp/victim
+mistake program-is-hard-link 'echo safe > $root/victim; ln $root/victim $root/show' $plain
+mistake program-is-folder 'mkdir $root/show' $plain
+mistake device-there 'mkdir -p $root/dev/net; : > $root/dev/net/tun' $plain
+mistake pid-file-there ': > $root/show.pid' $plain
 
 # A guest without root. Everything the monitor opens lies in the jail.
 prepare() {

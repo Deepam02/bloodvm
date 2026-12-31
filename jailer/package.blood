@@ -5,6 +5,6 @@ Package {
     caps: [.Env, .Fs, .Stdio]
     deps: [Dep { name: "vmm" }]
     ffi: Ffi {
-        symbols: ["syscall", "clock_gettime", "getpid", "getsid", "setsid", "fork", "_exit", "execve", "dup2", "setrlimit", "setns", "unshare", "mount", "umount2", "chdir", "mkdir", "rmdir", "chmod", "chown", "mknod", "setgroups", "setgid", "setuid"]
+        symbols: ["syscall", "clock_gettime", "getpid", "getsid", "setsid", "fork", "_exit", "execve", "dup2", "setrlimit", "setns", "unshare", "mount", "umount2", "chdir", "mkdir", "rmdir", "chmod", "chown", "fchown", "ftruncate", "mknod", "setgroups", "setgid", "setuid"]
     }
 }

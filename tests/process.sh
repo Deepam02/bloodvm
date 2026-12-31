@@ -27,7 +27,7 @@ expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $nam
 same() { cmp -s /tmp/firecracker.$1 /tmp/bloodvm.$1 || { diff /tmp/firecracker.$1 /tmp/bloodvm.$1 | head -20; false; }; }
 for _ in $(seq 100); do echo; done > /tmp/junk
 request() { { printf '%s %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s' "$1" "$2" ${#3} "$3"; usleep ${4:-60000}; } | timeout 20 nc local:/tmp/sock | head -1 | cut -d' ' -f2; }
-start() { rm -f /guest/v.sock /tmp/sock /tmp/log; : > /tmp/log; $1 --api-sock /tmp/sock --config-file /guest/vm.json --log-path /tmp/log --level Debug --metrics-path /tmp/metrics < /dev/null > /tmp/out 2>&1 & vm=$!
+start() { rm -f /guest/v.sock /tmp/sock /tmp/log; : > /tmp/log; : > /tmp/out; $1 --api-sock /tmp/sock --config-file /guest/vm.json --log-path /tmp/log --level Debug --metrics-path /tmp/metrics < /dev/null > /tmp/out 2>&1 & vm=$!
   for _ in $(seq 100); do grep -q 'seen ready' /tmp/out && break; usleep 50000; done; }
 
 for v in firecracker bloodvm; do

@@ -7,12 +7,12 @@ priv fn options(more: [str]) -> Options fails { cli.Usage } {
 }
 
 priv fn refused(more: [str]) -> bool {
-    try { options(more)?.check()?; false } catch { cli.Usage { .. } => true, Refused { .. } => true }
+    try { let o = options(more)?; check_parent(o.parent_cgroup ?? "")?; let _ = parse_version(o.cgroup_version)?; false } catch { cli.Usage { .. } => true, Refused { .. } => true }
 }
 
 test "the command line follows Firecracker's jailer" {
     let o = options(["--cgroup", "cpu.shares=10", "--cgroup=cpuset.cpus=0-3", "--daemonize", "--resource-limit", "no-file=64"])?
-    assert o.id == "vm-1" && o.uid == 123 && o.gid == 100 && o.daemonize && !o.new_pid_ns
+    assert o.id == .Some("vm-1") && parse_user("uid", o.uid ?? "")? == 123 && parse_user("gid", o.gid ?? "")? == 100 && o.daemonize && !o.new_pid_ns
     assert o.chroot_base_dir == "/srv/jailer" && o.cgroup_version == "1"
     assert parse_settings(o.cgroup)? == [Setting { file: "cpu.shares", value: "10" }, Setting { file: "cpuset.cpus", value: "0-3" }]
     assert parse_limits(o.resource_limit)? == Limits { files: 64 }
@@ -23,7 +23,7 @@ test "paths that lead out of the jail are refused" {
     assert refused(["--parent-cgroup", "/abs"])
     assert refused(["--parent-cgroup", "a/../../b"])
     assert !refused(["--parent-cgroup", "a/b"])
-    assert refused(["--cgroup-version", "3"])
+    assert refused(["--cgroup-version", "256"])
     for text in ["../cpu.shares=1", "/cpu.shares=1", "cpu/../../x.y=1", "cpu=1", "cpu.shares", "cpu.shares=", "a.b=1=2"] {
         assert (try parse_settings([text.clone()])) is .Err(_)
     }
@@ -39,4 +39,16 @@ test "misc devices are found by their whole name" {
     assert misc_minor(text, "kvm") == .Some(232)
     assert misc_minor(text, "userfaultfd") == .Some(126)
     assert misc_minor(text, "user") == .None
+}
+
+test "users are 32-bit numbers" {
+    assert parse_user("uid", "4294967295")? == 4294967295
+    for text in ["", "x", "-1", "4294967296"] { assert (try parse_user("uid", text)) is .Err(_) }
+}
+
+test "hierarchies are found by version" {
+    let mounts = "cg /cg1 cgroup rw,net_cls 0 0\ncg2 /cg2 cgroup2 rw 0 0\n"
+    assert hierarchies(mounts, 1)? == [Hierarchy { path: "/cg1", options: ["rw", "net_cls"] }]
+    assert hierarchies(mounts, 2)?[0].path == "/cg2"
+    assert (try hierarchies(mounts, 3)) is .Err(_)
 }

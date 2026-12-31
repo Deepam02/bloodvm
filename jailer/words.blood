@@ -1,0 +1,38 @@
+/// What went wrong, as Firecracker's jailer puts it.
+namespace jailer
+
+/// A request the jailer won't carry out, or a step that failed.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+pub fn os_error(e: std.os.Errno) -> str { "${e.message()} (os error ${e.code})" }
+
+/// The library only keeps the kind of an error, not its number.
+pub fn io_error(e: std.sys.IoError) -> str {
+    for code in 1i32..134 { if std.sys.io_of(code, "").kind == e.kind { return os_error(std.os.Errno { code }) } }
+    e.kind.message()
+}
+
+/// The result of a system call, or that it failed to `step`.
+pub fn on<T>(step: str, move got: Result<T, std.os.Errno>) -> T fails { Refused } {
+    match move got {
+        .Ok(v) => v
+        .Err(e) => fail Refused { why: "Failed to $step: ${os_error(e)}" }
+    }
+}
+
+/// The same for a call of the library.
+pub fn io<T>(step: str, move got: Result<T, std.sys.IoError>) -> T fails { Refused } {
+    match move got {
+        .Ok(v) => v
+        .Err(e) => fail Refused { why: "Failed to $step: ${io_error(e)}" }
+    }
+}
+
+/// Opens `path`, or fails to `step`.
+pub fn open(step: str, path: str, flags: i32, mode: u32) -> std.os.Fd needs { std.os.Libc } fails { Refused } {
+    match move (try std.os.open(path, flags, mode)) {
+        .Ok(file) => file
+        .Err(e) => fail Refused { why: "Failed to $step: ${os_error(e)}" }
+    }
+}

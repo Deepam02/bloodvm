@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Thre
 priv fn app() -> u8 needs { Host, std.sys.Env } {
     let o = try { cli.parse<Options>(std.os.args())? } catch {
         u => {
-            if describe_usage(u) is .Some(why) { return refuse_early(why, EXIT_BAD_ARGUMENTS) }
+            if vmm.usage_problem(u) is .Some(why) { return refuse_early(bad_arguments(why), EXIT_BAD_ARGUMENTS) }
             return if cli.report(move u) == 0 { 0 } else { EXIT_BAD_ARGUMENTS }
         }
     }
