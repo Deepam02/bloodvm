@@ -16,8 +16,9 @@ pub fn Net.save(n: Net, now: u64) -> Saved {
     Saved { rx_limiter: n.rx_limiter.save(now), tx_limiter: n.tx_limiter.save(now), buffers, filled: n.filled, held: n.held }
 }
 
-/// Continues with `s` on a new host interface.
-pub fn Net.restore(mut n: Net, move s: Saved, now: u64) {
+/// Continues with `s` on a new host interface, whose queues have `size` entries.
+pub fn Net.restore(mut n: Net, move s: Saved, size: u16, now: u64) fails { vmm.snapshot.Bad } {
+    if s.filled.to_u64() + s.buffers.len() > size.to_u64() || s.held > MAX_FRAME { fail .Contents }
     n.reset()
     n.rx_limiter = vmm.RateLimiter.restore(s.rx_limiter, now)
     n.tx_limiter = vmm.RateLimiter.restore(s.tx_limiter, now)

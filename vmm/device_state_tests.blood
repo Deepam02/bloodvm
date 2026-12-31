@@ -28,6 +28,15 @@ test "a limiter without limits stays that way" {
     }
 }
 
+test "a limiter no configuration makes can't trap the monitor" {
+    provide { vmm.testing.Clock.Manual } {
+        let forged = std.json.decode<RateLimiter>(r#"{"bandwidth":{"size":10,"refill":0,"budget":5},"ops":{"size":5,"refill":9,"budget":100}}"#)?
+        let l = RateLimiter.restore(forged, vmm.Clock.now())
+        assert l.bandwidth.size == 0 && l.ops.budget == 5
+        assert l.take(u64.MAX)
+    }
+}
+
 test "hotplugged blocks are plugged into the new machine" {
     provide { vmm.Ram.Memory(vmm.testing.RINGS, vmm.testing.RING_MEMORY), vmm.testing.Irq.Count(), vmm.testing.Notes.Host() } {
         let options = vmm.hotplug.Config { total_size_mib: 512 }

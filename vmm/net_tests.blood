@@ -270,12 +270,15 @@ test "a frame the limiter holds back survives a snapshot" {
         assert poll(mut n, mut q, F_MRG_RXBUF) is .Ok(_)
         assert d.used_count()? == 1
         let copy = nic()
-        copy.restore(std.json.decode<Saved>(std.json.encode(n.save(vmm.Clock.now())))?, vmm.Clock.now())
+        copy.restore(std.json.decode<Saved>(std.json.encode(n.save(vmm.Clock.now())))?, 16, vmm.Clock.now())?
         assert copy.room == n.room && copy.buffers.len() == n.buffers.len()
         // The next frame must find the memory of those buffers.
         assert copy.segments.len() - copy.spent == n.segments.len() - n.spent
         vmm.testing.Time.advance(1_000_000_000)
         assert poll(mut copy, mut q, F_MRG_RXBUF) is .Ok(_)
         assert d.used_count()? == 2 && d.used(1)?.1 == 200
+        // More buffers than the queue has entries can't be true.
+        let small = nic()
+        assert (try small.restore(n.save(vmm.Clock.now()), 1, vmm.Clock.now())) is .Err(vmm.snapshot.Bad.Contents)
     }
 }

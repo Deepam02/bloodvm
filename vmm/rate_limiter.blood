@@ -119,11 +119,19 @@ pub fn RateLimiter.save(l: RateLimiter, now: u64) -> RateLimiter {
     out
 }
 
-/// Turns what `save` returned back into a limiter.
+/// Turns what `save` returned back into a limiter. A file may hold anything, so
+/// this accepts no bucket that `bucket` couldn't have made.
 pub fn RateLimiter.restore(saved: RateLimiter, now: u64) -> RateLimiter {
     let out = saved.shifted(now)
+    out.bandwidth = sound(out.bandwidth)
+    out.ops = sound(out.ops)
     if saved.blocked_until != 0 { out.blocked_until = now.saturating_add(saved.blocked_until) }
     out
+}
+
+priv fn sound(b: Bucket) -> Bucket {
+    if b.size == 0 || b.refill == 0 { return Bucket {} }
+    Bucket { budget: std.num.min(b.budget, b.size), ..b }
 }
 
 /// Turns points in time into how long ago they were, and back.

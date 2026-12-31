@@ -104,6 +104,7 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     let state = read_state(p.snapshot_path)?
     let c = state.config.clone()
     c.redirect(p)?
+    for d in c.drives { d.check()? }
     let track_dirty = p.track_dirty_pages || p.enable_diff_snapshots
     c.machine.track_dirty_pages = track_dirty
     if p.huge_pages is .None { c.machine.huge_pages = .None }
@@ -151,14 +152,16 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
         }
         if !ahead.is_empty() { crew.copy_ahead(move ahead)? }
         if c.mmds is .Some(service) { control.mmds.configure(service, control.journal.format.id) }
+        // Restored devices go on with what the guest had queued, so from here on
+        // this thread is as confined as it is while the guest runs.
+        control.terminal = host.hand_over_terminal()
+        filters.vmm.install()?
         if (try board.restore(state, mut control.mmds)) is .Err(_) { fail misfit() }
         if x86 {
             vmm.generation.renew(generation, vmm.x86.SYSTEM_END, board.next_line())?
         } else {
             vmm.generation.renew(generation, vmm.generation.SYSTEM_END, vmm.layout.VMGENID_IRQ)?
         }
-        control.terminal = host.hand_over_terminal()
-        filters.vmm.install()?
         if !x86 { crew.loaded()? }
         if p.resume_vm { crew.resume()? }
         ran = true

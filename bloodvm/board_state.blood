@@ -77,7 +77,7 @@ priv fn Board.restore_device(b: Board, slot: Slot, saved: [u8]) needs { DeviceHo
             if p.device.config != size { p.device.set_config(size) }
         } }
         .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p => try {
-            p.model.restore(restore_slot<vmm.net.Saved>(mut p.device, saved)?, now)
+            p.model.restore(restore_slot<vmm.net.Saved>(mut p.device, saved)?, p.device.queues[vmm.net.RX].max_size, now)?
             if p.device.is_active() { set_offloads(mut p) }
         } }
         .Rng => std.sync.Shared.with_mutex(b.rng) { mut p => try { p.limiter = vmm.RateLimiter.restore(restore_slot<vmm.RateLimiter>(mut p.device, saved)?, now) } }
