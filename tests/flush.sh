@@ -42,11 +42,14 @@ for n in $(seq $rounds); do for disk in slow fast; do for monitor in $monitors; 
   timeout 20 $monitor --no-api --config-file $disk.json < /dev/null 2>&1 | tr -d '\r' | grep -aE '^(flush|not ok)|rror|anic|forbidden' | sed "s/^/[$n $monitor $disk] /"
 done; done; done
 
-config ring > ring.json
-timeout 60 bloodvm --no-api --config-file ring.json < /dev/null > ring.log 2>&1
-expect ring-exit test $? = 0
-tr -d '\r' < ring.log | grep -aE '^(ok|not ok)|rror|anic|forbidden|guest done'
-expect ring-done grep -aq 'guest done' ring.log
+# This guest finds the registers of virtio-mmio by itself.
+if [ -z "$pci" ]; then
+  config ring > ring.json
+  timeout 60 bloodvm --no-api --config-file ring.json < /dev/null > ring.log 2>&1
+  expect ring-exit test $? = 0
+  tr -d '\r' < ring.log | grep -aE '^(ok|not ok)|rror|anic|forbidden|guest done'
+  expect ring-done grep -aq 'guest done' ring.log
+fi
 
 request() { printf '%s %s HTTP/1.1\r\nContent-Length: %s\r\n\r\n%s' "$2" "$3" "${#4}" "$4" | { cat; usleep 30000; } | timeout 20 nc local:$1.sock | head -1 | cut -d' ' -f2; }
 # What a drive holds, but for its end, which can't be read on the slow disk.

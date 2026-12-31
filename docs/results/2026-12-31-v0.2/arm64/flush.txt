@@ -1,0 +1,60 @@
+[   99.323148] Buffer I/O error on dev dm-0, logical block 2047, lost async page write
+ok ring-exit
+ok flush-under-way
+ok read-overtakes-flush
+ok flush-is-answered
+ok flush-is-not-answered-early
+ok reset-does-not-wait
+ok reset-leaves-the-queue-alone
+ok flush-after-reset-under-way
+ok too-many-flushes-stop-the-disk
+ok failed-flush-is-an-error
+ok flush-after-a-failed-one
+ok ring-done
+ok load-runs
+[  100.662136] Buffer I/O error on dev dm-0, logical block 2040, async page read
+[  100.662148] Buffer I/O error on dev dm-0, logical block 2041, async page read
+[  100.662151] Buffer I/O error on dev dm-0, logical block 2042, async page read
+[  100.662153] Buffer I/O error on dev dm-0, logical block 2043, async page read
+[  100.662156] Buffer I/O error on dev dm-0, logical block 2044, async page read
+[  100.662159] Buffer I/O error on dev dm-0, logical block 2045, async page read
+[  100.662162] Buffer I/O error on dev dm-0, logical block 2046, async page read
+[  100.662165] Buffer I/O error on dev dm-0, logical block 2047, async page read
+[  100.812990] Buffer I/O error on dev dm-0, logical block 2040, async page read
+[  104.746388] Buffer I/O error on dev dm-0, logical block 2040, async page read
+[  104.746393] Buffer I/O error on dev dm-0, logical block 2041, async page read
+[  104.746395] Buffer I/O error on dev dm-0, logical block 2042, async page read
+[  104.746398] Buffer I/O error on dev dm-0, logical block 2043, async page read
+[  104.746400] Buffer I/O error on dev dm-0, logical block 2044, async page read
+[  104.746402] Buffer I/O error on dev dm-0, logical block 2045, async page read
+[  104.746405] Buffer I/O error on dev dm-0, logical block 2046, async page read
+[  104.746407] Buffer I/O error on dev dm-0, logical block 2047, async page read
+[  104.870503] Buffer I/O error on dev dm-0, logical block 2040, async page read
+[  104.870517] Buffer I/O error on dev dm-0, logical block 2041, async page read
+[  109.768332] Buffer I/O error on dev dm-0, logical block 2040, async page read
+[  109.768339] Buffer I/O error on dev dm-0, logical block 2041, async page read
+[  109.768343] Buffer I/O error on dev dm-0, logical block 2042, async page read
+[  109.768348] Buffer I/O error on dev dm-0, logical block 2043, async page read
+[  109.768352] Buffer I/O error on dev dm-0, logical block 2044, async page read
+[  109.768357] Buffer I/O error on dev dm-0, logical block 2045, async page read
+[  109.768361] Buffer I/O error on dev dm-0, logical block 2046, async page read
+[  109.768372] Buffer I/O error on dev dm-0, logical block 2047, async page read
+[  109.799153] Buffer I/O error on dev dm-0, logical block 2040, async page read
+[  109.799167] Buffer I/O error on dev dm-0, logical block 2041, async page read
+ok snapshots-while-flushing
+ok load-is-clean
+ok swap-runs
+ok flushes-go-on-after-swaps
+ok old-files-are-closed
+ok swap-is-clean
+finished
+worst standstill of a spinning CPU, worst lateness of a 1 ms timer, and time per flush, in ms
+  fast spin  bloodvm     median    3.05  runs 3.05 2.96 4.02 3.98 3.00  flush 0.170, 6654 in 2 s
+  fast spin  firecracker median    0.60  runs 0.60 0.74 10.30 0.46 0.42  flush 0.283, 6981 in 2 s
+  fast timer bloodvm     median    1.99  runs 1.14 2.00 3.17 1.99 1.02  flush 0.174, 11135 in 2 s
+  fast timer firecracker median    0.32  runs 0.24 0.32 3.40 0.43 0.20  flush 0.286, 6909 in 2 s
+  slow spin  bloodvm     median    0.30  runs 0.28 0.23 0.30 0.40 0.30  flush 207.991, 10 in 2 s
+  slow spin  firecracker median    0.26  runs 0.18 0.15 7.69 0.26 0.41  flush 207.995, 10 in 2 s
+  slow timer bloodvm     median    1.92  runs 1.61 1.92 1.76 7.09 7.99  flush 208.021, 9 in 2 s
+  slow timer firecracker median    8.23  runs 0.94 1.10 9.39 8.23 9.62  flush 208.119, 9 in 2 s
+PASS

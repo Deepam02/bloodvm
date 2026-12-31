@@ -4,6 +4,76 @@ All of them compare with Firecracker's own release binary on the same machine, w
 
 `tests/compare.sh BLOODVM FIRECRACKER` measures the start of a VM on any Linux machine with KVM in half a minute. The others run there from a Mac, as [status.md](status.md#checks) describes.
 
+## Version 0.2.0
+
+Measured on 2026-12-31 with the two machines described below and nothing else running: `tests/bench.sh 60`, `tests/bench-restore.sh 11`, `tests/bench-io.sh 7`, `tests/flush.sh 5` and `tests/live.sh 9`. Medians; a range is that of the rounds' medians. [Raw output](results/2026-12-31-v0.2). The later sections were measured with 0.1 and go into more detail; PCI is from a build shortly before 0.2.0.
+
+On x86-64 the rows about starting, booting and memory are from the released code. The others were measured the same day just before kernels were copied into huge pages; [on another machine](#a-slower-x86-64-machine) everything was measured with the released code. All of arm64 is from the released code.
+
+| Measure | x86-64: BloodVM | Firecracker | | arm64: BloodVM | Firecracker | |
+| --- | --- | --- | --- | --- | --- | --- |
+| `InstanceStart` to first guest instruction, configured 50 ms before, 36 MB kernel | 0.97-1.05 ms | 19-20 ms | 19x faster | 0.86-1.02 ms | 13-20 ms | 12-21x faster |
+| The same without a pause, from launching the monitor | 8.2-9.6 ms | 18-19 ms | 2.0-2.2x faster | 3.9-6.9 ms | 4.0-5.6 ms | level, or up to 1.3x slower |
+| The slowest twentieth of those (p95) | 30-37 ms | 21-22 ms | 1.4-1.7x slower | 10-17 ms | 4-18 ms | level, or up to 2.5x slower |
+| Boot Linux and let it reboot, which ends the monitor | 702-740 ms | 815-846 ms | 1.1-1.2x faster | 75-77 ms | 77-80 ms | level |
+| Launch to first guest instruction, config file, 4 KB kernel | 3.2-3.6 ms | 3.0-3.2 ms | level, or up to 1.2x slower | 1.5-2.7 ms | 1.8-2.4 ms | between 1.4x faster and 1.3x slower |
+| Private memory per monitor, without a stray huge page | 424 kB | 260 kB | 1.6x more | 404 kB | 168 kB | 2.4x more |
+| Memory of a whole idle VM of 128 MiB, guest included | 49 MB | 46-47 MB | 1.05x more | 41 MB | 43 MB | 1.04x less |
+| First write to 256 MiB of memory that was free in the snapshot | 0.24 s | 1.53 s | 6.5x faster | 0.23 s | 1.92 s | 8.5x faster |
+| `Full` snapshot of 512 MiB to a new file on `tmpfs` | 33 ms | 102 ms | 3.1x faster | 16 ms | 49 ms | 3.0x faster |
+| Its size on disk | 114 MiB | 512 MiB | 4.5x smaller | 112 MiB | 512 MiB | 4.6x smaller |
+| Load until the API answers | 2.8 ms | 2.1 ms | 1.3x slower | 0.7 ms | 1.1 ms | 1.4x faster |
+| Load until the guest answers | 10.7 ms | 9.7 ms | 1.1x slower | 20 ms | 25 ms | 1.3x faster |
+| Longest standstill of a busy VM, first snapshot, copied ahead | 13-15 ms | 213-233 ms | 14x shorter or more | 4-6 ms | 58-161 ms | 11x shorter or more |
+| The same with a `Full` snapshot | 72-83 ms | 213-233 ms | 2.6x shorter or more | 32-67 ms | 58-161 ms | between level and 5x shorter |
+| Read 4 KiB, one at a time | 36 us | 52 us | 1.4x faster | 107 us | 169 us | 1.6x faster |
+| Write 4 KiB, one at a time | 36 us | 53 us | 1.5x faster | 107 us | 167 us | 1.6x faster |
+| Read 4 KiB, 32 at a time | 250,000/s | 280,000/s | 0.9x: slower | 173,000/s | 107,000/s | 1.6x faster |
+| Write 4 KiB, 32 at a time | 223,000/s | 251,000/s | 0.9x: slower | 172,000/s | 108,000/s | 1.6x faster |
+| Read 1 MiB into contiguous memory | 154 us | 156 us | level | 136 us | 201 us | 1.5x faster |
+| Read 1 MiB into scattered pages | 221 us | 724 us | 3.3x faster | 253 us | 1425 us | 5.6x faster |
+| Ping | 56 us | 91 us | 1.6x faster | 103 us | 170 us | 1.6x faster |
+| Vsock round trip | 55 us | 83 us | 1.5x faster | 158 us | 231 us | 1.5x faster |
+| Smallest frames sent | 537,000/s | 395,000/s | 1.4x faster | 1,690,000/s | 299,000/s | 5.7x faster |
+| Smallest frames received | 691,000/s | 691,000/s | level | 1,870,000/s | 1,510,000/s | 1.2x faster |
+
+More private memory than 0.1 needed is the price of this version: it was 323 kB on x86-64 and 272 kB on arm64.
+
+Launches at once got faster on x86-64 because the kernel is copied into huge pages, which Linux gives there only to programs that ask. Before that they took 17-20 ms, level with Firecracker. The host on arm64 gives huge pages to everyone, so nothing changed there. The gain depends on the host having free memory in one piece: with fragmented memory launches took 14-18 ms against 23-29 ms for Firecracker, in a run that isn't among the raw output. The slowest launches became slower than Firecracker's, probably because Linux then tidies its memory first.
+
+### A slower x86-64 machine
+
+The same virtual machine was later moved to another host, an AMD EPYC of unknown model that takes up to twice as long for everything. The released code was measured there from end to end:
+
+| Measure | BloodVM | Firecracker | |
+| --- | --- | --- | --- |
+| `InstanceStart`, configured 50 ms before | 0.94-1.01 ms | 26-33 ms | 26-35x faster |
+| The same without a pause, from launching the monitor | 8.0-12.7 ms | 26-36 ms | 2.8-3.4x faster |
+| The slowest twentieth of those (p95) | 20-61 ms | 31-54 ms | between 2.6x faster and 2.0x slower |
+| Boot Linux and let it reboot | 0.95-1.04 s | 1.18-1.23 s | 1.2-1.3x faster |
+| Launch, config file, 4 KB kernel | 3.9-5.1 ms | 3.3-3.9 ms | 1.1-1.4x slower |
+| First write to 256 MiB of memory that was free in the snapshot | 0.71 s | 4.76 s | 6.7x faster |
+| `Full` snapshot of 512 MiB | 52 ms | 195 ms | 3.8x faster |
+| Load until the API answers | 4.6 ms | 3.3 ms | 1.4x slower |
+| Load until the guest answers | 25 ms | 25 ms | level |
+| Longest standstill of a busy VM, first snapshot, copied ahead | 25-28 ms | 571-1102 ms | 20x shorter or more |
+| Read 4 KiB, one at a time | 68 us | 107 us | 1.6x faster |
+| Read 4 KiB, 32 at a time | 118,000/s | 128,000/s | 0.9x: slower |
+| Ping | 134 us | 150 us | 1.1x faster |
+
+`InstanceStart` had outliers there: the p95 of its three rounds was 51, 22 and 2.8 ms, against 30, 33 and 82 ms for Firecracker.
+
+### How long a flush stops a guest
+
+A guest with one vCPU writes and calls `fsync` over and over on a `Writeback` drive, and meanwhile either spins or sleeps for a millisecond at a time. The disk is the machine's own on x86-64. On arm64 it is made slow on purpose, so that an `fsync` takes 208 ms.
+
+| Worst of a run, median of five | x86-64: BloodVM | Firecracker | arm64: BloodVM | Firecracker |
+| --- | --- | --- | --- | --- |
+| Gap of a spinning CPU | 7.0 ms | 4.0 ms | 0.30 ms | 0.26 ms |
+| Lateness of a 1 ms timer | 6.3 ms | 2.6 ms | 1.9 ms | 8.2 ms |
+
+Before flushes had a thread of their own, an earlier run gave 64 and 51 ms on x86-64, and 845 and 219 ms on arm64. Firecracker still stops a spinning CPU for less time, since BloodVM's reads and writes stay on the vCPU. These worst cases vary: one of the earlier x86-64 runs with the thread still had a timer late by 55 ms, and Firecracker's 8.2 ms on arm64 was 1.2 ms in another run.
+
 ## x86-64
 
 Against the official Firecracker 1.19.0 binary on 2026-12-27, in a cloud virtual machine: 4 vCPUs of an AMD EPYC 9355P, 8 GB, Ubuntu 24.04, Linux 7.0. KVM is therefore **nested, and the processor is shared** with other customers, so times vary from round to round. Seccomp is on and the two take turns. Raw output: [results/2026-12-27-x86_64](results/2026-12-27-x86_64).
@@ -204,6 +274,6 @@ An exit costs far more nested than on bare metal, and most of these gains come f
 | Smallest frames sent | 1,980,000 against 1,610,000/s | 1,630,000/s | 317,000/s | 5.2x faster |
 | Smallest frames received | 1,780,000 against 1,460,000/s | 1,650,000/s | 1,510,000/s | 1.1x faster |
 
-On the x86-64 machine above, BloodVM with PCI against itself without, in [five boots each](results/2026-12-31-pci/x86_64-next-to-mmio.txt): ping 17 against 53 us, a vsock round trip 39 against 49 us, reading 4 KiB 28 against 33 us and writing it 23 against 34 us. Large reads and the rate of small frames are level.
+On the x86-64 machine above, BloodVM with PCI against itself without, in [five boots each](results/2026-12-31-pci/x86_64-next-to-mmio.txt): ping 17 against 53 us, a vsock round trip 39 against 49 us, reading 4 KiB 28 against 33 us and writing it 23 against 34 us. Large reads and the rate of small frames are level. [Next to Firecracker with PCI](results/2026-12-31-pci/x86_64-next-to-firecracker.txt) the machine was busy and rounds varied severalfold, so take these as rough: reading 4 KiB was level, a ping took 21 against 33 us, reading 1 MiB into scattered pages 0.35 against 1.5 ms, and BloodVM received fewer small frames, 351,000 against 484,000/s.
 
 The likely reason for the difference to virtio-mmio: an interrupt from PCI needs no acknowledgement, which there still costs an exit to the kernel.

@@ -1,0 +1,24 @@
+ok ring-exit
+ok read-overtakes-flush
+ok flush-is-answered
+ok reset-leaves-the-queue-alone
+ok flush-after-reset-under-way
+ok ring-done
+ok load-runs
+ok snapshots-while-flushing
+ok load-is-clean
+ok swap-runs
+ok flushes-go-on-after-swaps
+ok old-files-are-closed
+ok swap-is-clean
+finished
+worst standstill of a spinning CPU, worst lateness of a 1 ms timer, and time per flush, in ms
+  fast spin  bloodvm     median    6.63  runs 6.63 5.14 6.73 6.53 11.80  flush 0.061, 20147 in 2 s
+  fast spin  firecracker median    4.99  runs 4.14 5.00 5.34 4.99 4.67  flush 0.090, 20159 in 2 s
+  fast timer bloodvm     median    3.77  runs 9.49 0.79 3.77 2.99 4.64  flush 0.057, 32799 in 2 s
+  fast timer firecracker median    2.67  runs 3.65 2.67 0.45 2.76 0.20  flush 0.090, 20705 in 2 s
+  slow spin  bloodvm     median    7.03  runs 6.86 7.03 6.75 7.16 7.12  flush 45.894, 61 in 2 s
+  slow spin  firecracker median    4.04  runs 3.85 4.04 4.42 4.29 3.91  flush 48.422, 31 in 2 s
+  slow timer bloodvm     median    6.27  runs 6.76 3.57 6.27 6.31 0.78  flush 37.531, 53 in 2 s
+  slow timer firecracker median    2.56  runs 3.45 2.52 2.87 2.52 2.56  flush 41.139, 45 in 2 s
+PASS

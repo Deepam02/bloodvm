@@ -36,7 +36,7 @@ def blocks(lines):
 def plain(answer):
     # The length follows from the text, which holds the monitor's name.
     text = "\n".join(l for l in answer if not l.startswith("Content-Length: ")).strip()
-    return text.replace('"vmm_version":"0.1.0","app_name":"BloodVM"', '"vmm_version":"1.19.0","app_name":"Firecracker"').split("\n")
+    return text.replace('"vmm_version":"0.2.0","app_name":"BloodVM"', '"vmm_version":"1.19.0","app_name":"Firecracker"').split("\n")
 
 
 def settled(request, answer):

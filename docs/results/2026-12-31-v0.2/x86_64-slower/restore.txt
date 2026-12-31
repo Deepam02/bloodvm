@@ -1,0 +1,180 @@
+a bare loop, files in /tmp
+snapshot 128 MiB bloodvm: median 0.8 ms (0.8 to 1.7), over an old one 0.9 ms (0.7 to 0.9), 0.0 MiB on disk
+snapshot 128 MiB firecracker: median 48.1 ms (43.6 to 175.8), over an old one 23.0 ms (21.2 to 23.2), 128.0 MiB on disk
+restore 128 MiB answer     bloodvm: min 2035 median 2899 p95 6333 us, 11 runs
+restore 128 MiB answer     bloodvm+list: min 2183 median 2551 p95 3062 us, 11 runs
+restore 128 MiB answer     firecracker: min 2544 median 3236 p95 5754 us, 11 runs
+restore 128 MiB output     bloodvm: min 2295 median 3249 p95 6650 us, 11 runs
+restore 128 MiB output     bloodvm+list: min 2642 median 2834 p95 3324 us, 11 runs
+restore 128 MiB output     firecracker: min 2786 median 3550 p95 5830 us, 11 runs
+restore 128 MiB private kB bloodvm: min 552 median 552 p95 556, 11 runs
+restore 128 MiB private kB bloodvm+list: min 552 median 556 p95 556, 11 runs
+restore 128 MiB private kB firecracker: min 452 median 456 p95 456, 11 runs
+Linux with a shell, files in /tmp
+snapshot 128 MiB bloodvm: median 23.2 ms (19.6 to 26.8), over an old one 11.5 ms (11.0 to 12.3), 33.9 MiB on disk
+snapshot 128 MiB firecracker: median 51.8 ms (42.4 to 92.3), over an old one 20.0 ms (19.3 to 20.9), 128.0 MiB on disk
+restore 128 MiB answer     bloodvm: min 3124 median 3693 p95 8765 us, 11 runs
+restore 128 MiB answer     bloodvm+list: min 3195 median 3757 p95 6904 us, 11 runs
+restore 128 MiB answer     firecracker: min 2768 median 3718 p95 8774 us, 11 runs
+restore 128 MiB output     bloodvm: min 8527 median 9915 p95 15461 us, 11 runs
+restore 128 MiB output     bloodvm+list: min 7532 median 8463 p95 12256 us, 11 runs
+restore 128 MiB output     firecracker: min 3899 median 4512 p95 8817 us, 11 runs
+restore 128 MiB private kB bloodvm: min 716 median 720 p95 728, 11 runs
+restore 128 MiB private kB bloodvm+list: min 800 median 804 p95 804, 11 runs
+restore 128 MiB private kB firecracker: min 500 median 504 p95 508, 11 runs
+Linux with a program, files in /tmp
+snapshot 512 MiB bloodvm: median 51.7 ms (46.8 to 53.3), over an old one 23.9 ms (22.0 to 25.7), 113.6 MiB on disk
+snapshot 512 MiB firecracker: median 195.0 ms (169.0 to 1316.7), over an old one 71.6 ms (68.2 to 74.8), 512.0 MiB on disk
+restore 512 MiB answer     bloodvm: min 3547 median 4553 p95 7454 us, 11 runs
+restore 512 MiB answer     bloodvm+list: min 6860 median 9790 p95 64503 us, 11 runs
+restore 512 MiB answer     firecracker: min 2969 median 3273 p95 5071 us, 11 runs
+restore 512 MiB letter p   bloodvm: min 21623 median 25306 p95 28572 us, 11 runs
+restore 512 MiB letter p   bloodvm+list: min 22790 median 28706 p95 81110 us, 11 runs
+restore 512 MiB letter p   firecracker: min 18980 median 24624 p95 27106 us, 11 runs
+restore 512 MiB letter s   bloodvm: min 63355 median 66972 p95 74116 us, 11 runs
+restore 512 MiB letter s   bloodvm+list: min 60693 median 65578 p95 70205 us, 11 runs
+restore 512 MiB letter s   firecracker: min 57484 median 68485 p95 114000 us, 11 runs
+restore 512 MiB letter w   bloodvm: min 233161 median 255356 p95 270998 us, 11 runs
+restore 512 MiB letter w   bloodvm+list: min 6171 median 8015 p95 8555 us, 11 runs
+restore 512 MiB letter w   firecracker: min 241272 median 261116 p95 285700 us, 11 runs
+restore 512 MiB letter f   bloodvm: min 312791 median 714816 p95 1559852 us, 11 runs
+restore 512 MiB letter f   bloodvm+list: min 241558 median 288439 p95 1273021 us, 11 runs
+restore 512 MiB letter f   firecracker: min 4570298 median 4758926 p95 5403033 us, 11 runs
+restore 512 MiB private kB bloodvm: min 288832 median 288836 p95 288844, 11 runs
+restore 512 MiB private kB bloodvm+list: min 288924 median 288928 p95 288928, 11 runs
+restore 512 MiB private kB firecracker: min 287044 median 287052 p95 287060, 11 runs
+clones 512 MiB bloodvm: Pss 2012 kB, of it private 957 kB, each of 8 idle
+clones 512 MiB bloodvm+list: Pss 25698 kB, of it private 24738 kB, each of 8 idle
+clones 512 MiB firecracker: Pss 2123 kB, of it private 930 kB, each of 8 idle
+Linux with a program, resumed 100 ms after the load, files in /tmp
+snapshot 512 MiB bloodvm: median 54.9 ms (49.7 to 94.9), over an old one 27.0 ms (24.1 to 34.2), 113.6 MiB on disk
+snapshot 512 MiB firecracker: median 189.5 ms (151.2 to 761.5), over an old one 67.9 ms (64.9 to 90.3), 512.0 MiB on disk
+restore 512 MiB answer     bloodvm: min 3250 median 4080 p95 5968 us, 11 runs
+restore 512 MiB answer     bloodvm+list: min 6363 median 11847 p95 39371 us, 11 runs
+restore 512 MiB answer     firecracker: min 2445 median 3008 p95 5181 us, 11 runs
+restore 512 MiB letter p   bloodvm: min 17559 median 20828 p95 35413 us, 11 runs
+restore 512 MiB letter p   bloodvm+list: min 13112 median 15148 p95 20707 us, 11 runs
+restore 512 MiB letter p   firecracker: min 19366 median 21284 p95 24001 us, 11 runs
+restore 512 MiB letter s   bloodvm: min 63607 median 68035 p95 78302 us, 11 runs
+restore 512 MiB letter s   bloodvm+list: min 59955 median 63281 p95 75468 us, 11 runs
+restore 512 MiB letter s   firecracker: min 64130 median 70546 p95 77696 us, 11 runs
+restore 512 MiB letter w   bloodvm: min 233746 median 248572 p95 268698 us, 11 runs
+restore 512 MiB letter w   bloodvm+list: min 6576 median 7279 p95 8264 us, 11 runs
+restore 512 MiB letter w   firecracker: min 235555 median 252189 p95 284194 us, 11 runs
+restore 512 MiB private kB bloodvm: min 20208 median 20208 p95 20212, 11 runs
+restore 512 MiB private kB bloodvm+list: min 20352 median 20356 p95 20356, 11 runs
+restore 512 MiB private kB firecracker: min 20120 median 20128 p95 20132, 11 runs
+Linux with a program that uses other pages than the list's, files in /tmp
+snapshot 512 MiB bloodvm: median 61.0 ms (55.5 to 73.3), over an old one 27.2 ms (25.6 to 31.2), 113.5 MiB on disk
+snapshot 512 MiB firecracker: median 166.7 ms (161.0 to 1187.0), over an old one 71.8 ms (67.9 to 76.4), 512.0 MiB on disk
+restore 512 MiB answer     bloodvm: min 4258 median 5430 p95 10323 us, 11 runs
+restore 512 MiB answer     bloodvm+list: min 5120 median 6470 p95 8250 us, 11 runs
+restore 512 MiB answer     firecracker: min 2986 median 4841 p95 9261 us, 11 runs
+restore 512 MiB letter p   bloodvm: min 24048 median 28291 p95 30091 us, 11 runs
+restore 512 MiB letter p   bloodvm+list: min 22364 median 24991 p95 27493 us, 11 runs
+restore 512 MiB letter p   firecracker: min 22263 median 24846 p95 30245 us, 11 runs
+restore 512 MiB letter t   bloodvm: min 70638 median 76059 p95 85081 us, 11 runs
+restore 512 MiB letter t   bloodvm+list: min 63701 median 74320 p95 79426 us, 11 runs
+restore 512 MiB letter t   firecracker: min 66900 median 76094 p95 80397 us, 11 runs
+restore 512 MiB private kB bloodvm: min 3856 median 3860 p95 3860, 11 runs
+restore 512 MiB private kB bloodvm+list: min 6408 median 6408 p95 6412, 11 runs
+restore 512 MiB private kB firecracker: min 3760 median 3764 p95 3772, 11 runs
+a bare loop, files in /disk
+snapshot 128 MiB bloodvm: median 7.3 ms (4.5 to 9.8), over an old one 6.8 ms (4.3 to 14.8), 0.1 MiB on disk
+snapshot 128 MiB firecracker: median 188.6 ms (184.2 to 434.3), over an old one 170.1 ms (167.7 to 310.0), 128.0 MiB on disk
+restore 128 MiB answer     bloodvm: min 2582 median 3455 p95 6304 us, 11 runs
+restore 128 MiB answer     bloodvm+list: min 2470 median 3339 p95 5587 us, 11 runs
+restore 128 MiB answer     firecracker: min 2998 median 4316 p95 9634 us, 11 runs
+restore 128 MiB output     bloodvm: min 2932 median 4017 p95 7482 us, 11 runs
+restore 128 MiB output     bloodvm+list: min 2806 median 3753 p95 5882 us, 11 runs
+restore 128 MiB output     firecracker: min 3255 median 4319 p95 9644 us, 11 runs
+restore 128 MiB private kB bloodvm: min 552 median 552 p95 556, 11 runs
+restore 128 MiB private kB bloodvm+list: min 548 median 548 p95 556, 11 runs
+restore 128 MiB private kB firecracker: min 448 median 452 p95 460, 11 runs
+Linux with a shell, files in /disk
+snapshot 128 MiB bloodvm: median 66.2 ms (64.2 to 102.1), over an old one 58.9 ms (55.7 to 60.0), 33.9 MiB on disk
+snapshot 128 MiB firecracker: median 206.6 ms (170.3 to 363.4), over an old one 161.3 ms (157.6 to 243.7), 128.0 MiB on disk
+restore 128 MiB answer     bloodvm: min 2183 median 2493 p95 4999 us, 11 runs
+restore 128 MiB answer     bloodvm+list: min 2529 median 3367 p95 5352 us, 11 runs
+restore 128 MiB answer     firecracker: min 2751 median 3582 p95 5640 us, 11 runs
+restore 128 MiB output     bloodvm: min 24022 median 29878 p95 35302 us, 11 runs
+restore 128 MiB output     bloodvm+list: min 18223 median 21311 p95 23728 us, 11 runs
+restore 128 MiB output     firecracker: min 16692 median 17747 p95 22462 us, 11 runs
+restore 128 MiB private kB bloodvm: min 1468 median 1564 p95 1568, 11 runs
+restore 128 MiB private kB bloodvm+list: min 1596 median 1596 p95 1708, 11 runs
+restore 128 MiB private kB firecracker: min 980 median 988 p95 1004, 11 runs
+Linux with a program, files in /disk
+snapshot 512 MiB bloodvm: median 249.2 ms (240.9 to 439.5), over an old one 146.8 ms (137.5 to 158.6), 113.5 MiB on disk
+snapshot 512 MiB firecracker: median 1195.1 ms (721.1 to 1339.8), over an old one 617.9 ms (587.6 to 723.8), 512.0 MiB on disk
+restore 512 MiB answer     bloodvm: min 2128 median 3257 p95 7177 us, 11 runs
+restore 512 MiB answer     bloodvm+list: min 6421 median 9912 p95 80978 us, 11 runs
+restore 512 MiB answer     firecracker: min 3027 median 3981 p95 10647 us, 11 runs
+restore 512 MiB letter p   bloodvm: min 15127 median 17896 p95 22185 us, 11 runs
+restore 512 MiB letter p   bloodvm+list: min 16543 median 27152 p95 92486 us, 11 runs
+restore 512 MiB letter p   firecracker: min 16661 median 18153 p95 23682 us, 11 runs
+restore 512 MiB letter s   bloodvm: min 71039 median 77465 p95 118220 us, 11 runs
+restore 512 MiB letter s   bloodvm+list: min 58855 median 66512 p95 74510 us, 11 runs
+restore 512 MiB letter s   firecracker: min 64451 median 74979 p95 82810 us, 11 runs
+restore 512 MiB letter w   bloodvm: min 234610 median 267031 p95 281169 us, 11 runs
+restore 512 MiB letter w   bloodvm+list: min 6701 median 7750 p95 9857 us, 11 runs
+restore 512 MiB letter w   firecracker: min 242517 median 258061 p95 295687 us, 11 runs
+restore 512 MiB letter f   bloodvm: min 366561 median 1227229 p95 1658298 us, 11 runs
+restore 512 MiB letter f   bloodvm+list: min 283672 median 480344 p95 1470269 us, 11 runs
+restore 512 MiB letter f   firecracker: min 4307946 median 4479028 p95 4639181 us, 11 runs
+restore 512 MiB private kB bloodvm: min 288892 median 288972 p95 288976, 11 runs
+restore 512 MiB private kB bloodvm+list: min 289016 median 289060 p95 289064, 11 runs
+restore 512 MiB private kB firecracker: min 287028 median 287032 p95 287036, 11 runs
+clones 512 MiB bloodvm: Pss 4666 kB, of it private 1040 kB, each of 8 idle
+clones 512 MiB bloodvm+list: Pss 28032 kB, of it private 24870 kB, each of 8 idle
+clones 512 MiB firecracker: Pss 6590 kB, of it private 924 kB, each of 8 idle
+Linux with a program, resumed 100 ms after the load, files in /disk
+snapshot 512 MiB bloodvm: median 169.0 ms (152.2 to 383.5), over an old one 152.0 ms (138.3 to 163.4), 113.6 MiB on disk
+snapshot 512 MiB firecracker: median 1294.3 ms (648.2 to 1794.1), over an old one 629.2 ms (541.1 to 712.1), 512.0 MiB on disk
+restore 512 MiB answer     bloodvm: min 2052 median 2549 p95 3182 us, 11 runs
+restore 512 MiB answer     bloodvm+list: min 5126 median 14297 p95 31820 us, 11 runs
+restore 512 MiB answer     firecracker: min 2573 median 2899 p95 7217 us, 11 runs
+restore 512 MiB letter p   bloodvm: min 12159 median 14543 p95 15942 us, 11 runs
+restore 512 MiB letter p   bloodvm+list: min 7819 median 9404 p95 13404 us, 11 runs
+restore 512 MiB letter p   firecracker: min 12857 median 15844 p95 18685 us, 11 runs
+restore 512 MiB letter s   bloodvm: min 64724 median 72676 p95 79547 us, 11 runs
+restore 512 MiB letter s   bloodvm+list: min 55254 median 58309 p95 67517 us, 11 runs
+restore 512 MiB letter s   firecracker: min 67933 median 72685 p95 78540 us, 11 runs
+restore 512 MiB letter w   bloodvm: min 241496 median 251625 p95 272561 us, 11 runs
+restore 512 MiB letter w   bloodvm+list: min 6504 median 7403 p95 7937 us, 11 runs
+restore 512 MiB letter w   firecracker: min 244172 median 253333 p95 261815 us, 11 runs
+restore 512 MiB private kB bloodvm: min 20216 median 20220 p95 20220, 11 runs
+restore 512 MiB private kB bloodvm+list: min 20284 median 20284 p95 20288, 11 runs
+restore 512 MiB private kB firecracker: min 20200 median 20204 p95 20204, 11 runs
+Linux with a program that uses other pages than the list's, files in /disk
+snapshot 512 MiB bloodvm: median 142.6 ms (138.9 to 308.7), over an old one 124.9 ms (119.3 to 131.4), 113.5 MiB on disk
+snapshot 512 MiB firecracker: median 721.1 ms (563.1 to 1570.7), over an old one 535.1 ms (514.0 to 591.8), 512.0 MiB on disk
+restore 512 MiB answer     bloodvm: min 1717 median 2395 p95 2880 us, 11 runs
+restore 512 MiB answer     bloodvm+list: min 2648 median 3289 p95 25397 us, 11 runs
+restore 512 MiB answer     firecracker: min 1918 median 2971 p95 4806 us, 11 runs
+restore 512 MiB letter p   bloodvm: min 12720 median 16087 p95 26233 us, 11 runs
+restore 512 MiB letter p   bloodvm+list: min 11742 median 14137 p95 35306 us, 11 runs
+restore 512 MiB letter p   firecracker: min 12850 median 16749 p95 18971 us, 11 runs
+restore 512 MiB letter t   bloodvm: min 57181 median 66334 p95 75529 us, 11 runs
+restore 512 MiB letter t   bloodvm+list: min 60163 median 64734 p95 87398 us, 11 runs
+restore 512 MiB letter t   firecracker: min 57514 median 63957 p95 77941 us, 11 runs
+restore 512 MiB private kB bloodvm: min 3872 median 3876 p95 3876, 11 runs
+restore 512 MiB private kB bloodvm+list: min 6392 median 6392 p95 6396, 11 runs
+restore 512 MiB private kB firecracker: min 3848 median 3852 p95 3860, 11 runs
+Linux with a program, cold page cache, files in /disk
+snapshot 512 MiB bloodvm: median 226.7 ms (217.0 to 239.8), over an old one 144.5 ms (128.6 to 174.2), 113.6 MiB on disk
+snapshot 512 MiB firecracker: median 646.8 ms (588.3 to 1412.5), over an old one 582.1 ms (526.1 to 623.4), 512.0 MiB on disk
+restore 512 MiB answer     bloodvm: min 7322 median 9840 p95 10686 us, 11 runs
+restore 512 MiB answer     bloodvm+list: min 138345 median 156105 p95 214307 us, 11 runs
+restore 512 MiB answer     firecracker: min 11907 median 13019 p95 16184 us, 11 runs
+restore 512 MiB letter p   bloodvm: min 72832 median 81413 p95 96943 us, 11 runs
+restore 512 MiB letter p   bloodvm+list: min 159631 median 171792 p95 232193 us, 11 runs
+restore 512 MiB letter p   firecracker: min 87274 median 96190 p95 252686 us, 11 runs
+restore 512 MiB letter s   bloodvm: min 275865 median 306678 p95 572755 us, 11 runs
+restore 512 MiB letter s   bloodvm+list: min 53723 median 61018 p95 75213 us, 11 runs
+restore 512 MiB letter s   firecracker: min 282697 median 305317 p95 346422 us, 11 runs
+restore 512 MiB letter w   bloodvm: min 233039 median 250583 p95 311950 us, 11 runs
+restore 512 MiB letter w   bloodvm+list: min 6258 median 6566 p95 8395 us, 11 runs
+restore 512 MiB letter w   firecracker: min 238861 median 266334 p95 359623 us, 11 runs
+restore 512 MiB private kB bloodvm: min 21388 median 21392 p95 21396, 11 runs
+restore 512 MiB private kB bloodvm+list: min 20276 median 20276 p95 20280, 11 runs
+restore 512 MiB private kB firecracker: min 21356 median 21360 p95 21368, 11 runs

@@ -9,7 +9,9 @@ BloodVM is a virtual machine monitor for microVMs, written from scratch in [Bloo
 ## Features
 
 - Linux guests on KVM (x86-64 and arm64) and on macOS with Apple silicon
-- Virtio block, network, vsock, entropy, balloon, persistent memory and memory hotplug
+- Virtio block, network, vsock, entropy, balloon, persistent memory and memory hotplug, over MMIO or PCI
+- Up to 64 vCPUs, and Firecracker's CPU templates, custom or by name
+- Drives served by another process (vhost-user), and guest memory shared with one
 - Full and differential snapshots, restored from a file or by a page fault handler
 - Metadata service, rate limiters, logs and metrics
 - Seccomp filters on by default, and a jailer
@@ -23,7 +25,7 @@ On Linux with KVM, x86-64 or arm64. This downloads BloodVM and some 150 MB of gu
 ```sh
 mkdir bloodvm-quickstart && cd bloodvm-quickstart
 arch=$(uname -m)
-curl -fsSL https://github.com/Deepam02/bloodvm/releases/download/v0.1.0/bloodvm-v0.1.0-$arch.tgz | tar xz --strip-components 1
+curl -fsSL https://github.com/Deepam02/bloodvm/releases/download/v0.2.0/bloodvm-v0.2.0-$arch.tgz | tar xz --strip-components 1
 guest=https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261223-b7cee793f541-0/$arch
 curl -fsSL -o kernel $guest/vmlinux-6.1.188
 curl -fsSL -o ubuntu.squashfs $guest/ubuntu-24.04.squashfs
@@ -45,21 +47,23 @@ Compared with Firecracker 1.19.0 on the same machine, taking turns, medians:
 
 | | x86-64 (AMD EPYC 9355P) | arm64 (Apple M5) |
 | --- | --- | --- |
-| First use of free memory after a restore | 6-7x faster | 8.8x faster |
-| Longest standstill of a busy VM for its first snapshot, copied ahead | 12x shorter (24-27 ms against 299-323 ms) | 16x shorter or more |
-| Full snapshot | 3-4x faster | 3x faster |
-| Longest wait of a web client during a snapshot, Python on Ubuntu | 1.8-2x shorter, 4x copied ahead | not measured |
+| `InstanceStart`, configured 50 ms ahead | 19x faster | 12-21x faster |
+| Launch, configure and start at once | 2x faster (8-10 ms against 18-19 ms) | level, or up to 1.3x slower |
+| The slowest 5% of those launches | 1.4-1.7x slower | level, or up to 2.5x slower |
+| Boot Linux | 1.1-1.2x faster | level |
+| Longest standstill of a busy VM for its first snapshot, copied ahead | 14x shorter or more (13-15 ms against 213-233 ms) | 11x shorter or more |
+| First use of free memory after a restore | 6.5x faster | 8.5x faster |
+| Full snapshot | 3x faster | 3x faster |
 | Size of a full snapshot, 512 MiB guest | 4.5x smaller | 4.6x smaller |
-| Read 1 MiB from disk into scattered pages | 3.4x faster | 5.7x faster |
-| Read 4 KiB from disk | 1.7x faster | 1.6x faster |
-| Ping | 1.7x faster | 1.6x faster |
-| `InstanceStart`, configured 50 ms ahead | 15-20x faster | 12-22x faster |
-| Launch, configure and start at once | level | level |
-| Restore until the guest answers | level; Node.js on Ubuntu up to 1.1x slower | up to 1.4x faster |
-| Private memory of the monitor | 1.2x more | 1.7x more |
+| Read 1 MiB from disk into scattered pages | 3.3x faster | 5.6x faster |
+| Read 4 KiB from disk, one at a time | 1.4x faster | 1.6x faster |
+| Read 4 KiB from disk, 32 at a time | 1.1x slower | 1.6x faster |
+| Ping | 1.6x faster | 1.6x faster |
+| Restore until the guest answers | 1.1x slower | 1.3x faster |
+| Private memory of the monitor | 1.6x more | 2.4x more |
 
 - The short standstill uses `PUT /snapshot/prepare`, an addition to Firecracker's API that copies memory while the VM runs. It needs `track_dirty_pages`.
-- First use of free memory needs huge pages on the host (`transparent_hugepage` at `madvise` or `always`).
+- Launching at once and the first use of free memory need huge pages on the host (`transparent_hugepage` at `madvise` or `always`).
 - `InstanceStart` is fast because BloodVM builds the VM as soon as it is configured. That helps those who configure VMs ahead of time.
 - Both machines run KVM nested, inside a virtual machine. Bare metal has not been measured, and gains that come from fewer VM exits should be smaller there.
 

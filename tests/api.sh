@@ -24,7 +24,7 @@ wait_for() { for _ in $(seq 100); do grep -aq "$1" "$2" && return; sleep 0.1; do
 ( sleep 60; kill $vm ) > /dev/null 2>&1 & timer=$!
 for _ in $(seq 50); do [ -S "$work/sock" ] && break; sleep 0.1; done
 
-check info is '{"id":"test-vm","state":"Not started","vmm_version":"0.1.0","app_name":"BloodVM"}200' GET /
+check info is '{"id":"test-vm","state":"Not started","vmm_version":"0.2.0","app_name":"BloodVM"}200' GET /
 check start-needs-kernel is '{"fault_message":"Start microvm error: Cannot start microvm without kernel configuration."}400' PUT /actions '{"action_type": "InstanceStart"}'
 check not-running is '{"fault_message":"The requested operation is not supported before starting the microVM."}400' PATCH /vm '{"state": "Paused"}'
 python3 -I tests/hostile-clients.py "$work/sock" $vm || fail=1

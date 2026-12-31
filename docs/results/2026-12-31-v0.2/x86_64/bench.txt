@@ -1,0 +1,45 @@
+(Firecracker's private memory is counted too low here, a mistake fixed since: bench-before-huge-pages.txt and ../x86_64-slower/bench.txt have it right.)
+start bloodvm     min 1871 median 3427 p95 5451 us, 60 of 60 runs ok
+start firecracker min 2197 median 3200 p95 5754 us, 60 of 60 runs ok
+start bloodvm     min 2320 median 3515 p95 5581 us, 60 of 60 runs ok
+start firecracker min 2120 median 3086 p95 5988 us, 60 of 60 runs ok
+start bloodvm     min 2014 median 3231 p95 5245 us, 60 of 60 runs ok
+start firecracker min 2202 median 3175 p95 6137 us, 60 of 60 runs ok
+start bloodvm     min 2477 median 3586 p95 6362 us, 60 of 60 runs ok
+start firecracker min 1825 median 3139 p95 5690 us, 60 of 60 runs ok
+start bloodvm     min 2571 median 3555 p95 5240 us, 60 of 60 runs ok
+start firecracker min 2084 median 3024 p95 5009 us, 60 of 60 runs ok
+instance-start bloodvm min 672 median 965 p95 1250 us, 40 of 40 runs ok
+instance-start firecracker min 15532 median 18674 p95 25349 us, 40 of 40 runs ok
+launch-to-guest, no pause, bloodvm min 6315 median 8153 p95 29720 us, 30 of 30 runs ok
+launch-to-guest, no pause, firecracker min 14212 median 18216 p95 21128 us, 30 of 30 runs ok
+instance-start bloodvm min 812 median 1000 p95 1428 us, 40 of 40 runs ok
+instance-start firecracker min 14336 median 18559 p95 21124 us, 40 of 40 runs ok
+launch-to-guest, no pause, bloodvm min 7256 median 9182 p95 33392 us, 30 of 30 runs ok
+launch-to-guest, no pause, firecracker min 14923 median 18838 p95 22411 us, 30 of 30 runs ok
+instance-start bloodvm min 728 median 1048 p95 1879 us, 40 of 40 runs ok
+instance-start firecracker min 17535 median 19904 p95 23299 us, 40 of 40 runs ok
+launch-to-guest, no pause, bloodvm min 7353 median 9586 p95 36816 us, 30 of 30 runs ok
+launch-to-guest, no pause, firecracker min 15907 median 19365 p95 21961 us, 30 of 30 runs ok
+boot and reboot bloodvm mean of 8: 740 ms
+boot and reboot firecracker mean of 8: 846 ms
+boot and reboot bloodvm mean of 8: 732 ms
+boot and reboot firecracker mean of 8: 833 ms
+boot and reboot bloodvm mean of 8: 717 ms
+boot and reboot firecracker mean of 8: 828 ms
+boot and reboot bloodvm mean of 8: 702 ms
+boot and reboot firecracker mean of 8: 827 ms
+boot and reboot bloodvm mean of 8: 718 ms
+boot and reboot firecracker mean of 8: 815 ms
+memory bloodvm 10 of 10 booted
+memory bloodvm private kB: 424 424 424 424 424 424 424 428 428 492, mean 431, with its share of the code 719, 0 of 10 have a huge page; with the guest 49108
+memory firecracker 10 of 10 booted
+memory firecracker private kB: 124 124 156 156 156 160 244 244 248 260, mean 187, with its share of the code 296, 0 of 10 have a huge page; with the guest 46890
+memory bloodvm 10 of 10 booted
+memory bloodvm private kB: 400 424 424 424 424 428 428 428 428 428, mean 423, with its share of the code 711, 0 of 10 have a huge page; with the guest 49067
+memory firecracker 10 of 10 booted
+memory firecracker private kB: 124 124 152 152 156 156 156 160 212 244, mean 163, with its share of the code 221, 0 of 10 have a huge page; with the guest 46905
+memory bloodvm 10 of 10 booted
+memory bloodvm private kB: 400 400 420 424 424 428 428 428 428 428, mean 420, with its share of the code 708, 0 of 10 have a huge page; with the guest 49064
+memory firecracker 10 of 10 booted
+memory firecracker private kB: 120 120 120 152 152 156 156 160 172 180, mean 148, with its share of the code 156, 0 of 10 have a huge page; with the guest 46836

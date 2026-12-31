@@ -14,7 +14,7 @@ BloodVM is one process per microVM. Three packages keep what can be proven pure 
 
 **The VM is built before anyone asks for it.** Firecracker creates the VM and loads the kernel inside `InstanceStart`. BloodVM does it once the API has been quiet for 2 ms and a kernel is set, so `InstanceStart` only sends the boot vCPU its entry point. A later configuration change takes the VM apart and builds a new one. If building fails, the start tries again and reports the error. The price: a configured VM that waits already holds its kernel in memory. `Control.await_start` and `run_vm` do this; `tests/staging.sh` checks it.
 
-**The kernel image is read, not mapped.** Mapping the file over guest memory looks cheaper but made guests boot eight times slower on nested KVM.
+**The kernel image is read, not mapped.** Mapping the file over guest memory looks cheaper but made guests boot eight times slower on nested KVM. The memory it goes into asks for huge pages first (`Region.fill_soon`), since all of it is about to be written: one page fault then does instead of 512, and the guest runs its kernel from huge pages. Where the host hands them out to everyone (`transparent_hugepage` at `always`) this changes nothing. The slowest starts are slower than without, probably because Linux then tidies its free memory first.
 
 **Devices run on the vCPU that rings them.** There is no hand-off to an I/O thread, so a request costs no context switch. Each device has its own lock. The price: a vCPU waits for its own disk I/O, that is for reads that miss the host's page cache and writes it has no room for.
 

@@ -21,7 +21,9 @@ tunctl -t tap0 >/dev/null; ip addr add 172.16.0.1/24 dev tap0; ip link set tap0 
 sed 's/"mem_size_mib": 256}/"mem_size_mib": 256, "huge_pages": "2M"}/' /guest/api-devices > /guest/api-huge
 for vmm in bloodvm firecracker; do for list in requests devices huge; do
   # The guest's memory and what it plugs, but not all it could plug.
-  [ $list = huge ] && echo 270 > /proc/sys/vm/nr_hugepages || echo 0 > /proc/sys/vm/nr_hugepages
+  # A host that has run for long must gather free memory for them first.
+  if [ $list = huge ]; then sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory; echo 270 > /proc/sys/vm/nr_hugepages
+  else echo 0 > /proc/sys/vm/nr_hugepages; fi
   echo "=== $vmm"; rm -rf /tmp/$vmm; mkdir /tmp/$vmm; cd /tmp/$vmm; sock=/tmp/$vmm/sock out=/tmp/$vmm/serial metrics=/tmp/$vmm/metrics
   $vmm --api-sock $sock --id my-vm --log-path /tmp/$vmm/log --show-level --boot-timer < /dev/null > stdout 2>&1 & pid=$!
   usleep 300000

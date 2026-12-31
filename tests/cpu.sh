@@ -15,7 +15,8 @@ cat > "$work/script" <<'S'
 for vmm in bloodvm firecracker; do echo "--- $vmm"; . /guest/api-client; . /guest/cpu-requests; done
 for vm in /guest/case-*.json; do for vmm in bloodvm firecracker; do
   name=${vm#/guest/case-}; echo "=== $vmm ${name%.json}"
-  timeout 30 $vmm --no-api --config-file $vm < /dev/null 2>&1
+  # Both make their output non-blocking, which must not happen to the console.
+  timeout 30 $vmm --no-api --config-file $vm < /dev/null 2>&1 | cat
 done; done
 . /guest/api-client; . /guest/cpu-again
 S

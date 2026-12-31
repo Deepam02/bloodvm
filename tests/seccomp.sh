@@ -36,8 +36,8 @@ run() { rm -f /guest/v.sock; (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm
 threads() { cat $(grep -l -E '^Name:.(bloodvm|fc_vcpu|flush)' /proc/$(pidof bloodvm)/task/*/status) | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
 
 run & sleep 2
-expect every-thread-filtered test "$(threads Seccomp)" = " 6 Seccomp: 2"
-expect no-new-privileges test "$(threads NoNewPrivs)" = " 6 NoNewPrivs: 1"
+expect every-thread-filtered test "$(threads Seccomp)" = " 7 Seccomp: 2"
+expect no-new-privileges test "$(threads NoNewPrivs)" = " 7 NoNewPrivs: 1"
 wait
 expect default-exit test "$(cat /tmp/code)" = 0
 expect default-guest-passes sh -c "grep -q 'ok console-input' /tmp/log && grep -q 'guest done' /tmp/log && ! grep -q 'not ok' /tmp/log"
@@ -71,7 +71,7 @@ expect flags-exclude-each-other test "$(cat /tmp/code)" = 153
 run --log-path /dev/full --metrics-path /tmp/metrics
 expect lost-log-lines-counted grep -q '"missed_log_count":[1-9]' /tmp/metrics
 run --no-seccomp & sleep 2
-expect no-seccomp test "$(threads Seccomp)" = " 6 Seccomp: 0"
+expect no-seccomp test "$(threads Seccomp)" = " 7 Seccomp: 0"
 wait
 
 # A running VM moves to another disk and logs its first line, which takes the

@@ -1,0 +1,34 @@
+start bloodvm     min 2174 median 3401 p95 4896 us, 60 of 60 runs ok
+start firecracker min 1787 median 2781 p95 4525 us, 60 of 60 runs ok
+start bloodvm     min 2384 median 4746 p95 10759 us, 60 of 60 runs ok
+start firecracker min 2756 median 5231 p95 8630 us, 60 of 60 runs ok
+start bloodvm     min 2509 median 4473 p95 6765 us, 60 of 60 runs ok
+start firecracker min 2299 median 4650 p95 10649 us, 60 of 60 runs ok
+start bloodvm     min 2765 median 4051 p95 7432 us, 60 of 60 runs ok
+start firecracker min 2402 median 3619 p95 5300 us, 60 of 60 runs ok
+start bloodvm     min 2698 median 3796 p95 6112 us, 60 of 60 runs ok
+start firecracker min 2158 median 3318 p95 4872 us, 60 of 60 runs ok
+instance-start bloodvm min 690 median 952 p95 1811 us, 40 of 40 runs ok
+instance-start firecracker min 14856 median 18313 p95 21279 us, 40 of 40 runs ok
+launch-to-guest, no pause, bloodvm min 15076 median 19643 p95 23468 us, 30 of 30 runs ok
+launch-to-guest, no pause, firecracker min 15404 median 18427 p95 20078 us, 30 of 30 runs ok
+instance-start bloodvm min 697 median 909 p95 2842 us, 40 of 40 runs ok
+instance-start firecracker min 13337 median 15924 p95 18910 us, 40 of 40 runs ok
+launch-to-guest, no pause, bloodvm min 14446 median 16932 p95 20348 us, 30 of 30 runs ok
+launch-to-guest, no pause, firecracker min 14420 median 16867 p95 19414 us, 30 of 30 runs ok
+instance-start bloodvm min 706 median 939 p95 1595 us, 40 of 40 runs ok
+instance-start firecracker min 13761 median 16964 p95 22135 us, 40 of 40 runs ok
+launch-to-guest, no pause, bloodvm min 14675 median 19301 p95 23016 us, 30 of 30 runs ok
+launch-to-guest, no pause, firecracker min 14107 median 15658 p95 19971 us, 30 of 30 runs ok
+memory bloodvm 10 of 10 booted
+memory bloodvm private kB: 424 424 424 424 424 428 428 428 428 428, mean 426, with its share of the code 713, 0 of 10 have a huge page
+memory firecracker 10 of 10 booted
+memory firecracker private kB: 256 256 260 260 260 260 264 264 264 264, mean 260, with its share of the code 522, 0 of 10 have a huge page
+memory bloodvm 10 of 10 booted
+memory bloodvm private kB: 424 424 424 424 428 428 428 428 428 428, mean 426, with its share of the code 713, 0 of 10 have a huge page
+memory firecracker 10 of 10 booted
+memory firecracker private kB: 260 260 260 260 264 264 264 264 268 268, mean 263, with its share of the code 525, 0 of 10 have a huge page
+memory bloodvm 10 of 10 booted
+memory bloodvm private kB: 424 424 424 424 428 428 428 428 428 428, mean 426, with its share of the code 713, 0 of 10 have a huge page
+memory firecracker 10 of 10 booted
+memory firecracker private kB: 256 260 260 260 264 264 264 264 264 264, mean 262, with its share of the code 524, 0 of 10 have a huge page

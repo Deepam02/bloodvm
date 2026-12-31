@@ -1,0 +1,14 @@
+0 writes per ms, files in /tmp
+live 512 MiB bloodvm+ahead: longest standstill median 5.8 ms (3.0 to 6.5), the first time 26.1, without snapshots 0.8; took 136 ms; checked 9: 0 pages wrong of 358 changed meanwhile
+live 512 MiB bloodvm: longest standstill median 121.6 ms (96.0 to 295.8), the first time 152.1, without snapshots 0.8; took 140 ms
+live 512 MiB firecracker: longest standstill median 175.6 ms (161.5 to 805.8), the first time 1101.5, without snapshots 0.9; took 224 ms
+5 writes per ms, files in /tmp
+live 512 MiB bloodvm+ahead: longest standstill median 9.0 ms (6.4 to 11.5), the first time 27.7, without snapshots 0.7; took 135 ms; checked 9: 0 pages wrong of 5445 changed meanwhile
+live 512 MiB bloodvm: longest standstill median 96.0 ms (80.3 to 104.1), the first time 147.8, without snapshots 1.3; took 119 ms
+live 512 MiB firecracker: longest standstill median 151.2 ms (145.2 to 176.5), the first time 570.8, without snapshots 0.9; took 194 ms
+-1 writes per ms, files in /tmp
+live 512 MiB bloodvm+ahead: longest standstill median 7.8 ms (7.1 to 9.3), the first time 25.2, without snapshots 1.0; took 157 ms; checked 9: 0 pages wrong of 10041 changed meanwhile
+live 512 MiB bloodvm: longest standstill median 105.2 ms (98.7 to 126.0), the first time 125.9, without snapshots 0.9; took 126 ms
+live 512 MiB firecracker: longest standstill median 176.1 ms (159.2 to 353.0), the first time 814.5, without snapshots 0.7; took 233 ms
+finished
+PASS
