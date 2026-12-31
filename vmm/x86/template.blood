@@ -1,0 +1,56 @@
+/// What a CPU template does to an x86-64 vCPU.
+namespace vmm.x86
+
+/// The template changes a leaf that the host's KVM doesn't have.
+@derive(Copy, Eq, Show)
+pub struct NoLeaf { pub leaf: u32, pub subleaf: u32 }
+
+// What Firecracker takes from the host when it adjusts the table, so that no
+// template changes it: caches, and on AMD the topology.
+const HOST_LEAVES: [u32; 4] = [0x8000_0005, 0x8000_0006, 0x8000_001d, 0x8000_001e]
+
+/// Changes KVM's table as the template asks. `adjust` comes after this.
+pub fn Cpuid.reshape(mut c: Cpuid, changes: [vmm.template.LeafChange]) fails { NoLeaf } {
+    let host = Cpuid { leaves: c.leaves.clone() }
+    for change in changes {
+        let (leaf, subleaf) = (change.leaf.it, change.subleaf.it)
+        let i = c.find(leaf, subleaf) ?? fail NoLeaf { leaf, subleaf }
+        let l = c.leaves[i]
+        l.flags = change.flags
+        for one in change.modifiers {
+            let bits = one.bitmap.it
+            match one.register.it {
+                .Eax => { l.eax = bits.apply(l.eax) }
+                .Ebx => { l.ebx = bits.apply(l.ebx) }
+                .Ecx => { l.ecx = bits.apply(l.ecx) }
+                .Edx => { l.edx = bits.apply(l.edx) }
+            }
+        }
+        c.leaves[i] = l
+    }
+    for i in 0..host.leaves.len() {
+        let l = host.leaves[i]
+        if l.function == 0 { c.leaves[i] = Leaf { eax: c.leaves[i].eax, ..l } }
+        if HOST_LEAVES.any({ f => f == l.function }) { c.leaves[i] = l }
+    }
+}
+
+/// The registers the template changes, each once.
+pub fn msrs_of(changes: [vmm.template.MsrChange]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for one in changes {
+        let index = one.addr.it.to_u64()
+        if !out.contains(index) { out.push(index) }
+    }
+    out
+}
+
+/// Changes the values in `msrs`, a `struct kvm_msrs`: the count, then an index
+/// and a value each.
+pub fn change_msrs(mut msrs: Vec<u64>, changes: [vmm.template.MsrChange]) {
+    for one in changes {
+        for i in 0..msrs[0] {
+            if msrs[1 + 2 * i] == one.addr.it.to_u64() { msrs[2 + 2 * i] = one.bitmap.it.apply(msrs[2 + 2 * i]) }
+        }
+    }
+}

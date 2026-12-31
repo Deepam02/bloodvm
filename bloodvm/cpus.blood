@@ -62,6 +62,8 @@ pub linear struct Crew {
     kicks: Vec<Option<host.Kick>>
     /// Readable when a vCPU reports; `Crew.hear` then says what.
     pub reports: host.Pipe
+    /// What the host couldn't give the vCPUs, worth a warning.
+    pub lacks: Vec<str>
     threads: Vec<std.sys.Thread<()>>
     desk: std.sync.Shared<std.sync.Mutex<Saved>>
 }
@@ -75,11 +77,17 @@ pub struct Saved {
     pub catch_up: bool = false
     /// Guest memory to copy before the guest runs: host address and length.
     pub ahead: Vec<(u64, u64)> = []
+    /// What every vCPU is made to look like.
+    pub template: Option<vmm.template.Template> = .None
+    /// Why one can't be.
+    pub refusal: str = ""
+    /// What the first one, and so every one, has to do without.
+    pub lacks: Vec<str> = []
 }
 
 /// Starts one thread per vCPU and returns once every vCPU exists, all of them off.
-pub fn Crew.assemble(vm: host.Vm, panel: host.Panel, ram: host.Memory, cpus: u64, board: Board, filter: host.seccomp.Filter) -> Crew needs { Host } fails { BootError, host.Error, std.os.Errno } {
-    let crew = Crew { vm, ram, inboxes: [], kicks: [], reports: host.Pipe.new()?, threads: Vec.new_linear<std.sys.Thread<()>>(), desk: std.sync.Shared.new_mutex(Saved { cpus: [vmm.snapshot.Cpu {} for _ in 0..cpus] }) }
+pub fn Crew.assemble(vm: host.Vm, panel: host.Panel, ram: host.Memory, cpus: u64, board: Board, filter: host.seccomp.Filter, move template: Option<vmm.template.Template>) -> Crew needs { Host } fails { BootError, host.Error, std.os.Errno } {
+    let crew = Crew { vm, ram, inboxes: [], kicks: [], reports: host.Pipe.new()?, lacks: [], threads: Vec.new_linear<std.sys.Thread<()>>(), desk: std.sync.Shared.new_mutex(Saved { cpus: [vmm.snapshot.Cpu {} for _ in 0..cpus], template }) }
     errdefer crew.dismiss()
     for _ in 0..cpus { crew.inboxes.push(host.Pipe.new()?) }
     let problem = ""
@@ -101,7 +109,10 @@ pub fn Crew.assemble(vm: host.Vm, panel: host.Panel, ram: host.Memory, cpus: u64
             _ => { problem = "the hypervisor refused a vCPU" }
         }
     }
+    let refusal = std.sync.Shared.with_mutex(crew.desk) { mut d => std.mem.take(mut d.refusal) }
+    if !refusal.is_empty() { problem = "System configuration error: $refusal" }
     if !problem.is_empty() { fail BootError.BadConfig { why: problem } }
+    crew.lacks = std.sync.Shared.with_mutex(crew.desk) { mut d => std.mem.take(mut d.lacks) }
     host.Hypervisor.finish_vm(vm, cpus)?
     crew
 }
@@ -276,6 +287,10 @@ priv fn cpu_thread(s: Seat, siblings: [host.Pipe], move devices: Board, move des
         let stop: Option<Stop> = try { run_cpu(s, siblings, devices, desk)? } catch {
             host.Error { op, code } => .Some(.Failed { error: host.Error { op, code } })
             std.os.Errno { code } => .Some(.Failed { error: host.Error { op: .Signal, code: code.to_i64() } })
+            host.BadTemplate { why } => {
+                std.sync.Shared.with_mutex(desk) { mut d => d.refusal = why.clone() }
+                .Some(.Failed { error: host.Error { op: .CreateCpu, code: 0 } })
+            }
         }
         let last: Option<host.Message> = match stop {
             .None => .None
@@ -292,9 +307,11 @@ priv fn cpu_thread(s: Seat, siblings: [host.Pipe], move devices: Board, move des
 
 /// Creates the seat's vCPU and runs it. Returns why the VM ended, or `.None`
 /// if this thread was told to stop.
-priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board, desk: std.sync.Shared<std.sync.Mutex<Saved>>) -> Option<Stop> needs { host.Hypervisor, host.PipeSys, host.RamSys, host.seccomp.SeccompSys, DeviceHost } fails { host.Error, std.os.Errno } {
-    let cpu = host.Hypervisor.create_cpu(s.vm, s.index)?
+priv fn run_cpu(s: Seat, siblings: [host.Pipe], board: Board, desk: std.sync.Shared<std.sync.Mutex<Saved>>) -> Option<Stop> needs { host.Hypervisor, host.PipeSys, host.RamSys, host.seccomp.SeccompSys, DeviceHost } fails { host.Error, host.BadTemplate, std.os.Errno } {
+    let template = std.sync.Shared.with_mutex(desk) { mut d => d.template.clone() }
+    let cpu = host.Hypervisor.create_cpu(s.vm, s.index, template)?
     defer host.Hypervisor.close_cpu(cpu)
+    if s.index == 0 { std.sync.Shared.with_mutex(desk) { mut d => d.lacks = cpu.lacks.clone() } }
     let kick = host.Hypervisor.kick_handle(cpu)
     // The main thread needn't wait for the filter: no order is carried out before it.
     s.reports.send(host.Message { tag: CREATED | s.index << 32, a: kick.a, b: kick.b })?

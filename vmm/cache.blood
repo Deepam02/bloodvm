@@ -1,0 +1,108 @@
+/// The host's CPU caches, as an arm64 guest learns of them: from the device tree,
+/// and from a register that counts the levels.
+namespace vmm.cache
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Data, Instruction, Unified }
+
+/// One cache of the host's first CPU. Zero stands for what the host doesn't tell.
+@derive(Copy, Eq, Show)
+pub struct Cache {
+    pub level: u64
+    pub kind: Kind
+    pub size: u32 = 0
+    pub line: u32 = 0
+    pub sets: u32 = 0
+    /// How many CPUs share it.
+    pub sharers: u64 = 1
+}
+
+/// Linux describes no more levels than this, and `CLIDR_EL1` can't either.
+const LEVELS: u64 = 7
+
+/// The files that describe a cache, in the order that `read` takes their texts.
+pub const FILES: [str; 6] = ["level", "type", "size", "coherency_line_size", "number_of_sets", "shared_cpu_map"]
+
+/// Understands the texts of `FILES`, empty where there is no such file.
+pub fn read(texts: [str]) -> Option<Cache> {
+    let kind = match texts[1].trim() { "Data" => Kind.Data, "Instruction" => Kind.Instruction, "Unified" => Kind.Unified, _ => return .None }
+    let level = number(texts[0])
+    if level == 0 || level > LEVELS { return .None }
+    let size = texts[2].trim()
+    let bytes = if size.ends_with("K") { number(size[..size.len() - 1]) << 10 } else if size.ends_with("M") { number(size[..size.len() - 1]) << 20 } else { 0 }
+    let sharers: u64 = 0
+    for c in std.bytes.of_str(texts[5].trim()) { if std.enc.hex_nibble(c) is .Some(digit) { sharers += digit.popcount().to_u64() } }
+    .Some(Cache { level, kind, size: if bytes > u32.MAX.to_u64() { 0 } else { bytes.to_u32() }, line: number(texts[3]).to_u32(), sets: number(texts[4]).to_u32(), sharers: std.num.max(sharers, 1) })
+}
+
+/// A decimal number of up to 32 bits, or 0.
+priv fn number(text: str) -> u64 { ((try std.num.parse_u32(text.trim())).ok() ?? 0).to_u64() }
+
+/// The bits of `CLIDR_EL1` that say which caches there are, and up to where they
+/// matter for coherence. The other bits stay as the host has them.
+pub const CLIDR_BITS: u64 = 0x071f_ffff
+
+/// Those bits for `caches`, or 0 if the first level is unknown.
+pub fn clidr(caches: [Cache]) -> u64 {
+    let bits: u64 = 0
+    for level in 1..LEVELS + 1 {
+        let kinds: u64 = 0
+        for c in caches {
+            // 3 means one cache for instructions and one for data.
+            if c.level == level { kinds |= match c.kind { .Instruction => 1, .Data => 2, .Unified => 4 } }
+        }
+        if kinds == 0 { break }
+        if kinds & 4 != 0 { kinds = 4 }
+        bits = bits & 0x1f_ffff | kinds << (level - 1) * 3 | level << 24
+    }
+    bits
+}
+
+/// Whether a kernel of this release keeps `CLIDR_EL1` when the guest turns a vCPU
+/// on. Before 6.10, only the first vCPU would have the new value.
+pub fn keeps_clidr(release: str) -> bool {
+    let parts = release.split(".")
+    if parts.len() < 2 { return false }
+    let major = number(parts[0])
+    major > 6 || major == 6 && number(parts[1]) >= 10
+}
+
+/// Far from the device tree's other handles.
+const HANDLES_END: u64 = 4000
+
+/// Adds the caches to the device tree node of vCPU `cpu`.
+pub fn describe(mut w: vmm.fdt.Writer, caches: [Cache], cpu: u64, cpus: u64) {
+    for c in caches { if c.level == 1 { sizes(mut w, c) } }
+    link(mut w, caches, 2, cpu, cpus)
+    for level in 2..LEVELS + 1 {
+        let .Some(first) = at_level(caches, level) else { return }
+        // Of the vCPUs that share a cache, the first one's node holds it.
+        if cpu % first.sharers != 0 { return }
+        w.node("l$level-${cpu / first.sharers}-cache") { mut w =>
+            w.cells("phandle", [handle(first, cpu, cpus)])
+            w.text("compatible", ["cache"])
+            w.cells("cache-level", [level.to_u32()])
+            for c in caches { if c.level == level { sizes(mut w, c) } }
+            if first.kind == .Unified { w.empty("cache-unified") }
+            link(mut w, caches, level + 1, cpu, cpus)
+        }
+    }
+}
+
+priv fn at_level(caches: [Cache], level: u64) -> Option<Cache> {
+    for c in caches { if c.level == level { return .Some(c) } }
+    .None
+ }
+
+priv fn handle(c: Cache, cpu: u64, cpus: u64) -> u32 { (HANDLES_END - cpus * (c.level - 2) - cpu / c.sharers).to_u32() }
+
+priv fn link(mut w: vmm.fdt.Writer, caches: [Cache], level: u64, cpu: u64, cpus: u64) {
+    if at_level(caches, level) is .Some(next) { w.cells("next-level-cache", [handle(next, cpu, cpus)]) }
+}
+
+priv fn sizes(mut w: vmm.fdt.Writer, c: Cache) {
+    let kind = match c.kind { .Data => "d-", .Instruction => "i-", .Unified => "" }
+    if c.size != 0 { w.cells("${kind}cache-size", [c.size]) }
+    if c.line != 0 { w.cells("${kind}cache-line-size", [c.line]) }
+    if c.sets != 0 { w.cells("${kind}cache-sets", [c.sets]) }
+}

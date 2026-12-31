@@ -1,0 +1,372 @@
+/// CPU templates: changes to the processor a guest sees, so that hosts with
+/// different processors can show their guests the same one.
+///
+/// Numbers and bits are written as text in JSON, as Firecracker has them. What is
+/// wrong with such a text is said in Firecracker's words too: see `refuse`.
+namespace vmm.template
+
+/// What a configuration asks for. The host's architecture decides which kind of
+/// template it may write.
+@derive(Eq, Show)
+pub enum Template {
+    /// A configuration file names the file that holds the template.
+    Path { path: str }
+    X86 { it: X86 }
+    Arm64 { it: Arm64 }
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct X86 {
+    @std.Json(omit_empty) pub kvm_capabilities: Vec<Text<Capability>> = []
+    @std.Json(omit_empty) pub cpuid_modifiers: Vec<LeafChange> = []
+    @std.Json(omit_empty) pub msr_modifiers: Vec<MsrChange> = []
+}
+
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields)
+pub struct Arm64 {
+    @std.Json(omit_empty) pub kvm_capabilities: Vec<Text<Capability>> = []
+    @std.Json(omit_empty) pub vcpu_features: Vec<FeatureChange> = []
+    @std.Json(omit_empty) pub reg_modifiers: Vec<RegisterChange> = []
+}
+
+/// The templates with names. `None` takes one back.
+@derive(Copy, Eq, Show)
+pub enum Static { C3, T2, T2S, T2CL, T2A, V1N1, None }
+
+/// Whether KVM must have a capability.
+@derive(Copy, Eq, Show)
+pub enum Capability { Need { number: u32 }, Ignore { number: u32 } }
+
+@derive(std.Json, Eq, Show)
+pub struct LeafChange {
+    pub leaf: Text<u32>
+    pub subleaf: Text<u32>
+    /// Replaces the flags of KVM's entry.
+    pub flags: u32
+    pub modifiers: Vec<CpuidChange>
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct CpuidChange { pub register: Text<CpuidRegister>, pub bitmap: Text<Bits32> }
+
+@derive(Copy, Eq, Show)
+pub enum CpuidRegister { Eax, Ebx, Ecx, Edx }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct MsrChange { pub addr: Text<u32>, pub bitmap: Text<Bits64> }
+
+/// Changes word `index` of the features a vCPU is created with.
+@derive(std.Json, Copy, Eq, Show)
+pub struct FeatureChange { pub index: u32, pub bitmap: Text<Bits32> }
+
+/// Changes the register KVM knows as `addr`, which says how wide it is.
+@derive(std.Json, Copy, Eq, Show)
+pub struct RegisterChange { pub addr: Text<u64>, pub bitmap: Text<Bits128> }
+
+/// Bits to change: those in `mask` become those of `value`.
+@derive(Copy, Eq, Show)
+pub struct Bits32 { pub mask: u32, pub value: u32 }
+@derive(Copy, Eq, Show)
+pub struct Bits64 { pub mask: u64, pub value: u64 }
+@derive(Copy, Eq, Show)
+pub struct Bits128 { pub low: Bits64, pub high: Bits64 }
+
+pub fn Bits32.apply(b: Bits32, x: u32) -> u32 { x & ~b.mask | b.value }
+pub fn Bits64.apply(b: Bits64, x: u64) -> u64 { x & ~b.mask | b.value }
+
+/// The capabilities KVM must have.
+pub fn Template.needs_of(t: Template) -> Vec<u32> {
+    let listed = match t { .X86 { it } => it.kvm_capabilities.clone(), .Arm64 { it } => it.kvm_capabilities.clone(), .Path { .. } => [] }
+    let out: Vec<u32> = []
+    for one in listed {
+        match one.it {
+            .Need { number } => { if !out.contains(number) { out.push(number) } }
+            .Ignore { number } => { out.retain { n => n != number } }
+        }
+    }
+    out
+}
+
+/// Why no arm64 vCPU can have these changes, or nothing.
+pub fn Arm64.check(t: Arm64) -> str {
+    for one in t.reg_modifiers {
+        let id = one.addr.it
+        let bits = one.bitmap.it
+        match register_bits(id) {
+            32 | 64 => if bits.high.mask != 0 || register_bits(id) == 32 && bits.low.mask >> 32 != 0 {
+                return "Invalid size of bitmap for register ${hex(id)}, should be <= ${register_bits(id)} bits"
+            }
+            128 => {}
+            _ => return "Invalid aarch64 register address: ${hex(id)} - Only 32, 64 and 128 bit wide registers are supported"
+        }
+    }
+    ""
+}
+
+// ID registers as KVM knows them.
+const ID_AA64PFR0: u64 = 0x6030_0000_0013_c020
+const ID_AA64ISAR0: u64 = 0x6030_0000_0013_c030
+const ID_AA64ISAR1: u64 = 0x6030_0000_0013_c031
+const ID_AA64MMFR2: u64 = 0x6030_0000_0013_c03a
+
+/// What makes a Neoverse V1 look like an N1: register, bit and number. ID registers
+/// consist of fields of four bits.
+const V1N1: [(u64, u64, u64); 17] = [
+    (ID_AA64PFR0, 32, 0), // SVE
+    (ID_AA64PFR0, 48, 0), // DIT
+    (ID_AA64ISAR0, 12, 1), // SHA2, without SHA-512
+    (ID_AA64ISAR0, 32, 0), // SHA3
+    (ID_AA64ISAR0, 36, 0), // SM3
+    (ID_AA64ISAR0, 40, 0), // SM4
+    (ID_AA64ISAR0, 48, 0), // FHM
+    (ID_AA64ISAR0, 52, 0), // TS
+    (ID_AA64ISAR0, 60, 0), // RNDR
+    (ID_AA64ISAR1, 0, 1), // DPB, without DC CVADP
+    (ID_AA64ISAR1, 12, 0), // JSCVT
+    (ID_AA64ISAR1, 16, 0), // FCMA
+    (ID_AA64ISAR1, 20, 1), // LRCPC, without its second version
+    (ID_AA64ISAR1, 44, 0), // BF16
+    (ID_AA64ISAR1, 48, 0), // DGH
+    (ID_AA64ISAR1, 52, 0), // I8MM
+    (ID_AA64MMFR2, 32, 0), // AT
+]
+
+pub fn v1n1() -> Arm64 {
+    let out = Arm64 {}
+    for (id, shift, number) in V1N1 {
+        let field = Bits128 { low: Bits64 { mask: 15 << shift, value: number << shift }, high: Bits64 { mask: 0, value: 0 } }
+        out.reg_modifiers.push(RegisterChange { addr: Text { it: id }, bitmap: Text { it: field } })
+    }
+    out
+}
+
+/// How wide the register KVM knows as `id` is.
+pub fn register_bits(id: u64) -> u64 { 8 << (id >> 52 & 15) }
+
+pub fn hex(x: u64) -> str {
+    let out = "0x"
+    out.push_hex_u64(x, 0)
+    out
+}
+
+/// A `T` that is a string in JSON.
+@derive(Copy, Eq, Show)
+pub struct Text<T> { pub it: T }
+
+/// What a string says, or what is wrong with it.
+pub trait Worded {
+    fn read(text: str) -> Result<Self, str>
+    fn show(x: Self) -> str
+}
+
+impl<T: Worded> std.Json for Text<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, Worded.show(x.it)) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } {
+        let text = std.json.get_str(bytes, mut at)?
+        match Worded.read<T>(text) {
+            .Ok(it) => Text { it }
+            .Err(why) => fail refuse(why, after_value(bytes, at))
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "str", found: .Missing } }
+}
+
+/// Marks an error whose text is complete and whose place is exact.
+pub const SAID: str = "!"
+
+/// A decoding error that `vmm.api` repeats as it is.
+pub fn refuse(why: str, at: u64) -> std.json.Bad { std.json.Bad { at, expected: "$SAID$why", found: .Str } }
+
+/// Where serde has read to when it learns that the value before `at` is wrong.
+priv fn after_value(bytes: [u8], at: u64) -> u64 {
+    let next = std.json.skip_ws(bytes, at)
+    if next >= bytes.len() { return next }
+    match bytes[next] {
+        '}' | ']' => next + 1
+        // In a list, serde has seen where the next value starts.
+        ',' if !is_member(bytes, next + 1) => std.json.skip_ws(bytes, next + 1)
+        _ => next
+    }
+}
+
+/// Whether a key and its colon are at `at`.
+priv fn is_member(bytes: [u8], at: u64) -> bool {
+    let i = std.json.skip_ws(bytes, at)
+    let read = try std.json.get_str(bytes, mut i)
+    let next = std.json.skip_ws(bytes, i)
+    read is .Ok(_) && next < bytes.len() && bytes[next] == ':'
+}
+
+impl std.Json for Template {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Path { path } => std.json.put_str(mut out, mut at, path)
+            .X86 { it } => std.Json.to_json(it, mut out, mut at)
+            .Arm64 { it } => std.Json.to_json(it, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '"' { return .Path { path: std.json.get_str(bytes, mut at)? } }
+        // Firecracker tells no more than that it isn't one, unless it isn't JSON.
+        std.json.skip_value_at(bytes, mut at, depth)?
+        try {
+            if std.os.host_cpu() is .X86_64 { return .X86 { it: std.Json.from_json_at(bytes, mut start, depth)? } }
+            let it: Arm64 = std.Json.from_json_at(bytes, mut start, depth)?
+            // A register wider than there is room for would be a danger to the host.
+            if it.check().is_empty() { return .Arm64 { it } }
+        } catch { std.json.Bad { .. } => {} }
+        fail refuse("data did not match any variant of untagged enum CustomCpuTemplateOrPath", after_value(bytes, at))
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "a template", found: .Missing } }
+}
+
+impl std.Json for Static {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.json.put_str(mut out, mut at, x.name()) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } {
+        let text = std.json.get_str(bytes, mut at)?
+        let x86 = std.os.host_cpu() is .X86_64
+        let named: Vec<Static> = if x86 { [.C3, .T2, .T2S, .None, .T2CL, .T2A] } else { [.V1N1, .None] }
+        for one in named { if one.name() == text { return one } }
+        fail refuse("unknown variant `$text`, expected ${if x86 { "one of `C3`, `T2`, `T2S`, `None`, `T2CL`, `T2A`" } else { "`V1N1` or `None`" }}", at)
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "str", found: .Missing } }
+}
+
+priv fn Static.name(s: Static) -> str {
+    match s { .C3 => "C3", .T2 => "T2", .T2S => "T2S", .T2CL => "T2CL", .T2A => "T2A", .V1N1 => "V1N1", .None => "None" }
+}
+
+impl Worded for Capability {
+    fn read(text: str) -> Result<Self, str> {
+        let ignored = text.starts_with("!")
+        match digits(if ignored { text[1..] } else { text }, 10, u32.MAX.to_u64()) {
+            .Ok(n) if ignored => .Ok(.Ignore { number: n.to_u32() })
+            .Ok(n) => .Ok(.Need { number: n.to_u32() })
+            .Err(e) => .Err("Failed to parse string [$text] as a kvm capability - can not convert to numeric: ${e.message()}")
+        }
+    }
+    fn show(x: Self) -> str { match x { .Need { number } => "$number", .Ignore { number } => "!$number" } }
+}
+
+impl Worded for u32 {
+    fn read(text: str) -> Result<Self, str> { match number(text, u32.MAX.to_u64()) { .Ok(n) => .Ok(n.to_u32()), .Err(e) => .Err(e) } }
+    fn show(x: Self) -> str { hex(x.to_u64()) }
+}
+
+impl Worded for u64 {
+    fn read(text: str) -> Result<Self, str> { number(text, u64.MAX) }
+    fn show(x: Self) -> str { hex(x) }
+}
+
+impl Worded for CpuidRegister {
+    fn read(text: str) -> Result<Self, str> {
+        match text {
+            "eax" => .Ok(.Eax)
+            "ebx" => .Ok(.Ebx)
+            "ecx" => .Ok(.Ecx)
+            "edx" => .Ok(.Edx)
+            _ => .Err("Invalid CPUID register. Must be one of [eax, ebx, ecx, edx]")
+        }
+    }
+    fn show(x: Self) -> str { match x { .Eax => "eax", .Ebx => "ebx", .Ecx => "ecx", .Edx => "edx" } }
+}
+
+impl Worded for Bits32 {
+    fn read(text: str) -> Result<Self, str> { match bitmap(text, 32) { .Ok(b) => .Ok(Bits32 { mask: b.low.mask.to_u32(), value: b.low.value.to_u32() }), .Err(e) => .Err(e) } }
+    fn show(x: Self) -> str { show_bits(Bits128 { low: Bits64 { mask: x.mask.to_u64(), value: x.value.to_u64() }, high: Bits64 { mask: 0, value: 0 } }, 32) }
+}
+
+impl Worded for Bits64 {
+    fn read(text: str) -> Result<Self, str> { match bitmap(text, 64) { .Ok(b) => .Ok(b.low), .Err(e) => .Err(e) } }
+    fn show(x: Self) -> str { show_bits(Bits128 { low: x, high: Bits64 { mask: 0, value: 0 } }, 64) }
+}
+
+impl Worded for Bits128 {
+    fn read(text: str) -> Result<Self, str> { bitmap(text, 128) }
+    fn show(x: Self) -> str { show_bits(x, 128) }
+}
+
+@derive(Copy)
+priv enum NoNumber { Empty, InvalidDigit, PosOverflow }
+
+priv fn NoNumber.message(e: NoNumber) -> str {
+    match e {
+        .Empty => "cannot parse integer from empty string"
+        .InvalidDigit => "invalid digit found in string"
+        .PosOverflow => "number too large to fit in target type"
+    }
+}
+
+/// The digits of `text`, after a plus sign if there is one.
+priv fn digits(text: str, radix: u64, most: u64) -> Result<u64, NoNumber> {
+    let all = std.bytes.of_str(text)
+    if all.is_empty() { return .Err(.Empty) }
+    let from: u64 = if all[0] == '+' { 1 } else { 0 }
+    if from == all.len() { return .Err(.InvalidDigit) }
+    let sum: u64 = 0
+    for c in all[from..] {
+        let digit: u64 = match c {
+            _ if c >= '0' && c <= '9' => (c - '0').to_u64()
+            _ if c >= 'a' && c <= 'f' => (c - 'a').to_u64() + 10
+            _ if c >= 'A' && c <= 'F' => (c - 'A').to_u64() + 10
+            _ => radix
+        }
+        if digit >= radix { return .Err(.InvalidDigit) }
+        if sum > (most - digit) / radix { return .Err(.PosOverflow) }
+        sum = sum * radix + digit
+    }
+    .Ok(sum)
+}
+
+/// A number that says its base.
+priv fn number(text: str, most: u64) -> Result<u64, str> {
+    let radix: u64 = if text.starts_with("0b") { 2 } else if text.starts_with("0x") { 16 } else {
+        return .Err("No supported number system prefix found in value [$text]. Make sure to prefix the number with '0x' for hexadecimal numbers or '0b' for binary numbers.")
+    }
+    match digits(text[2..], radix, most) {
+        .Ok(n) => .Ok(n)
+        .Err(e) => {
+            let kind = match e { .Empty => "Empty", .InvalidDigit => "InvalidDigit", .PosOverflow => "PosOverflow" }
+            .Err("Failed to parse string [$text] as a number for CPU template - ParseIntError { kind: $kind }")
+        }
+    }
+}
+
+/// Reads one character per bit, the lowest last: 0, 1 or x for a bit that stays.
+priv fn bitmap(text: str, width: u64) -> Result<Bits128, str> {
+    let all = std.bytes.of_str(if text.starts_with("0b") { text[2..] } else { text })
+    let mask: [u64; 2] = [0, 0]
+    let value: [u64; 2] = [0, 0]
+    let bit: u64 = 0
+    for i in 0..all.len() {
+        if bit == width { return .Err("Failed to parse string [$text] as a bitmap - string is too long") }
+        let c = all[all.len() - 1 - i]
+        match c {
+            '_' => continue
+            'x' => {}
+            '0' | '1' => {
+                mask[bit / 64] |= 1 << bit % 64
+                value[bit / 64] |= (c - '0').to_u64() << bit % 64
+            }
+            _ => return .Err("Failed to parse string [$text] as a bitmap - unknown character: $c")
+        }
+        bit += 1
+    }
+    .Ok(Bits128 { low: Bits64 { mask: mask[0], value: value[0] }, high: Bits64 { mask: mask[1], value: value[1] } })
+}
+
+priv fn show_bits(b: Bits128, width: u64) -> str {
+    let out = "0b"
+    for i in 0..width {
+        let bit = width - 1 - i
+        let half = if bit < 64 { b.low } else { b.high }
+        out.push(if half.mask >> bit % 64 & 1 == 0 { "x" } else if half.value >> bit % 64 & 1 == 0 { "0" } else { "1" })
+    }
+    out
+}

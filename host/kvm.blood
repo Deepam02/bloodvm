@@ -49,6 +49,11 @@ const KVM_ARM_VCPU_INIT: u64 = 0x4020_aeae
 const KVM_ARM_PREFERRED_TARGET: u64 = 0x8020_aeaf
 const KVM_CREATE_DEVICE: u64 = 0xc00c_aee0
 const KVM_SET_DEVICE_ATTR: u64 = 0x4018_aee1
+const KVM_ENABLE_CAP: u64 = 0x4068_aea3
+const KVM_ARM_VCPU_FINALIZE: u64 = 0x4004_aec2
+
+/// Lets a template change the registers that name the processor.
+const CAP_WRITABLE_IMP_ID_REGS: u32 = 239
 
 const DEVICE_VGIC_V3: u64 = 7
 const VGIC_ADDR: u64 = 0
@@ -59,11 +64,18 @@ const VGIC_CTRL: u64 = 4
 
 const FEATURE_POWER_OFF: u64 = 1 << 0
 const FEATURE_PSCI_0_2: u64 = 1 << 2
+const FEATURE_PMU_V3: u64 = 1 << 3
+const FEATURE_SVE: u64 = 4
+/// How many 32-bit words of features `struct kvm_vcpu_init` has.
+const FEATURE_WORDS: u64 = 7
+
+const VCPU_PVTIME: u64 = 2
 
 /// `KVM_REG_ARM64 | KVM_REG_SIZE_U64 | KVM_REG_ARM_CORE`; the index counts 32-bit words.
 const REG_CORE: u64 = 0x6030_0000_0010_0000
 const REG_PC: u64 = REG_CORE + 0x40
 const REG_PSTATE: u64 = REG_CORE + 0x42
+const REG_CLIDR: u64 = 0x6030_0000_0013_c801
 /// EL1h with debug, SError, IRQ and FIQ masked, as the arm64 boot protocol asks.
 const BOOT_PSTATE: u64 = 0x3c5
 
@@ -88,10 +100,18 @@ pub layer host.Hypervisor.Kvm: host.Hypervisor needs { KvmSys, host.RamSys } {
     fn create_vm(config: host.VmConfig) -> host.Vm fails { host.Error, vmm.BadAddress } {
         let vm = create_vm(config)?
         errdefer close_vm(vm)
+        // `struct kvm_enable_cap`: the number and flags, then arguments. If the
+        // host refuses, only a template that needs it fails.
+        if has_capability(vm, CAP_WRITABLE_IMP_ID_REGS) {
+            let cap: [u64; 13] = [0; 13]
+            cap[0] = CAP_WRITABLE_IMP_ID_REGS.to_u64()
+            let _ = try KvmSys.ioctl_in(vm.fd, KVM_ENABLE_CAP, cap)
+        }
         vm.gic = open_gic(vm.fd)?
         vm
     }
-    fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu fails { host.Error } { create_cpu(vm, index)? }
+    fn has_capability(vm: host.Vm, number: u32) -> bool { has_capability(vm, number) }
+    fn create_cpu(vm: host.Vm, index: u64, template: Option<vmm.template.Template>) -> host.Cpu fails { host.Error, host.BadTemplate } { create_cpu(vm, index, template)? }
     fn close_cpu(cpu: host.Cpu) -> () { let _ = KvmSys.close(cpu.id.to_i32()) }
     fn forget(vm: host.Vm, who: host.Kick) -> () { let _ = try host.RamSys.munmap(who.b, vm.page_size) }
     fn close_vm(vm: host.Vm) -> () { close_vm(vm) }
@@ -194,16 +214,98 @@ priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { hos
     host.Vm { fd, kvm, nested: false, cpus: config.cpus, smt: config.smt, page_size, track_dirty: config.track_dirty }
 }
 
-priv fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error } {
+priv fn has_capability(vm: host.Vm, number: u32) -> bool needs { KvmSys } {
+    (try KvmSys.ioctl(vm.kvm, KVM_CHECK_EXTENSION, number.to_u64())) is .Ok(have) && have > 0
+}
+
+priv fn create_cpu(vm: host.Vm, index: u64, template: Option<vmm.template.Template>) -> host.Cpu needs { KvmSys, host.RamSys } fails { host.Error, host.BadTemplate } {
     let cpu = open_cpu(vm, index)?
     errdefer drop_cpu(vm, cpu)
+    let changes = match template { .Some(.Arm64 { it }) => it.clone(), _ => vmm.template.Arm64 {} }
+    init_cpu(vm, cpu, changes.vcpu_features)?
+    change_registers(cpu.id.to_i32(), changes.reg_modifiers)?
+    if vm.cache_levels != 0 { show_caches(mut cpu, vm.cache_levels) }
+    // Snapshots don't mention the place, because it is always the same.
+    if (try set_attr(cpu.id.to_i32(), VCPU_PVTIME, 0, vmm.layout.steal_time(index))) is .Err(_) {
+        cpu.lacks.push("Vcpus do not support pvtime, steal time will not be reported to guest")
+    }
+    cpu
+}
+
+priv fn init_cpu(vm: host.Vm, cpu: host.Cpu, changes: [vmm.template.FeatureChange]) needs { KvmSys } fails { host.Error, host.BadTemplate } {
     let init: [u64; 4] = [0; 4]
     let _ = on(.CreateCpu, try KvmSys.ioctl_out(vm.fd, KVM_ARM_PREFERRED_TARGET, mut init))?
-    // `struct kvm_vcpu_init` is the target, then seven 32-bit feature words.
-    let features = if index == 0 { FEATURE_PSCI_0_2 } else { FEATURE_PSCI_0_2 | FEATURE_POWER_OFF }
-    init[0] |= features << 32
-    let _ = on(.CreateCpu, try KvmSys.ioctl_in(cpu.id.to_i32(), KVM_ARM_VCPU_INIT, init))?
-    cpu
+    // `struct kvm_vcpu_init` is the target, then the words of features.
+    init[0] |= (if cpu.index == 0 { FEATURE_PSCI_0_2 } else { FEATURE_PSCI_0_2 | FEATURE_POWER_OFF }) << 32
+    for one in changes {
+        if one.index.to_u64() >= FEATURE_WORDS { fail host.BadTemplate { why: "$INIT_FAILED: KVM has no vcpu features at index ${one.index}" } }
+        let word = one.index.to_u64() + 1
+        let shift = word % 2 * 32
+        let old = (init[word / 2] >> shift & 0xffff_ffff).to_u32()
+        init[word / 2] = init[word / 2] & ~(0xffff_ffff << shift) | one.bitmap.it.apply(old).to_u64() << shift
+    }
+    let features = init[0] >> 32
+    if features & FEATURE_PMU_V3 != 0 { fail host.BadTemplate { why: "$INIT_FAILED: Found unsupported KVM_ARM_VCPU_PMU_V3 bit set in vcpu features." } }
+    if (try KvmSys.ioctl_in(cpu.id.to_i32(), KVM_ARM_VCPU_INIT, init)) is .Err(e) {
+        if changes.is_empty() { fail host.Error { op: .CreateCpu, code: e.code.to_i64() } }
+        fail host.BadTemplate { why: "$INIT_FAILED: Error initializing the vcpu: ${os_text(e)}" }
+    }
+    if features >> FEATURE_SVE & 1 != 0 { let _ = on(.CreateCpu, try KvmSys.ioctl_in(cpu.id.to_i32(), KVM_ARM_VCPU_FINALIZE, [FEATURE_SVE]))? }
+}
+
+const INIT_FAILED: str = "Error creating vcpu configuration: Error initializing the vcpu"
+
+priv fn os_text(e: std.os.Errno) -> str { "${e.message()} (os error ${e.code})" }
+
+/// Every change starts from what KVM gave the register, so of two changes to one
+/// register the last counts.
+priv fn change_registers(fd: i32, changes: [vmm.template.RegisterChange]) needs { KvmSys, host.RamSys } fails { host.BadTemplate } {
+    let values: Vec<(u64, u64)> = []
+    for one in changes {
+        let (low, high) = match move (try read_register(fd, one.addr.it)) {
+            .Ok(value) => value
+            .Err(e) => fail host.BadTemplate { why: "Error creating vcpu configuration: Error reading vcpu registers: Failed to get register ${one.addr.it}: ${os_text(e)}" }
+        }
+        values.push((one.bitmap.it.low.apply(low), one.bitmap.it.high.apply(high)))
+    }
+    for i in 0..changes.len() {
+        let id = changes[i].addr.it
+        let value = values[i]
+        if (try write_register(fd, id, value)) is .Err(e) {
+            let digits = "0x"
+            let bits = vmm.template.register_bits(id)
+            if bits > 64 { digits.push_hex_u64(value.1, 16) }
+            digits.push_hex_u64(value.0, std.num.min(bits, 64) / 4)
+            fail host.BadTemplate { why: "Error configuring the vcpu: Error applying template: Failed to set register ${vmm.template.hex(id)} to value $digits: ${os_text(e)}" }
+        }
+    }
+}
+
+/// Reads a register of up to 128 bits.
+priv fn read_register(fd: i32, id: u64) -> (u64, u64) needs { KvmSys, host.RamSys } fails { std.os.Errno } {
+    let value: [u64; 2] = [0; 2]
+    defer keep(value)
+    let at = host.RamSys.address(value)
+    let _ = KvmSys.ioctl_in(fd, KVM_GET_ONE_REG, [id, at])?
+    (host.RamSys.load64(at), host.RamSys.load64(at + 8))
+}
+
+priv fn write_register(fd: i32, id: u64, value: (u64, u64)) needs { KvmSys, host.RamSys } fails { std.os.Errno } {
+    let cell = [value.0, value.1]
+    defer keep(cell)
+    let _ = KvmSys.ioctl_in(fd, KVM_SET_ONE_REG, [id, host.RamSys.address(cell)])?
+}
+
+/// Makes the register that counts caches agree with the device tree: KVM invents
+/// its value, and Linux shows no caches at all if the two differ.
+priv fn show_caches(mut cpu: host.Cpu, levels: u64) needs { KvmSys, host.RamSys } {
+    let fd = cpu.id.to_i32()
+    let done = try {
+        let (old, _) = read_register(fd, REG_CLIDR)?
+        write_register(fd, REG_CLIDR, (old & ~vmm.cache.CLIDR_BITS | levels, 0))?
+        true
+    } catch { _ => false }
+    if !done { cpu.lacks.push("Failed to set CLIDR_EL1, the guest may not see the CPU's caches") }
 }
 
 /// Creates a vCPU and maps the page on which KVM describes its exits.
@@ -235,11 +337,13 @@ priv fn init_gic(gic: i32) needs { KvmSys, host.RamSys } fails { host.Error } {
     gic_attr(gic, VGIC_CTRL, 0, 0)?
 }
 
-priv fn gic_attr(gic: i32, group: u64, attr: u64, value: u64) needs { KvmSys, host.RamSys } fails { host.Error } {
+priv fn gic_attr(gic: i32, group: u64, attr: u64, value: u64) needs { KvmSys, host.RamSys } fails { host.Error } { on(.CreateGic, try set_attr(gic, group, attr, value))? }
+
+priv fn set_attr(fd: i32, group: u64, attr: u64, value: u64) needs { KvmSys, host.RamSys } fails { std.os.Errno } {
     let cell = [value]
     defer keep(cell)
     // `struct kvm_device_attr` holds the value's address.
-    let _ = on(.CreateGic, try KvmSys.ioctl_in(gic, KVM_SET_DEVICE_ATTR, [group << 32, attr, host.RamSys.address(cell)]))?
+    let _ = KvmSys.ioctl_in(fd, KVM_SET_DEVICE_ATTR, [group << 32, attr, host.RamSys.address(cell)])?
 }
 
 priv fn set_reg(cpu: host.Cpu, reg: u64, value: u64) needs { KvmSys, host.RamSys } fails { host.Error } {

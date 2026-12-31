@@ -59,9 +59,8 @@ test "features that every guest sees" {
     c.adjust(2, 3, false)?
     let one = c.at(1, 0)?
     assert one.ebx == 0x0204_08ff
-    assert one.ecx == u32.MAX & ~(1 << 5 | 1 << 15)
+    assert one.ecx == u32.MAX & ~(1 << 15)
     assert one.edx >> 28 & 1 == 1
-    assert c.at(0x8000_0001, 0)?.ecx >> 2 & 1 == 0
     assert c.at(0x8000_0006, 0)?.edx == 0xfffc_ffff
     let alone = host_table(true)
     alone.adjust(0, 1, true)?
@@ -102,9 +101,8 @@ test "AMD: topology, caches and brand" {
     let c = host_table(false)
     c.adjust(3, 4, true)?
     assert c.at(7, 0)?.edx == ~(1 << 29)
-    assert c.at(0x8000_0001, 0)?.ecx == ~(1 << 2 | 1 << 23 | 1 << 24 | 1 << 28)
+    assert c.at(0x8000_0001, 0)?.ecx == ~(1 << 23 | 1 << 24 | 1 << 28)
     assert c.at(0x8000_0008, 0)?.ecx == 0xffff_7f03
-    assert c.at(0x8000_000a, 0)? == Leaf { function: 0x8000_000a }
     assert c.at(0x8000_0022, 0)? == Leaf { function: 0x8000_0022 }
     assert c.at(0x8000_001d, 0)?.eax == 0x4121 && c.at(0x8000_001d, 3)?.eax == 0xc163
     // vCPU 3 is a thread of core 1, which has two.

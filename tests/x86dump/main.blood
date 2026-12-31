@@ -1,11 +1,25 @@
 /// Writes what an x86-64 guest would find in its first MiB, for
 /// `tests/x86_tables.py` to examine. Usage: x86dump KERNEL OUT
+/// Or prints a named CPU template as JSON, for `tests/templates.py`:
+/// x86dump template NAME
 namespace x86dump
 
 const LOW: u64 = 1 << 20
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, vmm.BadAddress, vmm.x86.KernelError, vmm.x86.CommandLineTooLong } {
     let args = std.os.args()
+    if args[0] == "template" {
+        let text = match args[1] {
+            "C3" => std.json.encode(vmm.x86.changes(.C3))
+            "T2" => std.json.encode(vmm.x86.changes(.T2))
+            "T2S" => std.json.encode(vmm.x86.changes(.T2S))
+            "T2CL" => std.json.encode(vmm.x86.changes(.T2CL))
+            "T2A" => std.json.encode(vmm.x86.changes(.T2A))
+            _ => std.json.encode(vmm.template.v1n1())
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str(text))?
+        return 0
+    }
     let file = std.sys.Fs.open(args[0], .Read)?
     defer std.sys.Fs.close_quiet(move file)
     let size = std.sys.Fs.size(file)?

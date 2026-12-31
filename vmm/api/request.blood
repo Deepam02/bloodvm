@@ -44,8 +44,7 @@ pub enum Action {
     PrepareSnapshot { prepare: PrepareSnapshot }
     LoadSnapshot { load: LoadSnapshot }
     SaveWorkingSet { path: str }
-    /// `json` is a custom CPU template.
-    SetCpuConfig { json: str }
+    SetCpuConfig { template: vmm.template.Template }
     Unplug { kind: Hotpluggable, id: str, force: bool }
 }
 
@@ -199,7 +198,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
                 "working-set" => Action.SaveWorkingSet { path: decode<WorkingSetBody>(body)?.path }
                 _ => fail r.no_such_path("/snapshot/$id")
             }
-            "cpu-config" => Action.SetCpuConfig { json: document(body)? }
+            "cpu-config" => Action.SetCpuConfig { template: decode_template(body)? }
             "device-passthrough" => fail not_built("device passthrough")
             _ => fail r.no_such_path(top)
         }
@@ -338,10 +337,22 @@ priv fn same_interface(path: str, body: str) fails { Refused } {
     if path != body { fail Refused { why: "The id from the path [$path] does not match the id from the body [$body]!" } }
 }
 
-/// Any JSON document, unchanged.
-priv fn document(body: [u8]) -> str fails { Refused } {
-    let _ = decode<std.json.Value>(body)?
-    std.text.from_utf8_lossy(body)
+/// A CPU template for the host's architecture, sent by a client.
+priv fn decode_template(body: [u8]) -> vmm.template.Template fails { Refused } {
+    if std.os.host_cpu() is .X86_64 { return .X86 { it: decode<vmm.template.X86>(body)? } }
+    let it = decode<vmm.template.Arm64>(body)?
+    let why = it.check()
+    if !why.is_empty() { fail Refused { why: "An error occurred when deserializing the json body of a request: $why." } }
+    .Arm64 { it }
+}
+
+/// The same, from a file of its own.
+pub fn decode_template_file(text: [u8]) -> vmm.template.Template fails { Refused } {
+    if std.os.host_cpu() is .X86_64 { return .X86 { it: decode_file<vmm.template.X86>(text)? } }
+    let it = decode_file<vmm.template.Arm64>(text)?
+    let why = it.check()
+    if !why.is_empty() { fail Refused { why: "Invalid JSON: $why" } }
+    .Arm64 { it }
 }
 
 priv fn template_warning(u: vmm.config.MachineUpdate, verb: str) -> Option<str> {

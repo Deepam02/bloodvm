@@ -1,0 +1,103 @@
+# Sent to BloodVM and to Firecracker by tests/cpu.sh, which compares the answers.
+# Sourced after tests/guest/api-client, with $vmm set.
+sock=/tmp/$vmm.sock
+begin() { rm -f $sock; $vmm --api-sock $sock "$@" < /dev/null > /tmp/log 2>&1 & pid=$!; usleep 200000; }
+end() { kill $pid 2> /dev/null; wait $pid 2> /dev/null; }
+c() { req PUT /cpu-config "$1"; }
+# TEMPLATE [MACHINE [CHANGE]] starts a VM with a CPU template after asking what it is.
+start() {
+  begin
+  req PUT /boot-source '{"kernel_image_path": "/guest/Image", "boot_args": "console=ttyS0 reboot=k panic=1"}'
+  [ -z "$2" ] || req PUT /machine-config "$2"
+  [ -z "$1" ] || c "$1"
+  [ -z "$3" ] || req PATCH /machine-config "$3"
+  req GET /machine-config; req GET /vm/config
+  req PUT /actions '{"action_type": "InstanceStart"}'
+  end
+}
+# FILE is a configuration file's cpu-config: whether the VM starts, or why not.
+file() {
+  echo ">>> file $1"
+  echo "{\"boot-source\": {\"kernel_image_path\": \"/guest/Image\", \"boot_args\": \"console=ttyS0 reboot=k panic=1\"}, \"drives\": [], \"cpu-config\": $1}" > /tmp/vm.json
+  timeout 20 $vmm --no-api --config-file /tmp/vm.json < /dev/null > /tmp/log 2>&1
+  echo "status $?"; grep -a -o -E '(Invalid JSON|File operation|System configuration|Kvm error)[^"]*' /tmp/log | head -1
+}
+machine() { echo '{"vcpu_count": 1, "mem_size_mib": 128, "cpu_template": "'$1'"}'; }
+
+begin
+c '{}'
+c 'x'
+c '[]'
+c '{"foo":1}'
+c '{"kvm_capabilities": ["x"]}'
+c '{"kvm_capabilities": ["1", "!y", "3"]}'
+c '{"kvm_capabilities": ["99999999999"] }'
+c '{"kvm_capabilities": [""]}'
+c '{"kvm_capabilities": [1]}'
+c '{"kvm_capabilities": ["!1", "+5"]}'
+c '{"kvm_capabilities": [], "kvm_capabilities": []}'
+if [ "$(uname -m)" = x86_64 ]; then
+c '{"cpuid_modifiers": [{"leaf": "1", "subleaf": "0x0", "flags": 0, "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": "0xg", "subleaf": "0x0", "flags": 0, "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x100000000", "subleaf": "0x0", "flags": 0, "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x", "subleaf": "0x0", "flags": 0, "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": "0b12", "subleaf": "0x0", "flags": 0, "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": 1, "subleaf": "0x0", "flags": 0, "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x1", "flags": 0, "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x1", "subleaf": "0x0", "flags": "0", "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x1", "subleaf": "0x0", "flags": -1, "modifiers": []}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x1", "subleaf": "0x0", "flags": 0, "extra": 2, "modifiers": [{"register": "EAX", "bitmap": "0b1"}]}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x1", "subleaf": "0x0", "flags": 0, "modifiers": [{"register": "eax", "bitmap": "0b2"}]}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x1", "subleaf": "0x0", "flags": 0, "modifiers": [{"bitmap": "é", "register": "eax"}]}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x1", "subleaf": "0x0", "flags": 0, "modifiers": [{"register": "eax", "bitmap": "0b0_xxxx_xxxx_xxxx_xxxx_xxxx_xxxx_xxxx_xxxx"}]}]}'
+c '{"cpuid_modifiers": [{"leaf": "0x1", "subleaf": "0x0", "flags": 0, "modifiers": [{"register": "eax"}]}]}'
+c '{"msr_modifiers": [{"addr": "0x10a", "bitmap": "0b1"}, {"addr": "0x10b" , "bitmap": 5}]}'
+c '{"msr_modifiers": {}}'
+c '{"reg_modifiers": []}'
+else
+c '{"foo": 1}'
+c '{"cpuid_modifiers": []}'
+c '{"vcpu_features": [{"index": 0, "bitmap": "0b1100000"}], "reg_modifiers": [{"addr": "0x0030000000000000", "bitmap": "0bx00100x0x1xxxx01xxx1xxxxxxxxxxx1"}]}'
+c '{"vcpu_features": [{"index": "0", "bitmap": "0b1"}]}'
+c '{"vcpu_features": [{"index": 0}]}'
+c '{"vcpu_features": [{"index": 0, "bitmap": "0b11abc00"}]}'
+c '{"reg_modifiers": [{"addr": "j", "bitmap": "0b1"}]}'
+c '{"reg_modifiers": [{"addr": "0x0030000000000000", "bitmap": "0bj"}]}'
+c '{"reg_modifiers": [{"addr": "0x0020000000000000", "bitmap": "0b1_0000_0000_0000_0000_0000_0000_0000_0000"}]}'
+c '{"reg_modifiers": [{"addr": "0x0050000000000000", "bitmap": "0b1"}]}'
+c '{"reg_modifiers": [{"addr": "0x10000000000000000", "bitmap": "0b1"}]}'
+fi
+end
+
+echo '{"kvm_capabilities": ["9999"]}' > /tmp/custom.json; echo '{"kvm_capabilities": [9]}' > /tmp/broken.json
+file '{"kvm_capabilities": ["!1", "!9999"]}'
+file '{"kvm_capabilities": ["9999"]}'
+file '"/tmp/custom.json"'
+file '"/tmp/broken.json"'
+file '"/tmp/missing.json"'
+file '{"kvm_capabilities": ["x"]}'
+file '{"nothing": 1}'
+file '5'
+
+start '{"kvm_capabilities": ["9999"]}'
+start '{"kvm_capabilities": ["!1", "!9999"]}'
+start '{"kvm_capabilities": ["9999"]}' "$(machine None)"
+start '{"kvm_capabilities": ["9999"]}' '' '{"cpu_template": "None"}'
+start '{"kvm_capabilities": ["9999"]}' '' '{"vcpu_count": 2}'
+for name in T2 T2S T2CL T2A C3 V1N1 t2 None; do start '' "$(machine $name)"; done
+if [ "$(uname -m)" = x86_64 ]; then
+start '{"kvm_capabilities": ["9999"]}' "$(machine T2)"
+start '{"kvm_capabilities": ["9999"]}' '' '{"cpu_template": "T2A"}'
+start '{"cpuid_modifiers": [{"leaf": "0x4fffffff", "subleaf": "0x1f", "flags": 0, "modifiers": []}]}'
+start '{"msr_modifiers": [{"addr": "0xc0de", "bitmap": "0b1"}]}'
+start '{"msr_modifiers": [{"addr": "0x8b", "bitmap": "0b1"}]}'
+start '{"msr_modifiers": [{"addr": "0x10a", "bitmap": "0b1"}]}'
+else
+start '{"kvm_capabilities": ["9999"]}' "$(machine V1N1)"
+start '{"kvm_capabilities": ["9999"]}' '' '{"cpu_template": "V1N1"}'
+start '{"vcpu_features": [{"index": 0, "bitmap": "0b1xxx"}]}'
+start '{"vcpu_features": [{"index": 0, "bitmap": "0b1000000000000"}]}'
+start '{"reg_modifiers": [{"addr": "0x603000000013dead", "bitmap": "0b1"}]}'
+start '{"reg_modifiers": [{"addr": "0x603000000013c030", "bitmap": "0b1111xxxxxxxx"}]}'
+start '{"reg_modifiers": [{"addr": "0x603000000013c4f1", "bitmap": "0bx"}]}'
+fi

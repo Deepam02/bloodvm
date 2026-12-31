@@ -17,6 +17,13 @@ pub fn decode<T: std.Json>(body: [u8]) -> T fails { Refused } {
     }
 }
 
+/// Reads a configuration file.
+pub fn decode_file<T: std.Json>(text: [u8]) -> T fails { Refused } {
+    try { std.json.decode_bytes<T>(text)? } catch {
+        std.json.Bad { at, field, expected, found } => fail Refused { why: "Invalid JSON: ${explain(std.json.Bad { at, field, expected, found }, text)}" }
+    }
+}
+
 /// What a missing field sounds like where decoding can't tell by itself.
 pub fn missing(field: str, body: [u8]) -> Refused {
     Refused { why: "${BAD_JSON}missing field `$field` at ${place(body, body.len())}." }
@@ -24,6 +31,7 @@ pub fn missing(field: str, body: [u8]) -> Refused {
 
 /// `bad` as serde would put it.
 pub fn explain(bad: std.json.Bad, body: [u8]) -> str {
+    if bad.expected.starts_with(vmm.template.SAID) { return "${bad.expected[1..]} at ${place(body, bad.at)}" }
     let field = bad.field ?? ""
     let start = std.num.min(bad.at, body.len())
     while start < body.len() && std.bytes.of_str(" \t\r\n").contains(body[start]) { start += 1 }
@@ -47,6 +55,7 @@ pub fn explain(bad: std.json.Bad, body: [u8]) -> str {
         .Str => "unknown variant `${token.trim_matches("\"")}`"
         .True | .False => "invalid type: boolean `$token`, expected $wanted"
         .Null => "invalid type: null, expected $wanted"
+        .Open if wanted == "a list" => return "invalid type: map, expected a sequence at ${place(body, start)}"
         .Open => return "invalid type: map, expected $wanted at ${place(body, start + 1)}"
         .OpenList => return "invalid type: sequence, expected $wanted at ${place(body, start + 1)}"
         _ => return "expected ${bad.expected} at ${place(body, start + 1)}"

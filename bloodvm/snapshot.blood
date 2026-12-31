@@ -16,8 +16,7 @@ pub fn data_format() -> str { "v${vmm.snapshot.VERSION}.0.0" }
 /// Writes the state and memory of a paused VM. The VM can go on afterwards,
 /// whether or not this fails.
 pub fn create_snapshot(p: vmm.api.CreateSnapshot, c: vmm.config.Config, board: Board, crew: Crew) needs { DeviceHost, host.IoSys, host.RamSys, host.Hypervisor, std.sys.Fs, std.os.Libc } fails { vmm.api.Refused } {
-    // The EL2 state of a guest that may run guests isn't saved.
-    if crew.vm.nested { fail vmm.api.not_built("snapshots of a microVM started with --nested") }
+    check_savable(c, crew)?
     let config = c.clone()
     // They belong to the process, not to the VM.
     config.logger = .None
@@ -27,6 +26,9 @@ pub fn create_snapshot(p: vmm.api.CreateSnapshot, c: vmm.config.Config, board: B
         // an interrupt, so the devices come first.
         let devices = board.save_devices()
         let (cpus, taken_at) = crew.save()?
+        if std.os.host_cpu() is .X86_64 && cpus.any({ cpu => vmm.x86.uses_nesting(cpu.registers) }) {
+            fail vmm.api.not_built("a snapshot of a guest that runs guests of its own")
+        }
         let gic = host.Hypervisor.save_gic(crew.vm, cpus.len())?
         let state = vmm.snapshot.State { config, memory: extents(crew.ram), cpus, gic, taken_at, serial: board.save_serial(), platform: board.save_platform(), devices }
         write_state(p.snapshot_path, state.encode(platform()), p.sync_snapshot_files)?
@@ -37,6 +39,20 @@ pub fn create_snapshot(p: vmm.api.CreateSnapshot, c: vmm.config.Config, board: B
         std.os.Errno { code } => fail vmm.api.Refused { why: "Create snapshot error: Cannot sync the drives: ${os_error(std.os.Errno { code })}" }
         host.Error { op, code } => fail vmm.api.Refused { why: "Create snapshot error: Cannot save the microVM state: the hypervisor refused $op with $code" }
     }
+}
+
+/// Refuses what a state file has no place for yet.
+fn check_savable(c: vmm.config.Config, crew: Crew) fails { vmm.api.Refused } {
+    // The EL2 state of a guest that may run guests.
+    if crew.vm.nested { fail vmm.api.not_built("snapshots of a microVM started with --nested") }
+    let changes: Vec<vmm.template.MsrChange> = match (c.machine.cpu_template, c.cpu_config) {
+        (.Some(.V1N1), _) => []
+        (.Some(name), _) => vmm.x86.changes(name).msr_modifiers.clone()
+        (_, .Some(.X86 { it })) => it.msr_modifiers.clone()
+        (_, .Some(.Arm64 { it })) if !it.vcpu_features.is_empty() => fail vmm.api.not_built("a snapshot with a CPU template that changes vcpu_features")
+        _ => []
+    }
+    if vmm.x86.unsaved_msr(changes) is .Some(index) { fail vmm.api.not_built("a snapshot with a CPU template that changes MSR ${vmm.template.hex(index)}") }
 }
 
 priv fn extents(m: host.Memory) -> Vec<vmm.snapshot.Extent> { [vmm.snapshot.Extent { guest: r.guest, size: r.size } for r in m.regions if r.size != 0] }
@@ -139,13 +155,15 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     let cpus = state.cpus.len()
     let vm = host.Hypervisor.create_vm(host.VmConfig { blank: std.mem.replace(mut control.blank, .None), ram, cpus, track_dirty })?
     defer host.Hypervisor.close_vm(vm)
+    if c.cpu_config is .Some(template) { check_capabilities(vm, template)? }
     extras.show(vm)?
     board.connect_doorbells(vm)?
     let panel = host.Panel.open(vm, board.places, board.slots.len())?
     defer panel.close()
     let generation = std.sys.Random.bytes(vmm.generation.ID_SIZE)?
     provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory) } {
-        let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu)?
+        let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu, .None)?
+        for lack in crew.lacks { control.warn(lack) }
         defer crew.dismiss()
         // KVM on arm64 takes a GIC's state only while no vCPU is busy.
         if !x86 { host.Hypervisor.restore_gic(vm, cpus, state.gic)? }

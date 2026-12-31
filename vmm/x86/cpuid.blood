@@ -1,6 +1,8 @@
 /// The processor a guest sees: what KVM can offer, adjusted as Firecracker
 /// does so that the topology is the VM's own and nothing half-supported shows.
 ///
+/// Whether a guest may run guests is up to the host's KVM, as with Firecracker 1.19.
+///
 /// Firecracker executes CPUID for a few host leaves. KVM reports the same
 /// values for those, so this needs nothing but KVM's table.
 namespace vmm.x86
@@ -71,6 +73,9 @@ pub fn Cpuid.vendor(c: Cpuid) -> Vendor fails { CpuidError } {
     }
 }
 
+/// Family, model and stepping, as leaf 1 has them in EAX.
+pub fn Cpuid.version(c: Cpuid) -> u32 { match c.find(1, 0) { .Some(i) => c.leaves[i].eax, .None => 0 } }
+
 /// Turns KVM's table into that of vCPU `cpu` of `cpus`. With `smt`, vCPUs 2n
 /// and 2n + 1 are threads of one core.
 pub fn Cpuid.adjust(mut c: Cpuid, cpu: u32, cpus: u32, smt: bool) fails { CpuidError } {
@@ -91,13 +96,11 @@ priv fn Cpuid.adjust_features(mut c: Cpuid, cpu: u32, cpus: u32) fails { CpuidEr
     let ids: u32 = 1
     while ids < cpus { ids *= 2 }
     c.leaves[one].ebx = c.leaves[one].ebx & 0xff | 8 << 8 | ids << 16 | cpu << 24
-    // No nested virtualization (5) or performance capabilities (15), but a TSC
-    // deadline timer (24), which KVM emulates, and a hypervisor (31).
-    c.leaves[one].ecx = c.leaves[one].ecx & ~(1 << 5 | 1 << 15) | 1 << 24 | 1 << 31
+    // No performance capabilities (15), but a TSC deadline timer (24), which KVM
+    // emulates, and a hypervisor (31).
+    c.leaves[one].ecx = c.leaves[one].ecx & ~(1 << 15) | 1 << 24 | 1 << 31
     // Whether EBX says how many threads there are.
     c.leaves[one].edx = with_bits(c.leaves[one].edx, 28, 1, if cpus > 1 { 1 } else { 0 })
-    // AMD's nested virtualization.
-    if c.find(0x8000_0001, 0) is .Some(i) { c.leaves[i].ecx &= ~(1 << 2) }
 
     let _ = c.need(0x8000_0005, 0)?
     let l2 = c.need(0x8000_0006, 0)?
@@ -163,10 +166,8 @@ priv fn Cpuid.adjust_amd(mut c: Cpuid, cpu: u32, cpus: u32, threads: u32) fails 
     let features = c.need(0x8000_0001, 0)?
     // Topology leaves, but no performance counters.
     c.leaves[features].ecx = c.leaves[features].ecx & ~(1 << 23 | 1 << 24 | 1 << 28) | 1 << 22
-    // Nested virtualization and performance monitoring: off.
-    for function in [0x8000_000au32, 0x8000_0022] {
-        if c.find(function, 0) is .Some(i) { c.leaves[i] = Leaf { function, flags: c.leaves[i].flags } }
-    }
+    // No performance monitoring.
+    if c.find(0x8000_0022, 0) is .Some(i) { c.leaves[i] = Leaf { function: 0x8000_0022, flags: c.leaves[i].flags } }
     let sizes = c.need(0x8000_0008, 0)?
     // APIC IDs have seven bits; then the number of threads, less one.
     c.leaves[sizes].ecx = with_bits(with_bits(c.leaves[sizes].ecx, 12, 4, 7), 0, 8, cpus - 1)

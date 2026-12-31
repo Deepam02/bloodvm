@@ -35,8 +35,13 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Snapshots: memory from a page fault handler (`Uffd`) | verified on x86-64; built on arm64, where the test host's kernel has no userfaultfd |
 | Snapshots: `clock_realtime` | verified on x86-64, where it goes by the hosts' wall clocks, unlike in Firecracker: see `docs/architecture.md`; refused on arm64, as in Firecracker |
 | Snapshots: loading on another x86-64 host than the one that took them, AMX, shadow stacks, scaling the TSC | built: there is one test machine, and its KVM offers guests neither AMX nor shadow stacks |
+| CPU templates: custom ones through `PUT /cpu-config` and a configuration file, checks of `kvm_capabilities` | verified on x86-64 (AMD) and arm64: a guest sees the same CPUID leaves, model-specific registers or ID registers as under Firecracker |
+| CPU templates: `T2`, `T2S`, `T2CL`, `T2A`, `C3` and `V1N1` | built: they equal Firecracker's, and hosts they are not for are refused, but no processor they are for was at hand. SVE was not either |
+| Snapshots with a CPU template | verified, except for templates that change `vcpu_features` or a model-specific register that snapshots don't hold: those are refused |
+| CPU caches and steal time in arm64 guests | verified, steal time across a snapshot too |
+| Guests that run guests of their own | on Linux the host's `kvm` module decides, as with Firecracker 1.19; snapshots of such a guest are refused on x86-64 |
 | Snapshots with `--nested`, onto huge pages or `SharedMemfd` | missing, refused |
-| PCI, CPU templates, vhost-user, Async I/O engine, GDB | missing |
+| PCI, vhost-user, Async I/O engine, GDB | missing |
 
 ## Checks
 
@@ -49,6 +54,8 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Snapshots on this Mac, and on KVM | `tests/snapshot.sh`, `tests/snapshot.sh kvm` |
 | Snapshots of a busy guest, on KVM next to Firecracker | `tests/live.sh` |
 | Python and Node.js on Ubuntu, on Linux next to Firecracker | `tests/workload/image.sh`, `tests/workload/run.py` |
+| What a guest learns of its processor, on KVM next to Firecracker | `tests/cpu.sh` |
+| The CPU templates with names, next to Firecracker's sources | `tests/templates.sh FIRECRACKER_CHECKOUT` |
 | The README's quickstart, and the terminal, on Linux | `tests/quickstart.sh`, `tests/terminal.sh` |
 | On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/process.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 

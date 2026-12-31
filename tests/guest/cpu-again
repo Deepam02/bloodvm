@@ -1,0 +1,17 @@
+# Snapshots a VM with a CPU template, for tests/cpu.sh, and lets it go on in a new
+# process. Then tries that with a template that snapshots have no place for yet.
+# Sourced after tests/guest/api-client.
+sock=/tmp/again.sock
+begin() { rm -f $sock; bloodvm --api-sock $sock "$@" < /dev/null > /tmp/out 2>&1 & pid=$!; }
+end() { kill $pid; wait $pid 2> /dev/null; cat /tmp/out; }
+# Until the guest has described its processor three times, and has a break.
+three() { n=100; while [ $n -gt 0 ] && [ $(grep -a -c ^stolen /tmp/out) -lt 3 ]; do n=$((n - 1)); usleep 200000; done; }
+save() { req PATCH /vm '{"state": "Paused"}'; req PUT /snapshot/create '{"snapshot_path": "/tmp/state", "mem_file_path": "/tmp/memory"}'; }
+# Keeps every host CPU busy, to take time from the vCPUs.
+rivals=; for n in $(seq $(nproc)); do while :; do :; done & rivals="$rivals $!"; done
+echo "=== first again"; begin --config-file /guest/again.json; three; save; end
+echo "=== second again"; begin; usleep 300000
+req PUT /snapshot/load '{"snapshot_path": "/tmp/state", "mem_backend": {"backend_type": "File", "backend_path": "/tmp/memory"}, "resume_vm": true}'
+three; end
+echo "=== refused again"; begin --config-file /guest/refused.json; sleep 1; save; end
+kill $rivals

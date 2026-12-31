@@ -6,6 +6,9 @@ pub const DRAM_START: u64 = 0x8000_0000
 /// The start of DRAM holds data shared with drivers (VMGenID, VMClock). It is
 /// left out of the memory node because Linux refuses to remap system memory.
 pub const SYSTEM_SIZE: u64 = 0x20_0000
+/// Where KVM tells vCPU `cpu` for how long the host kept it waiting: 64 bytes in
+/// the shared data.
+pub fn steal_time(cpu: u64) -> u64 { DRAM_START + cpu * 64 }
 pub const FDT_MAX_SIZE: u64 = 0x20_0000
 /// The longest kernel command line, final NUL included, on x86-64 too.
 pub const COMMAND_LINE_SIZE: u64 = 2048

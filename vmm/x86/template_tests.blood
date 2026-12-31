@@ -1,0 +1,43 @@
+namespace vmm.x86
+
+priv fn parse(json: str) -> vmm.template.X86 fails { std.json.Bad } { std.json.decode<vmm.template.X86>(json)? }
+
+test "a template changes the bits it names" {
+    let c = Cpuid { leaves: [Leaf { function: 7, index: 0, flags: 0, eax: 0xf0 }, Leaf { function: 7, index: 1, eax: 0xf0 }] }
+    let t = parse("{\"cpuid_modifiers\":[{\"leaf\":\"0x7\",\"subleaf\":\"0x1\",\"flags\":1,\"modifiers\":[{\"register\":\"eax\",\"bitmap\":\"0b0xx11\"}]}]}")?
+    c.reshape(t.cpuid_modifiers)?
+    assert c.leaves[0].eax == 0xf0
+    assert c.leaves[1] == Leaf { function: 7, index: 1, flags: 1, eax: 0xe3 }
+}
+
+test "a template can't add leaves" {
+    let c = Cpuid { leaves: [Leaf { function: 7 }] }
+    let t = parse("{\"cpuid_modifiers\":[{\"leaf\":\"0x7\",\"subleaf\":\"0x2\",\"flags\":1,\"modifiers\":[]}]}")?
+    assert (try c.reshape(t.cpuid_modifiers)) == .Err(NoLeaf { leaf: 7, subleaf: 2 })
+}
+
+test "a template changes neither the vendor nor the caches" {
+    let c = Cpuid { leaves: [Leaf { function: 0, eax: 9, ebx: 5 }, Leaf { function: 0x8000_0006, ecx: 5 }] }
+    let all = "0b${"1".repeat(32)}"
+    let one = "{\"register\":\"eax\",\"bitmap\":\"$all\"},{\"register\":\"ebx\",\"bitmap\":\"$all\"}"
+    let t = parse("{\"cpuid_modifiers\":[{\"leaf\":\"0x0\",\"subleaf\":\"0x0\",\"flags\":0,\"modifiers\":[$one]},{\"leaf\":\"0x80000006\",\"subleaf\":\"0x0\",\"flags\":0,\"modifiers\":[$one]}]}")?
+    c.reshape(t.cpuid_modifiers)?
+    assert c.leaves == [Leaf { function: 0, eax: u32.MAX, ebx: 5 }, Leaf { function: 0x8000_0006, ecx: 5 }]
+}
+
+test "registers change one after the other" {
+    let t = parse("{\"msr_modifiers\":[{\"addr\":\"0x3a\",\"bitmap\":\"1\"},{\"addr\":\"0x3b\",\"bitmap\":\"0\"},{\"addr\":\"0x3a\",\"bitmap\":\"1x\"}]}")?
+    assert msrs_of(t.msr_modifiers) == [0x3a, 0x3b]
+    let msrs: Vec<u64> = [2, 0x3a, 8, 0x3b, 3]
+    change_msrs(mut msrs, t.msr_modifiers)
+    assert msrs == [2, 0x3a, 11, 0x3b, 2]
+}
+
+test "the hosts of a named template" {
+    assert (try model(.T2, .Intel, 0x5_0654)) is .Ok(_)
+    assert (try model(.T2, .Amd, 0x5_0654)) == .Err(Unfit.Vendor)
+    assert (try model(.T2S, .Intel, 0x6_06a6)) == .Err(Unfit.Model)
+    assert (try model(.T2A, .Amd, 0xa0_0f11)) is .Ok(_)
+    assert (try model(.T2A, .Amd, 0xb0_0f21)) == .Err(Unfit.Model)
+    assert leaks_mmio(.C3, 0x5_0654) && !leaks_mmio(.C3, 0x5_0657) && !leaks_mmio(.T2, 0x5_0654)
+}

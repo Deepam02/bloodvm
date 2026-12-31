@@ -21,6 +21,8 @@ pub struct Machine {
     pub seed: [u8; 64]
     /// The guest starts at EL2, where HVC would call the guest itself.
     pub nested: bool = false
+    /// The host's, for the guest's scheduler and programs to go by.
+    pub caches: Vec<vmm.cache.Cache> = []
 }
 
 pub fn describe(m: Machine) -> Vec<u8> {
@@ -39,6 +41,7 @@ pub fn describe(m: Machine) -> Vec<u8> {
                     w.text("compatible", ["arm,arm-v8"])
                     w.text("enable-method", ["psci"])
                     w.words("reg", [(i & 0xf) | (i >> 4 << 8)])
+                    vmm.cache.describe(mut w, m.caches, i, m.cpus)
                 }
             }
         }

@@ -86,17 +86,24 @@ test "a count of registers that isn't theirs is refused" {
 
 priv fn row(words: [u64]) -> Vec<u64> { words.to_vec() }
 
-test "a guest that could run guests is refused" {
+test "a guest that runs guests is refused, one that could isn't" {
+    let idle = sample()
+    idle.cpuid.leaves[1].ecx = 1 << 5
+    idle.cpuid.leaves.push(Leaf { function: 0x8000_0001, ecx: 1 << 2 })
+    assert !refused(idle) && !uses_nesting(idle.encode())
     let intel = sample()
-    intel.cpuid.leaves[1].ecx = 1 << 5
-    assert refused(intel)
+    intel.sregs[31] |= CR4_VMXE
+    assert refused(intel) && uses_nesting(intel.encode())
     let amd = sample()
-    amd.cpuid.leaves.push(Leaf { function: 0x8000_0001, ecx: 1 << 2 })
-    assert refused(amd)
-    // A second leaf of the same number doesn't hide it.
-    let twice = sample()
-    twice.cpuid.leaves.push(Leaf { function: 1, ecx: 1 << 5 })
-    assert refused(twice)
+    amd.sregs[33] |= EFER_SVME
+    assert refused(amd) && uses_nesting(amd.encode())
+    assert !uses_nesting([1, 2, 3])
+}
+
+test "registers of a template that a snapshot would lose" {
+    let t = std.json.decode<vmm.template.X86>("{\"msr_modifiers\":[{\"addr\":\"0x8b\",\"bitmap\":\"1\"}]}")?
+    assert unsaved_msr(t.msr_modifiers) is .None
+    assert unsaved_msr(changes(.T2S).msr_modifiers) == .Some(0x10a)
 }
 
 test "the guest's features decide which registers are saved" {

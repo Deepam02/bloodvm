@@ -1,0 +1,84 @@
+namespace vmm.template
+
+/// What Firecracker 1.19.0 says about `body`, but for the frame of its message.
+priv fn wrong(body: str) -> str {
+    try { let _ = vmm.api.decode<X86>(std.bytes.of_str(body))?; "nothing" } catch {
+        vmm.api.Refused { why, .. } => why.replace("An error occurred when deserializing the json body of a request: ", "")
+    }
+}
+
+priv fn wrong_capability(text: str) -> str { wrong("{\"kvm_capabilities\":[\"$text\"]}") }
+priv fn wrong_bits(text: str) -> str { wrong("{\"msr_modifiers\":[{\"addr\":\"0x10\",\"bitmap\":\"$text\"}]}") }
+
+test "a template survives JSON" {
+    let text = "{\"kvm_capabilities\":[\"1\",\"!2\"],\"cpuid_modifiers\":[{\"leaf\":\"0x7\",\"subleaf\":\"0x0\",\"flags\":1,\"modifiers\":[{\"register\":\"ebx\",\"bitmap\":\"0bxxxxxxxxxxxxxxxxxxxxxxxxxxxxx01x\"}]}],\"msr_modifiers\":[{\"addr\":\"0x10a\",\"bitmap\":\"0b1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx0\"}]}"
+    let t = std.json.decode<X86>(text)?
+    assert t.cpuid_modifiers[0].modifiers[0].bitmap.it == Bits32 { mask: 6, value: 2 }
+    assert t.msr_modifiers[0].bitmap.it == Bits64 { mask: 1 << 63 | 1, value: 1 << 63 }
+    assert std.json.encode(t) == text
+}
+
+test "bits may be separated, and few" {
+    let t = std.json.decode<X86>("{\"msr_modifiers\":[{\"addr\":\"0b11\",\"bitmap\":\"1_0x\"}]}")?
+    assert t.msr_modifiers[0] == MsrChange { addr: Text { it: 3 }, bitmap: Text { it: Bits64 { mask: 6, value: 4 } } }
+    assert (Bits64 { mask: 6, value: 4 }).apply(0xb) == 0xd
+}
+
+test "numbers that are none" {
+    assert wrong_capability("x") == "Failed to parse string [x] as a kvm capability - can not convert to numeric: invalid digit found in string at line 1 column 25."
+    assert wrong_capability("4294967296").contains("number too large to fit in target type")
+    assert wrong_capability("!").contains("[!] as a kvm capability - can not convert to numeric: cannot parse integer from empty string")
+    assert wrong_capability("+").contains("invalid digit")
+    assert wrong_capability("+5") == "nothing"
+    assert wrong("{\"cpuid_modifiers\": [{\"leaf\": \"1\", \"subleaf\": \"0x0\"}]}") == "No supported number system prefix found in value [1]. Make sure to prefix the number with '0x' for hexadecimal numbers or '0b' for binary numbers. at line 1 column 33."
+    assert wrong("{\"msr_modifiers\":[{\"addr\":\"0x\"}]}").starts_with("Failed to parse string [0x] as a number for CPU template - ParseIntError { kind: Empty }")
+    assert wrong("{\"msr_modifiers\":[{\"addr\":\"0x100000000\"}]}").contains("PosOverflow")
+}
+
+test "bits that are none" {
+    assert wrong_bits("0b2").starts_with("Failed to parse string [0b2] as a bitmap - unknown character: 50 at")
+    assert wrong_bits("é").contains("unknown character: 169")
+    assert wrong_bits("x".repeat(65)).contains("] as a bitmap - string is too long")
+    assert wrong_bits("x".repeat(64)) == "nothing"
+}
+
+test "where the reader was when it noticed" {
+    // Past the end of an object or list, or before the next item, but not past a comma in an object.
+    assert wrong("{\"kvm_capabilities\": [\"1\", \"!y\", \"3\"]}").ends_with("column 33.")
+    assert wrong("{\"msr_modifiers\":[{\"addr\":\"1\" ,\"bitmap\":\"1\"}]}").ends_with("column 30.")
+    assert wrong("{\"msr_modifiers\":[{\"addr\":\"1\" }]}").ends_with("column 31.")
+}
+
+test "other shapes" {
+    assert wrong("{\"cpuid_modifiers\":[{\"leaf\":\"0x1\",\"subleaf\":\"0x0\",\"flags\":\"0\"}]}").contains("invalid type: string \"0\", expected u32")
+    assert wrong("{\"msr_modifiers\":{}}") == "invalid type: map, expected a sequence at line 1 column 17."
+    assert wrong("{\"kvm_capabilities\": [1]}") == "invalid type: integer `1`, expected a string at line 1 column 23."
+    assert wrong("{\"cpuid_modifiers\":[{\"leaf\":\"0x1\"}]}").contains("missing field `subleaf`")
+    assert wrong("{\"cpuid_modifiers\":[{\"leaf\":\"0x1\",\"subleaf\":\"0x0\",\"flags\":0,\"modifiers\":[{\"register\":\"EAX\"}]}]}").contains("Invalid CPUID register. Must be one of [eax, ebx, ecx, edx]")
+}
+
+test "capabilities add up in order" {
+    let t = std.json.decode<X86>("{\"kvm_capabilities\":[\"7\",\"7\",\"8\",\"!7\",\"9\",\"!9\",\"9\"]}")?
+    assert (Template.X86 { it: t }).needs_of() == [8, 9]
+}
+
+test "changes of arm64 registers must fit" {
+    let one = "0x6030000000138012"
+    assert register_bits(0x6030_0000_0013_8012) == 64
+    let t = std.json.decode<Arm64>("{\"reg_modifiers\":[{\"addr\":\"$one\",\"bitmap\":\"0b1xx\"}]}")?
+    assert t.check() == ""
+    t = std.json.decode<Arm64>("{\"reg_modifiers\":[{\"addr\":\"$one\",\"bitmap\":\"0b1${"x".repeat(64)}\"}]}")?
+    assert t.check() == "Invalid size of bitmap for register $one, should be <= 64 bits"
+    t = std.json.decode<Arm64>("{\"reg_modifiers\":[{\"addr\":\"0x6050000000000000\",\"bitmap\":\"1\"}]}")?
+    assert t.check().starts_with("Invalid aarch64 register address: 0x6050000000000000 - Only")
+}
+
+test "a configuration file has a template or names one" {
+    assert std.json.decode<Template>("\"/a.json\"")? == .Path { path: "/a.json" }
+    let no = "data did not match any variant of untagged enum CustomCpuTemplateOrPath"
+    let wrong: [(str, u64); 3] = [("5", 1), ("{\"nothing\": 1}", 14), ("{\"kvm_capabilities\": [5]}", 25)]
+    for (body, at) in wrong {
+        let bad: Option<std.json.Bad> = try { let _ = std.json.decode<Template>(body)?; .None } catch { std.json.Bad { at, field, expected, found } => .Some(std.json.Bad { at, field, expected, found }) }
+        assert bad is .Some(b) && b.expected == "$SAID$no" && b.at == at
+    }
+}

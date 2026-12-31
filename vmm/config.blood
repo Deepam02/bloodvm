@@ -7,7 +7,7 @@ pub struct Config {
     pub balloon: Option<vmm.balloon.Config> = .None
     pub drives: Vec<Drive>
     @std.Json(rename: "boot-source") pub boot_source: Option<BootSource> = .None
-    @std.Json(rename: "cpu-config") pub cpu_config: Option<std.json.Value> = .None
+    @std.Json(rename: "cpu-config") pub cpu_config: Option<vmm.template.Template> = .None
     pub logger: Option<Logger> = .None
     @std.Json(rename: "machine-config") pub machine: Machine = Machine {}
     pub metrics: Option<Metrics> = .None
@@ -70,6 +70,7 @@ pub struct Machine {
     pub vcpu_count: u16 = 1
     pub mem_size_mib: u64 = 128
     pub smt: bool = false
+    @std.Json(omit_empty) pub cpu_template: Option<vmm.template.Static> = .None
     pub track_dirty_pages: bool = false
     pub huge_pages: HugePages = .None
     pub pcie_hotplug_ports: u8 = 0
@@ -88,7 +89,7 @@ pub struct MachineUpdate {
     pub vcpu_count: Option<u16> = .None
     pub mem_size_mib: Option<u64> = .None
     pub smt: Option<bool> = .None
-    pub cpu_template: Option<str> = .None
+    pub cpu_template: Option<vmm.template.Static> = .None
     pub track_dirty_pages: Option<bool> = .None
     pub huge_pages: Option<HugePages> = .None
     pub pcie_hotplug_ports: Option<u8> = .None
@@ -153,6 +154,7 @@ pub fn Machine.update(m: Machine, u: MachineUpdate) -> Machine fails { vmm.api.R
         vcpu_count: u.vcpu_count ?? m.vcpu_count
         mem_size_mib: u.mem_size_mib ?? m.mem_size_mib
         smt: u.smt ?? m.smt
+        cpu_template: match u.cpu_template { .Some(.None) => .None, .Some(name) => .Some(name), .None => m.cpu_template }
         track_dirty_pages: u.track_dirty_pages ?? m.track_dirty_pages
         huge_pages: u.huge_pages ?? m.huge_pages
         pcie_hotplug_ports: u.pcie_hotplug_ports ?? m.pcie_hotplug_ports
@@ -171,7 +173,6 @@ pub fn Machine.update(m: Machine, u: MachineUpdate) -> Machine fails { vmm.api.R
         ""
     }
     if !why.is_empty() { fail vmm.api.Refused { why: "Machine config error: $why" } }
-    if u.cpu_template is .Some(name) && name != "None" { fail vmm.api.not_built("cpu_template") }
     new
 }
 
@@ -208,11 +209,13 @@ pub fn Config.set_drive(mut c: Config, move d: Drive) fails { vmm.api.Refused } 
     }
 }
 
-/// The answer to `GET /vm/config`. Firecracker never reports the logger and metrics.
+/// The answer to `GET /vm/config`. Firecracker never reports the logger, the metrics
+/// and a custom CPU template.
 pub fn Config.describe(c: Config) -> str {
     let shown = c.clone()
     shown.boot_source = .Some(match c.boot_source { .Some(b) => b.clone(), .None => BootSource { kernel_image_path: "" } })
     shown.logger = .None
     shown.metrics = .None
+    shown.cpu_config = .None
     std.json.encode(shown)
 }

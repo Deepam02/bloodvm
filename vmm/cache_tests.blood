@@ -1,0 +1,65 @@
+namespace vmm.cache
+
+priv fn sample() -> Vec<Cache> {
+    [Cache { level: 1, kind: .Data, size: 0x1_0000, line: 64, sets: 256 }, Cache { level: 1, kind: .Instruction, size: 0x1_0000, line: 64, sets: 256 },
+        Cache { level: 2, kind: .Unified, size: 0x10_0000, line: 64, sets: 2048 }, Cache { level: 3, kind: .Unified, sharers: 2 }]
+}
+
+test "caches are read from Linux's text" {
+    assert read(["2\n", "Unified\n", "1024K\n", "64\n", "2048\n", "ff,00000001\n"]) == .Some(Cache { level: 2, kind: .Unified, size: 1 << 20, line: 64, sets: 2048, sharers: 9 })
+    assert read(["3", "Unified", "32M", "", "", ""]) == .Some(Cache { level: 3, kind: .Unified, size: 32 << 20 })
+    // Nothing that can't be a cache, and no nonsense about one.
+    assert read(["", "", "", "", "", ""]) is .None
+    assert read(["0", "Data", "", "", "", ""]) is .None
+    assert read(["8", "Data", "", "", "", ""]) is .None
+    assert read(["1", "Trace", "", "", "", ""]) is .None
+    assert read(["1", "Data", "9999999M", "x", "-1", "0"]) == .Some(Cache { level: 1, kind: .Data })
+}
+
+test "the cache level register follows the caches" {
+    assert clidr(sample()) == 0x300_0123
+    assert clidr([Cache { level: 1, kind: .Data }]) == 0x100_0002
+    // Without a first level there is no telling.
+    assert clidr([Cache { level: 2, kind: .Unified }]) == 0
+    assert clidr([]) == 0
+}
+
+test "only newer kernels keep the register" {
+    for old in ["", "6", "5.15.0-91-generic", "6.1.102", "6.9.12"] { assert !keeps_clidr(old) }
+    for new in ["6.10.0", "6.12.3-lts", "7.0.0-44-generic"] { assert keeps_clidr(new) }
+}
+
+test "the first of the vCPUs that share a cache describes it" {
+    let made = vmm.fdt.Writer.new()
+    let wanted = vmm.fdt.Writer.new()
+    for cpu in 0..2 {
+        made.node("cpu") { mut w => describe(mut w, sample(), cpu, 2) }
+        wanted.node("cpu") { mut w =>
+            for kind in ["d", "i"] {
+                w.cells("$kind-cache-size", [0x1_0000])
+                w.cells("$kind-cache-line-size", [64])
+                w.cells("$kind-cache-sets", [256])
+            }
+            w.cells("next-level-cache", [4000 - cpu.to_u32()])
+            w.node("l2-$cpu-cache") { mut w =>
+                w.cells("phandle", [4000 - cpu.to_u32()])
+                w.text("compatible", ["cache"])
+                w.cells("cache-level", [2])
+                w.cells("cache-size", [0x10_0000])
+                w.cells("cache-line-size", [64])
+                w.cells("cache-sets", [2048])
+                w.empty("cache-unified")
+                w.cells("next-level-cache", [3998])
+            }
+            if cpu == 0 {
+                w.node("l3-0-cache") { mut w =>
+                    w.cells("phandle", [3998])
+                    w.text("compatible", ["cache"])
+                    w.cells("cache-level", [3])
+                    w.empty("cache-unified")
+                }
+            }
+        }
+    }
+    assert made.finish() == wanted.finish()
+}

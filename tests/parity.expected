@@ -13,10 +13,6 @@ firecracker {"fault_message":"An error occurred when deserializing the json body
 >>> PUT /machine-config {"vcpu_count": 2, "mem_size_mib": 256, "huge_pages": "3M"}
 bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: unknown variant `3M` at line 1 column 57."}
 firecracker {"fault_message":"An error occurred when deserializing the json body of a request: unknown variant `3M`, expected one of `None`, `Transparent`, `2M` at line 1 column 57."}
->>> PUT /machine-config {"vcpu_count": 2, "mem_size_mib": 256, "cpu_template": "T2"}
-bloodvm     Deprecation: true
-bloodvm     {"fault_message":"BloodVM does not support cpu_template yet."}
-firecracker {"fault_message":"An error occurred when deserializing the json body of a request: unknown variant `T2`, expected `V1N1` or `None` at line 1 column 59."}
 >>> PUT /boot-source {"kernel_image_path": "/guest/Image", "extra": 1}
 bloodvm     {"fault_message":"An error occurred when deserializing the json body of a request: unknown field `extra` at line 1 column 45."}
 firecracker {"fault_message":"An error occurred when deserializing the json body of a request: unknown field `extra`, expected one of `kernel_image_path`, `initrd_path`, `boot_args` at line 1 column 45."}
@@ -50,12 +46,6 @@ firecracker {"fault_message":"An error occurred when deserializing the json body
 >>> PUT /actions {"action_type": "InstanceStart"}
 bloodvm     {"fault_message":"Start microvm error: the kernel is neither an x86-64 ELF file nor a bzImage"}
 firecracker {"fault_message":"Start microvm error: System configuration error: Cannot load kernel due to invalid memory configuration or invalid kernel image: Kernel Loader: failed to load bzImage kernel image: Kernel Loader: Invalid bzImage"}
->>> PUT /machine-config {"vcpu_count": 2, "mem_size_mib": 256, "cpu_template": "T2"}
-bloodvm     HTTP/1.1 400 
-bloodvm     Content-Type: application/json
-bloodvm     
-bloodvm     {"fault_message":"BloodVM does not support cpu_template yet."}
-firecracker HTTP/1.1 204 
 >>> PUT /actions {"action_type": "InstanceStart"}
 bloodvm     {"fault_message":"Start microvm error: the kernel command line contains a NUL"}
 firecracker {"fault_message":"Start microvm error: Could not attach device: Cmdline error"}

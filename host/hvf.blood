@@ -95,7 +95,8 @@ pub layer host.Hypervisor.Hvf: host.Hypervisor needs { HvfSys, host.RamSys } {
         create(config.ram, config.nested)?
         host.Vm { nested: config.nested }
     }
-    fn create_cpu(_vm: host.Vm, index: u64) -> host.Cpu fails { host.Error } { open_cpu(index)? }
+    fn has_capability(_vm: host.Vm, _number: u32) -> bool { false }
+    fn create_cpu(_vm: host.Vm, index: u64, _template: Option<vmm.template.Template>) -> host.Cpu fails { host.Error, host.BadTemplate } { open_cpu(index)? }
     fn close_cpu(cpu: host.Cpu) -> () { let _ = HvfSys.hv_vcpu_destroy(cpu.id) }
     fn forget(_vm: host.Vm, _who: host.Kick) -> () {}
     fn close_vm(_vm: host.Vm) -> () { let _ = HvfSys.hv_vm_destroy() }

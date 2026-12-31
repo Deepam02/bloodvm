@@ -43,7 +43,7 @@ source="\"drives\": [], \"boot-source\": {\"kernel_image_path\": \"$PWD/.assets/
 check file-needs-cpus refused "{$source, \"machine-config\": {\"mem_size_mib\": 128}}" 'missing field `vcpu_count`'
 check file-needs-memory refused "{$source, \"machine-config\": {\"vcpu_count\": 1}}" 'missing field `mem_size_mib`'
 check file-unknown-field refused "{$source, \"machine-config\": {\"vcpu_count\": 1, \"mem_size_mib\": 128, \"cpus\": 2}}" 'unknown field `cpus`'
-check file-cpu-template refused "{$source, \"machine-config\": {\"vcpu_count\": 1, \"mem_size_mib\": 128, \"cpu_template\": \"V1N1\"}}" cpu_template
+check file-cpu-template refused "{$source, \"machine-config\": {\"vcpu_count\": 1, \"mem_size_mib\": 128, \"cpu_template\": \"V1N1\"}}" 'CPU templates need a Linux host'
 many=$(for i in $(seq 94); do printf '{"drive_id": "d%d", "is_root_device": false, "is_read_only": true, "path_on_host": "%s"},' $i "$work/small.img"; done)
 check too-many-devices refused "{\"drives\": [${many%,}], ${source#*, }}" 'Failed to allocate requested resource'
 check machine is 204 PUT /machine-config '{"vcpu_count": 4, "mem_size_mib": 256}'

@@ -1,0 +1,25 @@
+/// What Linux tells of the host's CPU caches.
+namespace host
+
+const CACHES: str = "/sys/devices/system/cpu/cpu0/cache"
+/// Where `struct utsname` has the kernel's release, after two names of 65 bytes.
+const RELEASE_AT: u64 = 130
+
+/// The caches of the first CPU. A jail has a copy of these files.
+pub fn read_caches() -> Vec<vmm.cache.Cache> needs { std.sys.Fs } {
+    let out: Vec<vmm.cache.Cache> = []
+    for index in 0..8 {
+        let texts = [(try std.sys.Fs.read_text("$CACHES/index$index/$name")).ok() ?? "" for name in vmm.cache.FILES]
+        let .Some(cache) = vmm.cache.read(texts) else { return out }
+        out.push(cache)
+    }
+    out
+}
+
+/// The release of the running Linux kernel, such as 6.12.3.
+pub fn kernel_release() -> str needs { std.os.UnameSys } {
+    let name = std.os.UtsName { bytes: [0; 1536] }
+    if std.os.UnameSys.uname(mut name) != 0 { return "" }
+    let end = std.bytes.find_byte(name.bytes, RELEASE_AT, RELEASE_AT + 65, 0)
+    (try std.text.from_utf8_slice(name.bytes[RELEASE_AT..end])).ok() ?? ""
+}

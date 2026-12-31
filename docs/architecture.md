@@ -63,6 +63,12 @@ A list costs memory: every clone gets a private copy of all the written pages, u
 
 The list is untrusted and only advice. `vmm/working_set.blood` bounds its size and keeps every run inside guest memory; a list that fails this is ignored with a warning. A wrong one costs up to the guest's whole memory and the time to copy it, but the contents are the file's either way. It has no effect with a `Uffd` backend, whose memory can't be recorded either, and makes no huge pages where the restore of holes doesn't.
 
+**A CPU template changes what KVM offers, before the monitor adds its own.** On x86-64 the changes go into KVM's CPUID table (`vmm/x86/template.blood`), then the usual adjustments follow, so a template can't break the topology or the APIC IDs. On arm64 they go to the registers of a new vCPU. The templates with names are short tables of our own (`vmm/x86/models.blood`), which `tests/templates.sh` compares with Firecracker's by their effect. A snapshot holds the result, so a restore applies no template. That is also why a template that changes a register snapshots don't hold can't be saved: the restored guest would silently get the host's value back.
+
+**Nested virtualization isn't hidden.** An x86-64 guest sees VMX or SVM if the host's `kvm_intel` or `kvm_amd` module has `nested` on, as with Firecracker 1.19. The price: guests can then reach KVM's code for nested guests, which has had its share of bugs. Turn `nested` off on hosts that don't need it, or hide the feature with a template.
+
+**Steal time has a fixed place.** On arm64 KVM writes each vCPU's to the start of the memory that drivers share, `vmm.layout.steal_time`, which guests never use for anything else. So a snapshot needn't say where it is, and an older one simply goes on without.
+
 **An empty VM is ready while the API waits.** The first VM on a host makes KVM take over every CPU, which takes time. `create_blank` does that before a start or load asks for it. The price: every waiting monitor holds one empty VM.
 
 **Orders, then a kick.** Each vCPU thread has an inbox. To interrupt a vCPU, put an order there and kick it. An order is never missed and a stray kick does nothing.

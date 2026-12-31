@@ -61,7 +61,7 @@ priv fn push_some(mut w: std.bytes.Writer, words: [u64]) {
 pub fn CpuState.decode(saved: [u8]) -> CpuState fails { vmm.snapshot.Bad } {
     let r = std.bytes.Reader.new(saved)
     let .Some(s) = read_cpu(mut r) else { fail .Contents }
-    if !r.is_empty() || s.cpuid.has_nesting() { fail .Contents }
+    if !r.is_empty() || uses_nesting(saved) { fail .Contents }
     if s.msrs.len() % 2 == 0 || s.msrs.len() / 2 != s.msrs[0] { fail .Contents }
     // KVM trusts the monitor with registers that it keeps from the guest.
     for i in 0..s.msrs[0] { if !is_saved_msr(s.msrs[1 + 2 * i]) { fail .Contents } }
@@ -162,6 +162,9 @@ const SAVED_MSRS: [(u64, u64, Because); 31] = [
 /// Whether any vCPU's state may have register `index`.
 priv fn is_saved_msr(index: u64) -> bool { SAVED_MSRS.any { m => index >= m.0 && index <= m.1 } }
 
+/// A register that a template changes and that a snapshot would lose, if any.
+pub fn unsaved_msr(changes: [vmm.template.MsrChange]) -> Option<u64> { msrs_of(changes).find { index => !is_saved_msr(index) } }
+
 /// The registers to save for a vCPU with the features `c`, on a host whose KVM
 /// lists `listed`.
 pub fn msrs_to_save(listed: [u32], c: Cpuid) -> Vec<u64> {
@@ -189,10 +192,18 @@ priv fn Cpuid.gives(c: Cpuid, why: Because) -> bool {
 
 pub fn Cpuid.has_shadow_stack(c: Cpuid) -> bool { c.features(7).ecx >> 7 & 1 != 0 }
 
-/// Whether the guest may run guests of its own. BloodVM never lets it, and
-/// doesn't save the state of those.
-priv fn Cpuid.has_nesting(c: Cpuid) -> bool {
-    c.leaves.any { l => l.function == 1 && l.ecx >> 5 & 1 != 0 || l.function == 0x8000_0001 && l.ecx >> 2 & 1 != 0 }
+// Where `encode` puts CR4 and EFER, in words: three words and the general
+// registers come first.
+const CR4_AT: u64 = 3 + REGS_WORDS + 31
+const EFER_AT: u64 = 3 + REGS_WORDS + 33
+const CR4_VMXE: u64 = 1 << 13
+const EFER_SVME: u64 = 1 << 12
+
+/// Whether the guest has switched on what it runs guests of its own with. The
+/// state of those isn't saved.
+pub fn uses_nesting(saved: [u8]) -> bool {
+    if saved.len() < (EFER_AT + 1) * 8 { return false }
+    std.bytes.load_u64_le(saved, CR4_AT * 8) & CR4_VMXE != 0 || std.bytes.load_u64_le(saved, EFER_AT * 8) & EFER_SVME != 0
 }
 
 /// The leaf `function`, or one without any features.

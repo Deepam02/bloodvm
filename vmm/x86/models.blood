@@ -1,0 +1,156 @@
+/// The processors that `cpu_template` can name, as changes to newer ones: what
+/// the older processor lacks is hidden. The bits are those of the vendors' manuals;
+/// `tests/templates.sh` compares the result with Firecracker's templates.
+namespace vmm.x86
+
+@derive(Copy)
+priv struct Row {
+    leaf: u32
+    subleaf: u32 = 0
+    register: vmm.template.CpuidRegister
+    /// Bits that go out, and that go on.
+    hide: u32
+    show: u32 = 0
+}
+
+// Family, model and stepping of the hosts a template fits, as in leaf 1.
+const SKYLAKE: u32 = 0x5_0654
+const CASCADE_LAKE: u32 = 0x5_0657
+const ICE_LAKE: u32 = 0x6_06a6
+const MILAN: u32 = 0xa0_0f11
+/// Leaves out the processor type and the reserved bits.
+const SIGNATURE_MASK: u32 = 0xfff_0fff
+/// A template sets the type as well.
+const VERSION_MASK: u32 = 0xfff_3fff
+const HASWELL: u32 = 0x3_06f2
+const IVY_BRIDGE: u32 = 0x3_06e4
+
+/// Every processor with these has them, but a template says so.
+const MACHINE_CHECKS_AND_MTRRS: u32 = 1 << 7 | 1 << 12
+
+/// What T2, the processor of AWS's instances of that name, lacks.
+const HASWELL_ROWS: [Row; 10] = [
+    // Debug store (2, 4), MONITOR, VMX, SMX, SpeedStep, thermal monitor, L1
+    // context, silicon debug, xTPR, performance capabilities, direct cache access.
+    Row { leaf: 1, register: .Ecx, hide: 0x1fc | 1 << 10 | 1 << 11 | 1 << 14 | 1 << 15 | 1 << 18 }
+    // Serial number, debug store, ACPI, self snoop, thermal monitor, IA-64, PBE.
+    Row { leaf: 1, register: .Edx, hide: 1 << 18 | 1 << 21 | 1 << 22 | 1 << 27 | 1 << 29 | 1 << 30 | 1 << 31, show: MACHINE_CHECKS_AND_MTRRS }
+    // SGX, HLE, RTM, cache monitoring (12) and allocation (15), MPX, RDSEED, ADX,
+    // PCOMMIT, CLFLUSHOPT, CLWB, trace, SHA, and AVX-512 in all its parts. But
+    // fast string moves (9).
+    Row { leaf: 7, register: .Ebx, hide: 1 << 2 | 1 << 4 | 1 << 11 | 1 << 12 | 1 << 14 | 1 << 15 | 0xf << 16 | 0x7ff << 21, show: 1 << 9 }
+    // VBMI (1, 6), UMIP, protection keys (3, 4), GFNI, VAES, VPCLMULQDQ, VNNI,
+    // BITALG, VPOPCNTDQ, 57-bit addresses, RDPID, SGX launch control.
+    Row { leaf: 7, register: .Ecx, hide: 0x1e | 1 << 6 | 0x1f << 8 | 1 << 14 | 1 << 16 | 1 << 22 | 1 << 30 }
+    // AVX-512's 4VNNIW, 4FMAPS and VP2INTERSECT, and short string moves (4).
+    Row { leaf: 7, register: .Edx, hide: 1 << 2 | 1 << 3 | 1 << 4 | 1 << 8 }
+    // The states of MPX, AVX-512 and protection keys.
+    Row { leaf: 0xd, register: .Eax, hide: 0x1f << 3 | 1 << 9 }
+    // XSAVEC, XGETBV of ECX 1, XSAVES.
+    Row { leaf: 0xd, subleaf: 1, register: .Eax, hide: 0xe }
+    // PREFETCHW, MWAITX.
+    Row { leaf: 0x8000_0001, register: .Ecx, hide: 1 << 8 | 1 << 29 }
+    // 1 GiB pages.
+    Row { leaf: 0x8000_0001, register: .Edx, hide: 1 << 26 }
+    // WBNOINVD.
+    Row { leaf: 0x8000_0008, register: .Ebx, hide: 1 << 9 }
+]
+
+/// What C3 lacks: as T2, but the processor is a generation older.
+const IVY_BRIDGE_ROWS: [Row; 9] = [
+    // FMA and MOVBE, too. VMX, SMX and SpeedStep's neighbours differ from T2.
+    Row { leaf: 1, register: .Ecx, hide: 0x13c | 1 << 10 | 1 << 11 | 1 << 12 | 1 << 14 | 1 << 15 | 1 << 22 }
+    Row { leaf: 1, register: .Edx, hide: 1 << 18 | 1 << 21 | 1 << 22 | 1 << 27 | 1 << 29 | 1 << 31, show: MACHINE_CHECKS_AND_MTRRS }
+    // BMI1 (3), AVX2 (5), BMI2 (8) and INVPCID (10), too.
+    Row { leaf: 7, register: .Ebx, hide: 0x3c | 1 << 8 | 1 << 10 | 1 << 11 | 1 << 12 | 1 << 14 | 1 << 15 | 0xf << 16 | 1 << 21 | 0x1ff << 23 }
+    Row { leaf: 7, register: .Ecx, hide: 0x1e | 1 << 11 | 1 << 14 | 1 << 16 | 1 << 22 | 1 << 30 }
+    Row { leaf: 7, register: .Edx, hide: 1 << 2 | 1 << 3 }
+    Row { leaf: 0xd, register: .Eax, hide: 0x1f << 3 | 1 << 9 }
+    Row { leaf: 0xd, subleaf: 1, register: .Eax, hide: 0xe }
+    // LZCNT, PREFETCHW.
+    Row { leaf: 0x8000_0001, register: .Ecx, hide: 1 << 5 | 1 << 8 }
+    Row { leaf: 0x8000_0001, register: .Edx, hide: 1 << 26 }
+]
+
+/// T2CL and T2A should look the same, one on Intel and one on AMD. So T2CL also hides
+/// the bits where AMD has SSE4A, MISALIGNSSE, and MMX and FXSR once more.
+const T2CL_ROWS: [Row; 2] = [
+    Row { leaf: 0x8000_0001, register: .Ecx, hide: 1 << 6 | 1 << 7 }
+    Row { leaf: 0x8000_0001, register: .Edx, hide: 0xf << 22 }
+]
+
+const T2A_ROWS: [Row; 4] = [
+    // SVM, SSE4A, MISALIGNSSE.
+    Row { leaf: 0x8000_0001, register: .Ecx, hide: 1 << 2 | 1 << 6 | 1 << 7 }
+    // MMX extensions, fast FXSR.
+    Row { leaf: 0x8000_0001, register: .Edx, hide: 1 << 22 | 1 << 25 }
+    // CLZERO. But always saving x87 error pointers.
+    Row { leaf: 0x8000_0008, register: .Ebx, hide: 1 << 0, show: 1 << 2 }
+    // IBRS is preferred (18) and protects its own mode (19); no segment limits in
+    // long mode (20).
+    Row { leaf: 0x8000_0008, register: .Ebx, hide: 0, show: 7 << 18 }
+]
+
+const ARCH_CAPABILITIES: u32 = 0x10a
+/// The weaknesses that Skylake and Cascade Lake share, so that a guest which moves
+/// between them guards against both: return stack underflows (2, 19), no flushes by
+/// the hypervisor (3), no machine check on page size changes (6), package and energy
+/// controls (10, 11), VERW clears fill buffers (17), GDS and RFDS settled (26, 27).
+const T2S_CAPABILITIES: u64 = 1 << 2 | 1 << 3 | 1 << 6 | 1 << 10 | 1 << 11 | 1 << 17 | 1 << 19 | 1 << 26 | 1 << 27
+/// What a T2CL guest may see of the host's: the rest are controls that it can't use.
+const T2CL_CAPABILITIES: u64 = 0x1ff | 7 << 13 | 1 << 17 | 1 << 19 | 1 << 24 | 7 << 26
+
+/// Why this host can't have a template.
+@derive(Copy, Eq, Show)
+pub enum Unfit { Vendor, Model }
+
+/// The changes that make a processor of `vendor`, whose leaf 1 has `version` in EAX,
+/// look like `name`.
+pub fn model(name: vmm.template.Static, vendor: Vendor, version: u32) -> vmm.template.X86 fails { Unfit } {
+    let hosts: Vec<u32> = match name {
+        .C3 | .T2 => [SKYLAKE, CASCADE_LAKE, ICE_LAKE]
+        .T2S => [SKYLAKE, CASCADE_LAKE]
+        .T2CL => [CASCADE_LAKE, ICE_LAKE]
+        .T2A => [MILAN]
+        .V1N1 | .None => []
+    }
+    if vendor != (if name == .T2A { Vendor.Amd } else { .Intel }) { fail .Vendor }
+    if !hosts.contains(version & SIGNATURE_MASK) { fail .Model }
+    changes(name)
+}
+
+/// Whether guests with the template C3 don't guard against stale MMIO data here.
+pub fn leaks_mmio(name: vmm.template.Static, version: u32) -> bool { name == .C3 && version & SIGNATURE_MASK == SKYLAKE }
+
+/// The changes themselves, whatever the host.
+pub fn changes(name: vmm.template.Static) -> vmm.template.X86 {
+    let version = if name == .C3 { IVY_BRIDGE } else { HASWELL }
+    let rows: Vec<Row> = if name == .C3 { IVY_BRIDGE_ROWS.to_vec() } else { HASWELL_ROWS.to_vec() }
+    if name == .T2CL { rows.append_copy(T2CL_ROWS.to_vec()) }
+    if name == .T2A { rows.append_copy(T2A_ROWS.to_vec()) }
+    let out = vmm.template.X86 { cpuid_modifiers: [change(Row { leaf: 1, register: .Eax, hide: VERSION_MASK, show: version })] }
+    for r in rows { out.cpuid_modifiers.push(change(r)) }
+    match name {
+        .T2S => out.msr_modifiers.push(capabilities(u64.MAX, T2S_CAPABILITIES))
+        .T2CL => out.msr_modifiers.push(capabilities(~T2CL_CAPABILITIES, 0))
+        _ => {}
+    }
+    out
+}
+
+priv fn change(r: Row) -> vmm.template.LeafChange {
+    vmm.template.LeafChange {
+        leaf: vmm.template.Text { it: r.leaf }
+        subleaf: vmm.template.Text { it: r.subleaf }
+        // These two answer by subleaf.
+        flags: if r.leaf == 7 || r.leaf == 0xd { INDEXED } else { 0 }
+        modifiers: [vmm.template.CpuidChange {
+            register: vmm.template.Text { it: r.register }
+            bitmap: vmm.template.Text { it: vmm.template.Bits32 { mask: r.hide | r.show, value: r.show } }
+        }]
+    }
+}
+
+priv fn capabilities(mask: u64, value: u64) -> vmm.template.MsrChange {
+    vmm.template.MsrChange { addr: vmm.template.Text { it: ARCH_CAPABILITIES }, bitmap: vmm.template.Text { it: vmm.template.Bits64 { mask, value } } }
+}

@@ -7,7 +7,7 @@ pub enum BootError { BadConfig { why: str } }
 const DEFAULT_BOOT_ARGS: str = "reboot=k panic=1 nomodule swiotlb=noforce console=ttyS0"
 
 /// Every service a running VM needs from the process.
-pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock, host.ClockSys, host.RamSys, host.IoSys, host.PipeSys, host.TerminalSys, host.TapSys, host.SocketHost, std.os.Libc, host.seccomp.SeccompSys, host.Hypervisor }
+pub bundle Host = { std.sys.Stdio, std.sys.Fs, std.sys.Threads, std.sys.Random, std.sys.Clock, host.ClockSys, host.RamSys, host.IoSys, host.PipeSys, host.TerminalSys, host.TapSys, host.SocketHost, std.os.Libc, std.os.UnameSys, host.seccomp.SeccompSys, host.Hypervisor }
 
 /// Where this host's guests find their devices and RAM.
 priv fn host_places() -> vmm.Places { if std.os.host_cpu() is .X86_64 { vmm.Places.x86() } else { vmm.Places.arm64() } }
@@ -37,6 +37,8 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let .Some(boot) = c.boot_source else { fail BootError.BadConfig { why: "Cannot start microvm without kernel configuration." } }
     let ram_size = c.machine.mem_size_mib << 20
     let x86 = std.os.host_cpu() is .X86_64
+    // KVM's own setting decides there, and Firecracker has no option either.
+    if nested && !(std.os.target() is .MacOs) { fail BootError.BadConfig { why: "--nested is for macOS: on Linux, the host's kvm module decides whether guests can run guests" } }
     let pages = c.machine.huge_pages
     if pages != .None && std.os.target() is .MacOs { fail BootError.BadConfig { why: "huge_pages need a Linux host" } }
     let all_ram = map_ram(ram_size, pages, c.machine.track_dirty_pages)?
@@ -98,6 +100,9 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let panel = host.Panel.none()
     defer panel.close()
     defer host.Hypervisor.close_vm(vm)
+    let template = control.choose_template(vm)?
+    let caches = if x86 { [] } else { host.read_caches() }
+    if vmm.cache.keeps_clidr(host.kernel_release()) { vm.cache_levels = vmm.cache.clidr(caches) }
     extras.show(vm)?
     let memory = extras.with(all_ram)
     board.connect_doorbells(vm)?
@@ -112,13 +117,14 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
                 describe_x86(vmm.x86.Machine { cpus, ram_size, command_line: args, initrd, devices }, k)?
             }
             .None => {
-                vmm.Ram.write(fdt_at, vmm.fdt.describe(vmm.fdt.Machine { cpus, ram_size, bootargs: args, initrd, virtio: board.slots.len().to_u32(), seed, nested }))?
+                vmm.Ram.write(fdt_at, vmm.fdt.describe(vmm.fdt.Machine { cpus, ram_size, bootargs: args, initrd, virtio: board.slots.len().to_u32(), seed, nested, caches }))?
                 vmm.generation.publish(generation, vmm.generation.SYSTEM_END)?
                 fdt_at
             }
         }
         for slot in board.slots { board.show(slot) }
-        let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu)?
+        let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu, move template)?
+        for lack in crew.lacks { control.warn(lack) }
         defer crew.dismiss()
         control.debug("event_end: build microvm for boot")
         if !control.is_wanted() {

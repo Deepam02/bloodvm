@@ -26,7 +26,7 @@ priv fn unprepared(why: str) -> vmm.api.Refused { vmm.api.Refused { why: "Prepar
 fn Control.prepare(mut c: Control, i: u64, p: vmm.api.PrepareSnapshot, board: Board, crew: Crew) needs { ControlHost, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } fails { vmm.api.Refused } {
     if c.preparing is .Some(_) { fail unprepared("another snapshot is being prepared") }
     if !crew.vm.track_dirty { fail unprepared("this needs a microVM on Linux with track_dirty_pages") }
-    if crew.vm.nested { fail vmm.api.not_built("snapshots of a microVM started with --nested") }
+    check_savable(c.config, crew)?
     let size: u64 = 0
     for r in crew.ram.regions { size += r.size }
     let (file, empty) = match move (try memory_file(p.mem_file_path, size)) {

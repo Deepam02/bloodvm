@@ -15,7 +15,6 @@ const KVM_SET_FPU: u64 = 0x41a0_ae8d
 const KVM_GET_LAPIC: u64 = 0x8400_ae8e
 const KVM_SET_LAPIC: u64 = 0x4400_ae8f
 const KVM_SET_CPUID2: u64 = 0x4008_ae90
-const KVM_ENABLE_CAP: u64 = 0x4068_aea3
 const KVM_X86_SET_MSR_FILTER: u64 = 0x4188_aec6
 
 const CAP_EXCEPTION_PAYLOAD: u64 = 164
@@ -51,10 +50,11 @@ pub layer host.Hypervisor.KvmX86: host.Hypervisor needs { KvmSys, ArchSys, host.
         equip(mut vm)?
         vm
     }
-    fn create_cpu(vm: host.Vm, index: u64) -> host.Cpu fails { host.Error } {
+    fn has_capability(vm: host.Vm, number: u32) -> bool { has_capability(vm, number) }
+    fn create_cpu(vm: host.Vm, index: u64, template: Option<vmm.template.Template>) -> host.Cpu fails { host.Error, host.BadTemplate } {
         let cpu = open_cpu(vm, index)?
         errdefer drop_cpu(vm, cpu)
-        prepare_cpu(vm, cpu)?
+        prepare_cpu(vm, cpu, match template { .Some(.X86 { it }) => it.clone(), _ => vmm.template.X86 {} })?
         cpu
     }
     fn close_cpu(cpu: host.Cpu) -> () { let _ = KvmSys.close(cpu.id.to_i32()) }
@@ -113,7 +113,9 @@ priv fn equip(mut vm: host.Vm) needs { KvmSys, host.RamSys } fails { host.Error 
     if on(.CreateVm, try KvmSys.ioctl(vm.fd, KVM_CHECK_EXTENSION, CAP_PMU_CAPABILITY))?.to_u64() & PMU_CAP_DISABLE != 0 {
         enable(vm, CAP_PMU_CAPABILITY, PMU_CAP_DISABLE)?
     }
-    vm.vendor = .Some(supported_cpuid(vm)?.vendor() catch { _ => fail host.Error { op: .SetCpuid, code: 0 } })
+    let cpuid = supported_cpuid(vm)?
+    vm.vendor = .Some(cpuid.vendor() catch { _ => fail host.Error { op: .SetCpuid, code: 0 } })
+    vm.version = cpuid.version()
     if vm.vendor == .Some(.Amd) { hide_amd_counters(vm)? }
     vm.xsave_size = on(.CreateVm, try KvmSys.ioctl(vm.fd, KVM_CHECK_EXTENSION, CAP_XSAVE2))?.to_u64()
     if (try KvmSys.ioctl(vm.fd, KVM_CHECK_EXTENSION, CAP_EXCEPTION_PAYLOAD)) is .Ok(1) { enable(vm, CAP_EXCEPTION_PAYLOAD, 1)? }
@@ -168,11 +170,15 @@ priv fn supported_cpuid(vm: host.Vm) -> vmm.x86.Cpuid needs { KvmSys } fails { h
 }
 
 /// Sets what a vCPU keeps when the guest starts it with an INIT signal.
-priv fn prepare_cpu(vm: host.Vm, cpu: host.Cpu) needs { KvmSys } fails { host.Error } {
+priv fn prepare_cpu(vm: host.Vm, cpu: host.Cpu, template: vmm.template.X86) needs { KvmSys } fails { host.Error, host.BadTemplate } {
     let fd = cpu.id.to_i32()
     let cpuid = supported_cpuid(vm)?
+    if (try cpuid.reshape(template.cpuid_modifiers)) is .Err(missing) {
+        fail host.BadTemplate { why: "Failed to create guest config: Template changes a CPUID entry not supported by KVM: Leaf: ${bare_hex(missing.leaf)}, Subleaf: ${bare_hex(missing.subleaf)}" }
+    }
     if (try cpuid.adjust(cpu.index.to_u32(), vm.cpus.to_u32(), vm.smt)) is .Err(_) { fail host.Error { op: .SetCpuid, code: 0 } }
     let _ = on(.SetCpuid, try KvmSys.ioctl_in(fd, KVM_SET_CPUID2, cpuid.to_words()))?
+    change_msrs(fd, template.msr_modifiers)?
     let msrs = vmm.x86.boot_msrs()
     // KVM returns how many it set and stops at the first it doesn't know.
     let set = on(.SetRegister, try KvmSys.ioctl_in(fd, KVM_SET_MSRS, msrs))?
@@ -182,6 +188,27 @@ priv fn prepare_cpu(vm: host.Vm, cpu: host.Cpu) needs { KvmSys } fails { host.Er
     let _ = on(.GetRegister, try KvmSys.ioctl_out(fd, KVM_GET_LAPIC, mut lapic))?
     vmm.x86.wire_lapic(mut lapic)
     let _ = on(.SetRegister, try KvmSys.ioctl_in(fd, KVM_SET_LAPIC, lapic))?
+}
+
+/// Changes the registers a template names, which were just made.
+priv fn change_msrs(fd: i32, changes: [vmm.template.MsrChange]) needs { KvmSys } fails { host.BadTemplate } {
+    let all = vmm.x86.msrs_of(changes)
+    let at: u64 = 0
+    while at < all.len() {
+        let end = std.num.min(at + vmm.x86.MAX_MSRS, all.len())
+        let msrs = read_msrs(fd, all[at..end]) catch {
+            host.Error { code, .. } => fail host.BadTemplate { why: "Failed to create guest config: KVM vcpu ioctl failed: Failed to get KVM vcpu msr: ${vmm.template.hex(code.to_u64())}" }
+        }
+        vmm.x86.change_msrs(mut msrs, changes)
+        if (try write_msrs(fd, msrs)) is .Err(_) { fail host.BadTemplate { why: "Error configuring the vcpu for boot: Failed to set MSRs: Not all given MSRs were set." } }
+        at = end
+    }
+}
+
+priv fn bare_hex(x: u32) -> str {
+    let out = ""
+    out.push_hex_u64(x.to_u64(), 0)
+    out
 }
 
 /// Reports a port access as one to the address `vmm.x86.PORTS` and up, or

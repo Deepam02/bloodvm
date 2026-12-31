@@ -4,8 +4,9 @@ namespace bloodvm
 pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { ControlHost } fails { vmm.api.Refused } {
     if c.tell(a) is .Some(json) { return json.clone() }
     match a {
-        .SetMachine { update } => c.set_machine((vmm.config.Machine {}).update(update)?)?
-        .PatchMachine { update } => c.set_machine(c.config.machine.update(update)?)?
+        .SetMachine { update } => c.set_machine((vmm.config.Machine { cpu_template: c.config.machine.cpu_template }).update(update)?, update)?
+        .PatchMachine { update } => c.set_machine(c.config.machine.update(update)?, update)?
+        .SetCpuConfig { template } => c.set_template(template.clone())
         .SetBootSource { source } => c.set_boot_source(source)?
         .SetDrive { drive } => c.set_drive(drive)?
         .SetEntropy { entropy } => {
@@ -41,18 +42,19 @@ pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { Contr
 
 /// Takes over a configuration file, with the checks of the API.
 pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm.api.Refused } {
-    let f = vmm.api.decode<vmm.config.Config>(std.bytes.of_str(text))?
+    let f = vmm.api.decode_file<vmm.config.Config>(std.bytes.of_str(text))?
     if f.boot_source is .None { fail vmm.api.missing("boot-source", std.bytes.of_str(text.trim_end())) }
     check_pending(f)?
     if f.logger is .Some(logger) { let _ = c.configure(.SetLogger { logger: logger.clone() })? }
     if f.metrics is .Some(metrics) { let _ = c.configure(.SetMetrics { metrics: metrics.clone() })? }
-    let section = vmm.api.decode<vmm.config.MachineSection>(std.bytes.of_str(text))?
+    let section = vmm.api.decode_file<vmm.config.MachineSection>(std.bytes.of_str(text))?
     if section.machine is .Some(update) {
         let end = std.bytes.of_str(text.trim_end())
         if update.vcpu_count is .None { fail vmm.api.missing("vcpu_count", end) }
         if update.mem_size_mib is .None { fail vmm.api.missing("mem_size_mib", end) }
         let _ = c.configure(.SetMachine { update: update.clone() })?
     }
+    if f.cpu_config is .Some(template) { c.set_template(open_template(template)?) }
     if f.boot_source is .Some(source) { c.set_boot_source(source)? }
     for d in f.drives { c.set_drive(d)? }
     if f.entropy is .Some(entropy) { let _ = c.configure(.SetEntropy { entropy: entropy.clone() })? }
@@ -64,11 +66,71 @@ pub fn Control.load(mut c: Control, text: str) needs { ControlHost } fails { vmm
     if f.memory_hotplug is .Some(hotplug) { let _ = c.configure(.SetMemoryHotplug { hotplug: hotplug.clone() })? }
 }
 
-priv fn Control.set_machine(mut c: Control, new: vmm.config.Machine) fails { vmm.api.Refused } {
+priv fn Control.set_machine(mut c: Control, new: vmm.config.Machine, asked: vmm.config.MachineUpdate) fails { vmm.api.Refused } {
     if c.config.balloon is .Some(b) && b.amount_mib.to_u64() > new.mem_size_mib {
         fail vmm.api.Refused { why: "Machine config error: The memory size (MiB) is smaller than the previously set balloon device target size." }
     }
     c.config.machine = new
+    // There is one template: the last one named, custom or not.
+    if asked.cpu_template is .Some(_) { c.config.cpu_config = .None }
+}
+
+priv fn Control.set_template(mut c: Control, move template: vmm.template.Template) {
+    c.config.cpu_config = .Some(template)
+    c.config.machine.cpu_template = .None
+}
+
+/// Reads the template that a configuration file only names.
+priv fn open_template(from: vmm.template.Template) -> vmm.template.Template needs { std.sys.Fs, std.os.Libc } fails { vmm.api.Refused } {
+    let .Path { path } = from else { return from.clone() }
+    let text = std.bytes.Bytes.new()
+    try {
+        let file = std.os.open(path, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move file)
+        let size = (try std.sys.Fs.size(file)).ok() ?? 0
+        if size > TEMPLATE_MAX { fail vmm.api.Refused { why: "The CPU template in $path is too large" } }
+        let _ = try std.sys.Fs.read_at(file, 0, size, mut text)
+    } catch {
+        std.os.Errno { code } => fail vmm.api.Refused { why: "File operation error: ${os_error(std.os.Errno { code })}" }
+        e => fail e
+    }
+    vmm.api.decode_template_file(text.view_of())?
+}
+
+/// Far more than a template can use.
+const TEMPLATE_MAX: u64 = 1 << 20
+
+/// The template for a VM on this host, named or custom, once it is sure that the
+/// host can have it.
+pub fn Control.choose_template(c: Control, vm: host.Vm) -> Option<vmm.template.Template> needs { JournalHost, host.Hypervisor } fails { BootError } {
+    let template = match c.config.machine.cpu_template {
+        .Some(.V1N1) => .Some(.Arm64 { it: vmm.template.v1n1() })
+        .Some(name) => {
+            if vmm.x86.leaks_mmio(name, vm.version) { c.warn("On processors that do not enumerate FBSDP_NO, PSDP_NO and SBDR_SSDP_NO on IA32_ARCH_CAPABILITIES MSR, the guest kernel does not apply the mitigation against MMIO stale data vulnerability.") }
+            .Some(.X86 { it: named_template(name, vm)? })
+        }
+        .None => c.config.cpu_config.clone()
+    }
+    if template is .Some(it) {
+        if std.os.target() is .MacOs { fail BootError.BadConfig { why: "CPU templates need a Linux host" } }
+        check_capabilities(vm, it)?
+    }
+    template
+}
+
+/// Whether the host's KVM has what the template needs.
+pub fn check_capabilities(vm: host.Vm, template: vmm.template.Template) needs { host.Hypervisor } fails { BootError } {
+    for number in template.needs_of() {
+        if !host.Hypervisor.has_capability(vm, number) { fail BootError.BadConfig { why: "Kvm error: Missing KVM capabilities: ${vmm.template.hex(number.to_u64())}" } }
+    }
+}
+
+priv fn named_template(name: vmm.template.Static, vm: host.Vm) -> vmm.template.X86 fails { BootError } {
+    let why = try { return vmm.x86.model(name, vm.vendor ?? .Intel, vm.version)? } catch {
+        vmm.x86.Unfit.Vendor => "CPU vendor mismatched between actual CPU and CPU template."
+        vmm.x86.Unfit.Model => "The current CPU model is not permitted to apply the CPU template."
+    }
+    fail BootError.BadConfig { why: "Failed to get CPU template: $why" }
 }
 
 priv fn Control.set_network(mut c: Control, one: vmm.config.NetworkInterface) needs { ControlHost } fails { vmm.api.Refused } {
