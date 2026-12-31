@@ -54,7 +54,8 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Snapshots with a CPU template | verified, except for templates that change `vcpu_features` or a model-specific register that snapshots don't hold: those are refused |
 | CPU caches and steal time in arm64 guests | verified, steal time across a snapshot too |
 | Guests that run guests of their own | on Linux the host's `kvm` module decides, as with Firecracker 1.19; snapshots of such a guest are refused on x86-64 |
-| Async I/O engine, more than one queue per drive, discard | missing, refused |
+| Async I/O engine | accepted, but served like `Sync`: the vCPU that asks does the I/O. The log says so |
+| More than one queue per drive, discard, rate limiters of pmem | missing, refused |
 | Snapshots with `--nested` | missing, refused |
 | Drives served by another process (vhost-user, `socket`) | verified on arm64. Without the `vhost_user_*` metrics; refused with PCI |
 

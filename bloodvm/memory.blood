@@ -63,10 +63,11 @@ pub fn MemoryDevices.show(m: MemoryDevices, slot: MemorySlot) needs { vmm.Irq } 
     }
 }
 
-pub fn MemoryDevices.store(m: MemoryDevices, a: Agenda, slot: MemorySlot, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Reclaim, vmm.Slots, host.PipeSys } {
+pub fn MemoryDevices.store(m: MemoryDevices, meters: vmm.metrics.Meters, a: Agenda, slot: MemorySlot, reg: u64, size: u8, value: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Reclaim, vmm.Slots, host.PipeSys } {
     match slot {
         .Balloon => std.sync.Shared.with_mutex(m.balloons[0]) { mut p =>
             let event = p.device.store(reg, size, value)
+            if event is .Notify { queue } && p.model.is_stats(queue) { meters.add(vmm.metrics.BALLOON_STATS, 1) }
             p.model.handle(mut p.device, event)
             a.post(p.device.line, turn_errand(p.device))
         }

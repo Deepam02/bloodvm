@@ -35,7 +35,9 @@ same bad-socket --api-sock /none/x
 clean bad-id --id a_b
 clean bad-number --http-api-max-payload-size x
 clean no-config-file --no-api --config-file /none
-clean bad-metadata --api-sock /tmp/sock --metadata /tmp/junk
+same bad-metadata --api-sock /tmp/sock --metadata /tmp/junk
+printf '{' > /tmp/cut; same cut-metadata --api-sock /tmp/sock --metadata /tmp/cut
+same big-metadata --api-sock /tmp/sock --metadata /tmp/meta --mmds-size-limit 3
 
 same no-filter-file --seccomp-filter /none
 same filter-is-a-folder --seccomp-filter /tmp

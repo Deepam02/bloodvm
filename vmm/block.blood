@@ -77,6 +77,9 @@ pub struct Flushes {
     replaced: Vec<vmm.DiskId> = []
     /// That thread was called and will look here again.
     called: bool = false
+    /// A replaced image couldn't be synced when no flush waited for the answer.
+    /// The next flush reports it.
+    failed: bool = false
 }
 
 /// What to sync: `disk` if there is one, and `replaced`, which to close as well.
@@ -102,6 +105,9 @@ pub fn Block.begin_flush(mut b: Block) -> Option<Sync> {
 /// Returns how many there were.
 pub fn Block.end_flush(mut b: Block, mut q: vmm.virtio.Queue, durable: bool) -> u64 needs { vmm.Ram } fails { vmm.virtio.Broken } {
     let done = std.mem.take(mut b.flushes.running)
+    if !durable { b.flushes.failed = true }
+    if done.is_empty() { return 0 }
+    let durable = !std.mem.replace(mut b.flushes.failed, false)
     for chain in done { q.push(chain.head, answer(chain, if durable { S_OK } else { S_IOERR }, 0))? }
     done.len()
 }

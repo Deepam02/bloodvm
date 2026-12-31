@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <sched.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,7 +64,8 @@ static void report(const char *what, double worst, double usual) {
 
 static void freeze(void) {
   static double late[MAX];
-  if (!fork()) write_and_flush();
+  pid_t writer = fork();
+  if (!writer) write_and_flush();
   usleep(300000);
   flushes->n = 0;
   double worst = 0, stood = 0, last = now(), end = last + PHASE_US;
@@ -87,6 +89,9 @@ static void freeze(void) {
   }
   qsort(late, n, sizeof *late, by_size);
   report("timer", late[n - 1], late[n / 2]);
+  // A reboot under its requests would fail them.
+  kill(writer, SIGKILL);
+  waitpid(writer, 0, 0);
 }
 
 // ---- The disk by hand

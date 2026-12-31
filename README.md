@@ -14,7 +14,7 @@ BloodVM is a virtual machine monitor for microVMs, written from scratch in [Bloo
 - Metadata service, rate limiters, logs and metrics
 - Seccomp filters on by default, and a jailer
 
-[docs/status.md](docs/status.md) lists what is tested and what is missing. The largest gaps are adding devices to a running VM, snapshots with PCI and asynchronous block I/O.
+[docs/status.md](docs/status.md) lists what is tested and what is missing. The largest gaps are adding devices to a running VM, snapshots with PCI and an asynchronous block I/O engine: `Async` drives are served like `Sync` ones.
 
 ## Quickstart
 

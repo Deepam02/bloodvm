@@ -257,6 +257,7 @@ priv fn Control.set_drive(mut c: Control, drive: vmm.config.Drive) needs { Contr
         c.served.push(move one)
         return
     }
+    if drive.io_engine == .Async { c.warn("Drive ${drive.drive_id}: BloodVM serves the Async io_engine like Sync.") }
     let path = drive.path_on_host ?? ""
     let fd = match try open_file(path, !(drive.is_read_only ?? false)) {
         .Ok(it) => it

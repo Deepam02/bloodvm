@@ -207,7 +207,6 @@ pub fn Drive.check(d: Drive) fails { vmm.api.Refused } {
     if d.path_on_host is .None || d.socket is .Some(_) { fail vmm.api.Refused { why: "Drive config error: Unable to create the virtio block device: Invalid block config." } }
     if d.discard { fail vmm.api.not_built("discard") }
     if (d.num_queues ?? 1) != 1 { fail vmm.api.not_built("num_queues") }
-    if d.io_engine == .Async { fail vmm.api.not_built("the Async io_engine") }
     if d.blk_size != 512 || d.topology != (Topology {}) { fail vmm.api.not_built("blk_size and topology") }
 }
 

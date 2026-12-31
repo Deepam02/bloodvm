@@ -49,7 +49,7 @@ test "a root pmem device prevents adding or promoting a root drive" {
 test "a drive's unsupported options are refused, not ignored" {
     let c = std.json.decode<Config>("{\"drives\": []}")?
     assert (try c.set_drive(Drive { drive_id: "a", is_root_device: false })) is .Err(_)
-    assert (try c.set_drive(Drive { drive_id: "a", is_root_device: false, path_on_host: .Some("/x"), io_engine: .Async })) is .Err(_)
+    assert (try c.set_drive(Drive { drive_id: "a", is_root_device: false, path_on_host: .Some("/x"), discard: true })) is .Err(_)
     assert (try c.set_drive(Drive { drive_id: "a", is_root_device: false, path_on_host: .Some("/x"), socket: .Some("/s") })) is .Err(_)
 }
 

@@ -215,3 +215,25 @@ test "without a write cache a flush is answered at once" {
         assert Moves.count() == 0 && d.used_count()? == 1 && status(1)? == S_OK
     }
 }
+
+test "the next flush reports an old image that couldn't be synced" {
+    provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
+        let d = vmm.testing.Driver { at: BASE }
+        let q = d.queue()
+        let b = Block { writeback: true, ..disk() }
+        let limit = vmm.RateLimiter.none()
+        offer_flush(mut d, 1)?
+        assert b.serve(mut q, mut limit)? && b.needs_call() && b.begin_flush() is .Some(_)
+        assert b.replace(vmm.DiskId { id: 2 }, 512, "two")
+        assert b.end_flush(mut q, true)? == 1 && b.begin_flush() is .Some(_)
+        // Nobody waits for this one.
+        assert b.end_flush(mut q, false)? == 0 && b.begin_flush() is .None
+        offer_flush(mut d, 2)?
+        offer_flush(mut d, 3)?
+        assert b.serve(mut q, mut limit)? && b.needs_call() && b.begin_flush() is .Some(_)
+        assert b.end_flush(mut q, true)? == 2 && status(2)? == S_IOERR && status(3)? == S_IOERR
+        offer_flush(mut d, 1)?
+        assert b.serve(mut q, mut limit)? && b.begin_flush() is .Some(_)
+        assert b.end_flush(mut q, true)? == 1 && status(1)? == S_OK
+    }
+}

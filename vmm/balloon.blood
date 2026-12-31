@@ -298,6 +298,9 @@ pub fn Balloon.resize(mut b: Balloon, mut d: vmm.virtio.Device, amount_mib: u32,
 }
 
 /// Seconds between statistics updates; zero if they are off.
+/// Whether notifications of `queue` are about statistics.
+pub fn Balloon.is_stats(b: Balloon, queue: u64) -> bool { queue < b.jobs.len() && b.jobs[queue] is .Stats }
+
 pub fn Balloon.interval(b: Balloon) -> u16 { b.options.stats_polling_interval_s }
 
 /// Changes the time between statistics updates and asks for one now.

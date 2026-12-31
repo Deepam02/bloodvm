@@ -16,7 +16,7 @@ module drivers/md/dm-mod "$work/dm-mod.ko"
 module drivers/md/dm-delay "$work/dm-delay.ko"
 module drivers/block/loop "$work/loop.ko"
 tools/cross/clang --target=$ARCH-linux-musl -static -O2 -s tests/slow_disk.c -o "$work/slow_disk"
-{ echo "rounds=$rounds monitors='bloodvm ${OTHER:+other} firecracker'"; cat <<'S'
+{ echo "pci=${PCI:-}"; echo "rounds=$rounds monitors='bloodvm ${OTHER:+other} firecracker'"; cat <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
 # Files on the machine's own disk, if it has one: `/tmp` is memory.
 mkdir -p /guest/w; cd /guest/w
@@ -60,8 +60,10 @@ files() { ls /proc/$pid/fd | wc -l; }
 config load "MIB=$mib VERIFY=1" > load.json
 bloodvm --api-sock vm.sock --config-file load.json < /dev/null > vm.log 2>&1 & pid=$!
 expect load-runs goes_on vm 0
-lost=0
-for n in $(seq 12); do
+lost=0 copies=12
+# There are no snapshots with PCI yet.
+[ -z "$pci" ] || copies=0
+for n in $(seq $copies); do
   usleep $((n * 17000 % 100000))
   [ "$(request vm PATCH /vm '{"state": "Paused"}')" = 204 ] || echo "not ok pause"
   paused_at=$(count vm); sum=$(contents | md5sum)

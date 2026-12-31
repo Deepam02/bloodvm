@@ -18,7 +18,7 @@ pub fn Control.load_metadata(mut c: Control, path: str) needs { ControlHost } fa
         std.sys.IoError { kind, .. } => fail vmm.api.Refused { why: "Unable to open or read from the mmds content file: $path: ${kind.message()}" }
         std.Malformed { .. } | std.json.Bad { .. } => fail vmm.api.Refused { why: "MMDS error: metadata provided not valid json" }
     }
-    if (try c.mmds.put(data)) is .Err(e) { fail e.refusal() }
+    if (try c.mmds.put(data)) is .Err(e) { fail vmm.api.Refused { why: "Populating MMDS from file failed: ${e.message()}" } }
     c.log("Successfully added metadata to mmds from file")
 }
 
