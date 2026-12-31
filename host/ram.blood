@@ -219,6 +219,16 @@ pub fn Region.host(r: Region, at: u64, len: u64) -> u64 fails { vmm.BadAddress }
     r.base + (at - r.guest)
 }
 
+/// Takes huge pages, if the host has some, for `len` bytes at guest address `at`
+/// that are about to be filled whole. One fault then does instead of 512, here and
+/// again in the guest. The rest of the guest's memory keeps the host's setting.
+pub fn Region.fill_soon(r: Region, at: u64, len: u64) needs { RamSys } {
+    if !(std.os.target() is .Linux) || !(r.kind is .Anonymous) || r.page != 0 || at < r.guest { return }
+    let first = (at - r.guest) & ~(HUGE_PAGE - 1)
+    let last = std.num.min((at - r.guest + len + HUGE_PAGE - 1) & ~(HUGE_PAGE - 1), r.size)
+    if first < last { let _ = try RamSys.madvise(r.base + first, last - first, MADV_HUGEPAGE) }
+}
+
 /// Reads the first `len` bytes of the file open as `fd` into guest memory at
 /// `at`. Mapping the file instead looks cheaper but made guests boot eight times
 /// slower on nested KVM, and truncating the file would have killed the VM.

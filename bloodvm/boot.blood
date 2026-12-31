@@ -81,6 +81,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
         let header = std.bytes.Bytes.new()
         let _ = std.sys.Fs.read_at(kernel, 0, vmm.image.HEADER_SIZE, mut header)?
         let place = vmm.image.place(header.view_of(), kernel_size, vmm.layout.DRAM_START, ram_size)?
+        ram.fill_soon(place.load, place.size)
         ram.fill(place.load, kernel.borrow().raw_fd(), kernel_size)?
         entry = place.load
         kernel_end = place.load + place.size
@@ -93,6 +94,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
         // Where an x86-64 kernel ends is checked when the tables are built.
         let at = fdt_at.saturating_sub(size) & ~0xffff
         if size > fdt_at || at < kernel_end { fail BootError.BadConfig { why: "the initrd doesn't fit in guest memory" } }
+        ram.fill_soon(at, size)
         ram.fill(at, file, size)?
         initrd = .Some((at, size))
     }

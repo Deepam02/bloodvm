@@ -24,6 +24,9 @@ priv fn load_x86_kernel(file: std.os.Fd, memory: host.Memory) -> vmm.x86.Kernel 
         } }
     }
     if kernel.end > memory.regions[0].size { fail BootError.BadConfig { why: "the kernel needs more memory than the guest has" } }
+    let first = kernel.end
+    for p in kernel.pieces { first = std.num.min(first, p.at) }
+    memory.regions[0].fill_soon(first, kernel.end - first)
     for p in kernel.pieces {
         try { memory.load(file.borrow().raw_fd(), p)? } catch {
             vmm.DiskError.Failed | vmm.DiskError.Address { .. } => fail BootError.BadConfig { why: "the kernel can't be read" }
