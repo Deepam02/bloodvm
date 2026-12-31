@@ -46,7 +46,9 @@ cd $new && gunzip | tar xf - && {{ [ -z "$(ls)" ] || mv * $cache/; }} && rmdir $
 {" && ".join(build)} || exit
 # Without this, a run that takes too long would leave its programs behind.
 kill=; unshare --help 2>&1 | grep -q kill-child && kill=--kill-child
-$root timeout {limit} unshare -m -p -n -f $kill chroot $dir /bin/busybox env IN_CHROOT=1 /bin/busybox sh /init < /dev/null 2>&1
+# unshare ignores the polite signal while it waits.
+$root timeout -k 5 {limit} unshare -m -p -n -f $kill chroot $dir /bin/busybox env IN_CHROOT=1 /bin/busybox sh /init < /dev/null 2>&1
+status=$?; [ $status != 124 ] && [ $status != 137 ] || echo "ended by the time limit of {limit} s"
 cd / && $root rm -rf $dir
 """
 sys.stdout.flush()
