@@ -10,9 +10,9 @@ cat > "$work/script" <<'S'
 cd /tmp; head -c 1048576 /dev/zero > disk; echo '{"a": 1}' > meta; echo x > junk; : > sock.empty
 # What a program says, log included, without what tells the two apart.
 says() {
-  rm -f /tmp/sock
+  rm -f /tmp/sock /tmp/v /tmp/v2
   timeout 5 "$@" < /dev/null > /tmp/out 2>&1; status=$?
-  sed -E 's/^[0-9T:.-]+ \[/[/; s/BloodVM v[0-9.]+/Firecracker v1.19.0/; s/BloodVM/Firecracker/g; /^bloodvm: guest/d; /:fc_api\]/d' /tmp/out; echo "exit status $status"
+  sed -E 's/^[0-9T:.-]+ \[/[/; s/BloodVM v[0-9.]+/Firecracker v1.19.0/; s/BloodVM/Firecracker/g; /^bloodvm: guest/d; /:fc_api\]/d; /API server started/d' /tmp/out; echo "exit status $status"
 }
 same() {
   name=$1; shift
@@ -100,7 +100,7 @@ logs() {
   while [ "$1" != -- ]; do asks="$asks
 req $1"; shift; done; shift
   for vmm in bloodvm firecracker; do
-    rm -f /tmp/sock /tmp/log; : > /tmp/log; sock=/tmp/sock
+    rm -f /tmp/sock /tmp/v /tmp/log; : > /tmp/log; sock=/tmp/sock
     $vmm --api-sock $sock --log-path /tmp/log "$@" < /dev/null > /tmp/out 2>&1 & pid=$!
     usleep 200000; . /guest/api-client; eval "$asks" > /dev/null; kill $pid; wait $pid 2>/dev/null
     sed -E 's/^[0-9T:.-]+ \[/[/; s/BloodVM v[0-9.]+/Firecracker v1.19.0/; s/:fc_api/:main/; s/(:[a-zA-Z_/]+\.(rs|blood):([0-9]+|\?))\]/:FILE:LINE]/; /API server started|Total previous API/d' /tmp/log > /tmp/$vmm.log

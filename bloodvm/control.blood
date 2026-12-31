@@ -302,6 +302,7 @@ priv fn Control.understand(mut c: Control, i: u64, r: vmm.api.Request) -> Option
             if !counter.is_empty() && r.method != .Get { c.meters.add(vmm.metrics.slot("${counter}_fails"), 1) }
             c.write(.Error, from_server(), e.why)
             c.respond(i, vmm.api.Response.fault(e.status, e.why))
+            c.tell_duration(i)
             .None
         }
         .Ok(call) => {
@@ -332,9 +333,11 @@ pub fn Control.answer(mut c: Control, i: u64, result: Result<str, vmm.api.Refuse
         r.deprecated = true
     }
     c.respond(i, r)
-    // Firecracker's test harness wants this after every request.
-    c.debug("Total previous API call duration: ${since_us(c.clients[i].asked_ns)} us.")
+    c.tell_duration(i)
 }
+
+/// Firecracker's test harness wants this after every request.
+priv fn Control.tell_duration(c: Control, i: u64) needs { JournalHost } { c.debug("Total previous API call duration: ${since_us(c.clients[i].asked_ns)} us.") }
 
 priv fn since_us(start: u64) -> u64 { (std.perf.now_ns() - start) / 1000 }
 

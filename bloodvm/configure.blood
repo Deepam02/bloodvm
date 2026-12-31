@@ -209,13 +209,8 @@ priv fn Control.set_balloon(mut c: Control, balloon: vmm.balloon.Config) fails {
 }
 
 /// Adds persistent memory, or replaces the device with the same ID.
-priv fn Control.set_pmem(mut c: Control, one: vmm.pmem.Config) needs { std.os.Libc, host.PipeSys } fails { vmm.api.Refused } {
+priv fn Control.set_pmem(mut c: Control, one: vmm.pmem.Config) fails { vmm.api.Refused } {
     if one.rate_limiter is .Some(_) { fail vmm.api.not_built("pmem rate limiters") }
-    let fd = match try open_file(one.path_on_host, !one.read_only) {
-        .Ok(it) => it
-        .Err(e) => fail vmm.api.Refused { why: "Pmem config error: Error accessing underlying file: ${os_error(e)}" }
-    }
-    errdefer { let _ = host.PipeSys.close(fd) }
     let all = c.config.pmem.clone()
     let old = all.find_index { p => p.id == one.id }
     match old {
@@ -226,7 +221,6 @@ priv fn Control.set_pmem(mut c: Control, one: vmm.pmem.Config) needs { std.os.Li
         fail vmm.api.Refused { why: "Pmem config error: ${e.message()}" }
     }
     c.config.pmem = move all
-    c.opened.keep(.Pmem, one.id, fd)
 }
 
 priv fn Control.set_boot_source(mut c: Control, source: vmm.config.BootSource) needs { std.os.Libc, host.PipeSys } fails { vmm.api.Refused } {

@@ -1,5 +1,5 @@
 /// What the VM has open on the host: its kernel, and the files, taps and sockets
-/// behind its devices. Each is opened by the request that names it, which thus
+/// behind its devices. Each but persistent memory is opened by the request that names it, which thus
 /// can say what is wrong, and stays open until another takes its place or the
 /// process ends. A VM built ahead of the start borrows them, so building it again
 /// opens nothing again.
@@ -54,7 +54,7 @@ pub fn Opened.open_all(mut o: Opened, c: vmm.config.Config) needs { std.os.Libc,
         let path = d.path_on_host ?? ""
         o.keep(.Drive, d.drive_id, opened(path, try open_file(path, !(d.is_read_only ?? false)))?)
     }
-    for p in c.pmem { o.keep(.Pmem, p.id, opened(p.path_on_host, try open_file(p.path_on_host, !p.read_only))?) }
+    o.open_pmem(c)?
     for n in c.network {
         match try host.open_tap(n.host_dev_name) {
             .Ok(tap) => o.keep(.Net, n.iface_id, tap.id.to_i32())
@@ -62,6 +62,17 @@ pub fn Opened.open_all(mut o: Opened, c: vmm.config.Config) needs { std.os.Libc,
         }
     }
     if c.vsock is .Some(v) { opened(v.uds_path, try o.open_hub(v.uds_path))? }
+}
+
+/// Opens the files of persistent memory anew. Unlike the others, Firecracker
+/// opens them when it builds the VM.
+pub fn Opened.open_pmem(mut o: Opened, c: vmm.config.Config) needs { std.os.Libc, host.PipeSys } fails { BootError } {
+    for p in c.pmem {
+        match try open_file(p.path_on_host, !p.read_only) {
+            .Ok(fd) => o.keep(.Pmem, p.id, fd)
+            .Err(e) => fail BootError.BadConfig { why: "Cannot create pmem device: Error accessing backing file: ${os_error(e)}" }
+        }
+    }
 }
 
 priv fn opened<T>(path: str, move r: Result<T, std.os.Errno>) -> T fails { BootError } {

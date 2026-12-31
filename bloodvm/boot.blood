@@ -105,6 +105,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let args = (boot.boot_args ?? (if x86 { X86_BOOT_ARGS } else { DEFAULT_BOOT_ARGS })).clone()
     // There is no PCI bus to look for.
     if !control.pci { args = vmm.x86.with_arg(args, "pci=off") }
+    control.opened.open_pmem(c)?
     args = vmm.x86.with_arg(args, board.attach(c, control.opened, control.served, mut extras)?.trim())
     if !x86 && args.contains("console=") { args = vmm.x86.with_arg(args, vmm.layout.EARLY_CONSOLE) }
     // The guest would never see what comes after a NUL, such as its root device.
