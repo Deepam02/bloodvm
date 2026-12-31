@@ -28,6 +28,11 @@ pub fn Opened.drop(mut o: Opened, role: Role, id: str) needs { host.PipeSys } {
     let _ = try o.files.remove(i)
 }
 
+/// Gives up what the device `id` has open, which someone else closes.
+pub fn Opened.hand_over(mut o: Opened, role: Role, id: str) {
+    if o.files.find_index({ f => f.role == role && f.id == id }) is .Some(i) { let _ = try o.files.remove(i) }
+}
+
 /// Lends the descriptor of a configured device.
 pub fn Opened.get(o: Opened, role: Role, id: str) -> i32 fails { BootError } {
     match o.files.find_index({ f => f.role == role && f.id == id }) {

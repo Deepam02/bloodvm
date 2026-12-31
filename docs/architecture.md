@@ -16,9 +16,18 @@ BloodVM is one process per microVM. Three packages keep what can be proven pure 
 
 **The kernel image is read, not mapped.** Mapping the file over guest memory looks cheaper but made guests boot eight times slower on nested KVM.
 
-**Devices run on the vCPU that rings them.** There is no hand-off to an I/O thread, so a request costs no context switch. Each device has its own lock. The price: a vCPU waits for its own disk I/O.
+**Devices run on the vCPU that rings them.** There is no hand-off to an I/O thread, so a request costs no context switch. Each device has its own lock. The price: a vCPU waits for its own disk I/O, that is for reads that miss the host's page cache and writes it has no room for.
 
-**Network work is the exception.** Transmitting on the vCPU was about ten times slower than Firecracker, so a doorbell (`ioeventfd`) wakes the main thread, which sends frames in batches while the guest runs on. It keeps looking for more in both directions until 30 us pass without a frame, at most 1 ms before other devices get a turn. The guest hears of sent frames in batches too: after a pause of 10 us, half a ring, or with a received frame. The price: each burst ends with up to 30 us of extra host CPU time. `tend_net` does this.
+**Flushes have a thread of their own.** An `fsync` takes as long as the host's disk likes, and the vCPU would stand still for all of it. So each drive with `cache_type` `Writeback` has a thread, `bloodvm/flusher.blood`. The vCPU leaves the flush with the drive's model (`vmm.block.Flushes`) and runs on; the thread takes all that wait, syncs once without a lock, and answers them.
+
+- Writes are finished when they are answered, so a sync that begins later covers them. A flush that comes during a sync waits for the next one.
+- A reset empties the lists, so the thread finds nothing to answer in a queue that is no longer the device's.
+- A file that `PATCH /drives` replaces meanwhile becomes the thread's, which syncs and closes it.
+- `Board.quiesce` waits for the threads, so a snapshot never holds a flush under way. A pause takes as long as the `fsync` it finds.
+
+The flush of a persistent memory device still runs on the vCPU.
+
+**Network work is an exception too.** Transmitting on the vCPU was about ten times slower than Firecracker, so a doorbell (`ioeventfd`) wakes the main thread, which sends frames in batches while the guest runs on. It keeps looking for more in both directions until 30 us pass without a frame, at most 1 ms before other devices get a turn. The guest hears of sent frames in batches too: after a pause of 10 us, half a ring, or with a received frame. The price: each burst ends with up to 30 us of extra host CPU time. `tend_net` does this.
 
 **The guest reads device registers without leaving.** On KVM each virtio device's registers are also a read-only page of guest memory (`host.Panel`), rewritten whenever the device changes. The kernel drops the usual interrupt acknowledgement, a store of 1. An interrupt otherwise costs two exits to the monitor, more than the work of a small request. The price: a store to a register takes 2 to 8 us longer when nested, and `InterruptStatus` keeps its queue bit after such an acknowledgement, so a driver told of a new configuration also looks at its queues. Guests map registers uncached, so each change is cleaned out of the host's cache by `host/clean.c`, an instruction Blood can't express. A hypervisor that can't do this falls back to exits.
 
@@ -93,8 +102,9 @@ The list is untrusted and only advice. `vmm/working_set.blood` bounds its size a
 
 - The main thread waits on host events (`attend` in `bloodvm/boot.blood`): vCPU reports, the console, the API socket, network and vsock descriptors.
 - One thread per vCPU runs the guest and its device accesses.
+- One thread per drive with a write cache flushes it.
 - One more sleeps until a signal ends the process (`bloodvm/last_words.blood`).
-- The first two reach devices through `Board`, a reference-counted handle with one lock per device.
+- All but the last reach devices through `Board`, a reference-counted handle with one lock per device.
 
 ## Trust
 

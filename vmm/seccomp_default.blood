@@ -140,6 +140,15 @@ pub fn vcpu_filter(arch: Arch) -> Filter {
     f
 }
 
+/// Makes disks durable and tells the guest. It closes images that were replaced.
+pub fn blk_worker_filter(arch: Arch) -> Filter {
+    let f = allowing(arch)
+    f.allow_values("ioctl", 1, [KVM_IRQ_LINE])
+    for name in ["fsync", "close"] { f.allow(name) }
+    f.allow_values("tkill", 1, [SIGABRT])
+    f
+}
+
 /// What every thread needs. A forbidden call raises SIGSYS, which reports it.
 priv fn allowing(arch: Arch) -> Filter {
     let f = Filter { default_action: .Trap, filter_action: .Allow, filter: [] }

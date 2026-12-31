@@ -145,6 +145,8 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
             }
         }
         for slot in board.slots { board.show(slot) }
+        let flushers = Flushers.start(mut board, vm, panel, memory, filters.blk_worker)?
+        defer flushers.dismiss()
         let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu, move template)?
         for lack in crew.lacks { control.warn(lack) }
         defer crew.dismiss()

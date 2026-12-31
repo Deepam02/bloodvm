@@ -21,6 +21,9 @@ pub linear struct Board {
     pub rng: std.sync.Shared<std.sync.Mutex<Part<()>>>
     /// What each network device's guest driver rings, by index in `nets`.
     pub doorbells: Vec<i32>
+    /// Who flushes each disk, by index in `blocks`. Drives without a write cache
+    /// have nobody.
+    pub flushers: Vec<Option<FlushLine>>
     pub agenda: Agenda
     /// Whether the virtio devices are on the PCI bus, not behind virtio-mmio.
     pub pci: bool = false
@@ -49,6 +52,7 @@ pub fn Board.new(places: vmm.Places, meters: vmm.metrics.Meters, console: i32, b
         boot_timer
         agenda: Agenda.new(places.virtio_irq)?
         doorbells: []
+        flushers: []
         slots: []
         bus: std.sync.Shared.new_mutex(vmm.pci.Bus.new(places.pci_memory(), vmm.virtio.PCI_SIZE))
         uart: std.sync.Shared.new_mutex(vmm.serial.Uart.new())
@@ -102,7 +106,7 @@ pub fn Board.share(b: Board) -> Board {
     for i in 0..b.nets.len() { nets.push_linear(b.nets[i].share()) }
     let vsocks = Vec.new_linear<std.sync.Shared<std.sync.Mutex<Part<vmm.vsock.Vsock>>>>()
     for i in 0..b.vsocks.len() { vsocks.push_linear(b.vsocks[i].share()) }
-    Board { slots: b.slots.clone(), uart: b.uart.share(), blocks, nets, rng: b.rng.share(), doorbells: b.doorbells.clone(), agenda: b.agenda.share(), pci: b.pci, bus: b.bus.share(), places: b.places, keyboard: b.keyboard.share(), vsocks, memory: b.memory.share(), platform: b.platform.share(), powered: b.powered.share(), meters: b.meters.share(), console: b.console, boot_timer: b.boot_timer }
+    Board { slots: b.slots.clone(), uart: b.uart.share(), blocks, nets, rng: b.rng.share(), doorbells: b.doorbells.clone(), flushers: b.flushers.clone(), agenda: b.agenda.share(), pci: b.pci, bus: b.bus.share(), places: b.places, keyboard: b.keyboard.share(), vsocks, memory: b.memory.share(), platform: b.platform.share(), powered: b.powered.share(), meters: b.meters.share(), console: b.console, boot_timer: b.boot_timer }
 }
 
 pub fn Board.release(move b: Board) {
@@ -225,6 +229,7 @@ fn Board.store_slot(b: Board, slot: Slot, reg: u64, size: u8, value: u64) needs 
     match slot {
         .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
             store_block(b.meters, index, mut p, reg, size, value)
+            b.call_flusher(index, mut p.model)
             b.agenda.post(p.device.line, block_errand(p))
         }
         .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
@@ -250,6 +255,7 @@ pub fn Board.tend(b: Board, slot: u64, mut mmds: vmm.mmds.Mmds) needs { DeviceHo
     match b.slots[slot] {
         .Block { index } => std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
             if p.model.backend is .Some(_) { tend_served(mut p) } else if !p.limiter.is_blocked() { serve_block(b.meters, index, mut p, 0) }
+            b.call_flusher(index, mut p.model)
             b.agenda.post(p.device.line, block_errand(p))
         }
         .Net { index } => std.sync.Shared.with_mutex(b.nets[index]) { mut p =>
@@ -295,16 +301,21 @@ priv fn store_block(m: vmm.metrics.Meters, index: u64, mut p: Part<vmm.block.Blo
         store_served(mut p, reg, size, value)
         return
     }
-    if p.device.store(reg, size, value) is .Notify { queue } { serve_block(m, index, mut p, queue) }
+    match p.device.store(reg, size, value) {
+        .Notify { queue } => serve_block(m, index, mut p, queue)
+        .Reset => p.model.reset()
+        _ => {}
+    }
 }
 
 priv fn serve_block(m: vmm.metrics.Meters, index: u64, mut p: Part<vmm.block.Block>, queue: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, vmm.Clock } {
     let limiter = p.limiter
-    let model = p.model.clone()
+    let model = p.model.take()
     provide { vmm.Disk.Counted() } {
         p.device.serve(queue) { mut q => try model.serve(mut q, mut limiter) }
         m.count_disk(index, vmm.DiskCount.tally())
     }
+    p.model = move model
     p.limiter = limiter
 }
 
@@ -333,12 +344,12 @@ priv fn limiter_errand<M>(p: Part<M>) -> Errand {
 }
 
 /// Puts another image behind drive number `index` and tells the guest its new
-/// size. Nothing uses the old image afterwards.
-pub fn Board.swap_disk(b: Board, index: u64, disk: vmm.DiskId, size: u64, serial: str) needs { vmm.Irq } {
+/// size. Returns whether the old image is still being flushed, and closed after
+/// that; otherwise nothing uses it any more.
+pub fn Board.swap_disk(b: Board, index: u64, disk: vmm.DiskId, size: u64, serial: str) -> bool needs { vmm.Irq } {
     std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
-        p.model.disk = disk
-        p.model.size = size
-        p.model.id = serial.clone()
+        let needed = p.model.replace(disk, size, serial)
         p.device.set_config(p.model.config())
+        needed
     }
 }

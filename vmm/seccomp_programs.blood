@@ -2,7 +2,7 @@
 namespace vmm.seccomp
 
 /// Compiled filters. An empty program means no filtering.
-pub struct Programs { pub vmm: Vec<u64>, pub vcpu: Vec<u64> }
+pub struct Programs { pub vmm: Vec<u64>, pub vcpu: Vec<u64>, pub blk_worker: Vec<u64> }
 
 @derive(Eq, Show)
 pub enum ProgramsError {
@@ -24,8 +24,8 @@ pub fn ProgramsError.message(e: ProgramsError) -> str {
     }
 }
 
-/// The categories Firecracker takes. BloodVM has no `api` or `blk_worker`
-/// thread; their filters are accepted and unused.
+/// The categories Firecracker takes. BloodVM has no `api` thread; its filter is
+/// accepted and unused. `blk_worker` is for the threads that flush disks.
 priv const CATEGORIES: [str; 4] = ["vmm", "api", "vcpu", "blk_worker"]
 priv const OPTIONAL: str = "blk_worker"
 
@@ -44,16 +44,19 @@ pub fn read_programs(file: [u8]) -> Programs fails { ProgramsError } {
         if category != OPTIONAL && !all.contains(category) { fail ProgramsError.Missing { category: category.clone() } }
         if (all.get(category) ?? []).len() > MAX_INSTRUCTIONS { fail ProgramsError.TooLong { category: category.clone() } }
     }
-    Programs { vmm: all.get("vmm") ?? [], vcpu: all.get("vcpu") ?? [] }
+    let vcpu = all.get("vcpu") ?? []
+    // A filter for vCPUs, which move the disks' data, allows what a flush takes.
+    Programs { vmm: all.get("vmm") ?? [], blk_worker: all.get(OPTIONAL) ?? vcpu.clone(), vcpu }
 }
 
 /// The built-in filters, compiled. `pci` allows what devices behind PCI need.
 pub fn default_programs(arch: Arch, pci: bool) -> Programs fails { Error } {
-    let (main, vcpu) = (vmm_filter(arch), vcpu_filter(arch))
+    let (main, vcpu, blk_worker) = (vmm_filter(arch), vcpu_filter(arch), blk_worker_filter(arch))
     if pci {
         main.allow_messages()
         vcpu.allow_messages()
+        blk_worker.allow_messages()
         vcpu.allow_moving_doorbells()
     }
-    Programs { vmm: compile(main, arch)?, vcpu: compile(vcpu, arch)? }
+    Programs { vmm: compile(main, arch)?, vcpu: compile(vcpu, arch)?, blk_worker: compile(blk_worker, arch)? }
 }

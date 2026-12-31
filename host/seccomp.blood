@@ -20,12 +20,12 @@ pub struct Filter { priv at: u64 = 0, priv len: u64 = 0 }
 
 /// One filter per kind of thread.
 @derive(Copy)
-pub struct Filters { pub vmm: Filter = Filter {}, pub vcpu: Filter = Filter {} }
+pub struct Filters { pub vmm: Filter = Filter {}, pub vcpu: Filter = Filter {}, pub blk_worker: Filter = Filter {} }
 
 /// Loads `programs`. `host.signals` reports a forbidden call.
 pub fn Filters.load(programs: vmm.seccomp.Programs) -> Filters needs { host.RamSys } fails { std.os.Errno } {
     if !(std.os.target() is .Linux) { return Filters {} }
-    Filters { vmm: Filter.load(programs.vmm)?, vcpu: Filter.load(programs.vcpu)? }
+    Filters { vmm: Filter.load(programs.vmm)?, vcpu: Filter.load(programs.vcpu)?, blk_worker: Filter.load(programs.blk_worker)? }
 }
 
 priv fn Filter.load(program: [u64]) -> Filter needs { host.RamSys } fails { std.os.Errno } {

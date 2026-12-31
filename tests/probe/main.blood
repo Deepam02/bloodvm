@@ -1,4 +1,4 @@
-/// Proves the built-in filters on a real kernel: `probe vmm|vcpu CALL` installs
+/// Proves the built-in filters on a real kernel: `probe vmm|vcpu|blk_worker CALL` installs
 /// one and makes a system call it should forbid. `memory` and `crash` instead do what
 /// the runtime may at any time: use much memory, and stop on a failed check.
 /// `probe discard` is in `discard.blood`.
@@ -17,7 +17,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         let armed = try {
             host.signals.catch_all()?
             let filters = host.seccomp.Filters.load(vmm.seccomp.default_programs(arch, false)?)?
-            if args[0] == "vmm" { filters.vmm.install()? } else { filters.vcpu.install()? }
+            let filter = match args[0] { "vmm" => filters.vmm, "vcpu" => filters.vcpu, _ => filters.blk_worker }
+            filter.install()?
             true
         } catch { _ => false }
         if !armed { return 3 }

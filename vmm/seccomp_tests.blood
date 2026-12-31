@@ -235,10 +235,24 @@ test "on x86-64 the main thread may open files with the older call too" {
     assert verdict(vcpu_filter(.X86_64), .X86_64, "open", none)? == TRAP
 }
 
+test "a thread that flushes disks can do little else" {
+    let none: [u64; 6] = [0; 6]
+    for arch in [Arch.X86_64, Arch.Aarch64] {
+        let f = blk_worker_filter(arch)
+        for name in ["fsync", "close", "read", "write", "futex"] { assert verdict(f, arch, name, none)? == ALLOW }
+        for name in ["openat", "preadv", "pwritev", "socket", "connect", "ftruncate"] { assert verdict(f, arch, name, none)? == TRAP }
+        assert verdict(f, arch, "ioctl", [3, KVM_IRQ_LINE, 0, 0, 0, 0])? == ALLOW
+        assert verdict(f, arch, "ioctl", [3, KVM_RUN, 0, 0, 0, 0])? == TRAP
+    }
+}
+
 test "programs are read back by category" {
     let p = read_programs(b"{\"VMM\":[6],\"vcpu\":[7,18446744073709551615],\"api\":[]}")?
     assert p.vmm == [6]
     assert p.vcpu == [7, 0xffff_ffff_ffff_ffff]
+    // Filters from before there was such a thread let vCPUs flush.
+    assert p.blk_worker == p.vcpu
+    assert read_programs(b"{\"vmm\":[],\"vcpu\":[],\"api\":[],\"blk_worker\":[8]}")?.blk_worker == [8]
     assert unreadable(b"{\"vmm\":[],\"vcpu\":[]}") == "Missing thread category: api"
     assert unreadable(b"{\"vmm\":[],\"vcpu\":[],\"api\":[],\"net\":[]}") == "Invalid thread categories: net"
     let malformed = "Filter deserialization failed: Bitcode deserialization failed: bitcode error"

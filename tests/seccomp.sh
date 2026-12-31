@@ -33,7 +33,7 @@ cat > "$work/script" <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
 run() { rm -f /guest/v.sock; (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm --no-api --config-file /guest/vm.json "$@" > /tmp/log 2>&1; echo $? > /tmp/code; }
 # KVM may add a thread of its own to the process.
-threads() { cat $(grep -l -E '^Name:.(bloodvm|fc_vcpu)' /proc/$(pidof bloodvm)/task/*/status) | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
+threads() { cat $(grep -l -E '^Name:.(bloodvm|fc_vcpu|flush)' /proc/$(pidof bloodvm)/task/*/status) | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
 
 run & sleep 2
 expect every-thread-filtered test "$(threads Seccomp)" = " 6 Seccomp: 2"
@@ -98,7 +98,7 @@ expect api-guest-passes sh -c "grep -q 'ok disk-refreshed' /tmp/log && grep -q '
 grep -aE 'not ok|forbidden' /tmp/log
 sed 's/^/api-guest| /' /tmp/log
 
-for thread in vmm vcpu; do
+for thread in vmm vcpu blk_worker; do
   for call in execve clone openat socket ptrace mmap unshare ioctl tkill io_uring_setup; do
     # The main thread may open files, which `PATCH /drives` needs.
     [ $thread$call = vmmopenat ] && continue

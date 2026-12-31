@@ -101,9 +101,14 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
 /// Stops all work on the devices, for a pause or a snapshot. vCPUs stop between
 /// two instructions, so none is in a device. The main thread does the rest of the
 /// work, between requests, and `attend` leaves it be until the VM runs again.
-/// Returns `.Some` if the VM ended instead. Whatever else comes to serve devices
-/// must be stopped here.
-pub fn Board.quiesce(_b: Board, crew: Crew) -> Option<Stop> needs { host.PipeSys, host.Hypervisor } fails { std.os.Errno } { crew.pause()? }
+/// Flushes under way are waited for: a snapshot has no place for them, and a clone
+/// would miss their answers. Returns `.Some` if the VM ended instead. Whatever else
+/// comes to serve devices must be stopped here.
+pub fn Board.quiesce(b: Board, crew: Crew) -> Option<Stop> needs { host.PipeSys, host.Hypervisor } fails { std.os.Errno } {
+    let stop = crew.pause()?
+    if stop is .None { b.finish_flushes()? }
+    stop
+}
 
 const ABSENT: str = "Failed perform action on device: Device not found"
 
@@ -146,7 +151,7 @@ priv fn Control.refresh_drive(mut c: Control, id: str, path: Option<str>, limite
         let _ = host.PipeSys.close(fd)
         fail unpatched("Block: Virtio backend error: Getting a block's metadata fails for any reason: $new")
     }
-    board.swap_disk(at, vmm.DiskId { id: fd.to_u32() }, bytes, host.disk_serial(fd))
+    if board.swap_disk(at, vmm.DiskId { id: fd.to_u32() }, bytes, host.disk_serial(fd)) { c.opened.hand_over(.Drive, id) }
     c.opened.keep(.Drive, id, fd)
     c.config.drives[i].path_on_host = .Some(new.clone())
     c.meters.add(vmm.metrics.drive_slot(at, vmm.metrics.BLOCK_UPDATES), 1)

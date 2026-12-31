@@ -170,6 +170,8 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
     defer panel.close()
     let generation = std.sys.Random.bytes(vmm.generation.ID_SIZE)?
     provide { vmm.Ram.Mapped(memory), vmm.Irq.Vm(vm, panel), vmm.Disk.Files(memory), vmm.Vhost.Sockets(memory), vmm.Random.Host(memory), vmm.Tap.Host(memory), vmm.Streams.Sockets(memory), vmm.Clock.Monotonic, vmm.Reclaim.Pages(memory), vmm.Slots.Vm(vm, memory), vmm.Bells.Vm(vm) } {
+        let flushers = Flushers.start(mut board, vm, panel, memory, filters.blk_worker)?
+        defer flushers.dismiss()
         let crew = Crew.assemble(vm, panel, memory, cpus, board, filters.vcpu, .None)?
         for lack in crew.lacks { control.warn(lack) }
         defer crew.dismiss()
@@ -193,6 +195,8 @@ pub fn run_snapshot(mut control: Control, p: vmm.api.LoadSnapshot, filters: host
         confined = true
         filters.vmm.install()?
         if (try board.restore(state, mut control.mmds)) is .Err(_) { fail misfit() }
+        // The VM may stay paused, and be saved again: see `Board.quiesce`.
+        board.finish_flushes()?
         if x86 {
             vmm.generation.renew(generation, vmm.x86.SYSTEM_END, board.next_line())?
         } else {

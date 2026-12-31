@@ -17,6 +17,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Area | Status |
 | --- | --- |
 | Block (virtio-mmio, Sync engine), entropy, serial, RTC and power button (arm64), keyboard controller (x86-64) | verified |
+| Flushes of `Writeback` drives by a thread of their own: the vCPU runs on, also through resets, pauses, snapshots and changes of the file | verified on arm64, see `tests/flush.sh` |
 | Network and rate limiters | verified on Linux |
 | Devices behind PCI (`--enable-pci`), with empty root ports (`pcie_hotplug_ports`) | verified on KVM, arm64 and x86-64; refused on macOS |
 | With PCI: snapshots, adding and removing devices of a running VM | missing, refused |
@@ -72,7 +73,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | The CPU templates with names, next to Firecracker's sources | `tests/templates.sh FIRECRACKER_CHECKOUT` |
 | The README's quickstart, and the terminal, on Linux | `tests/quickstart.sh`, `tests/terminal.sh` |
 | Guest memory: given back, from a page fault handler, shared; drives served by another process | `tests/memory.sh` (needs `PROGRAMS="bloodvm probe"` built) |
-| On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/process.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/failures.sh`, `tests/signals.sh`, `tests/serial.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
+| On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/process.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/failures.sh`, `tests/signals.sh`, `tests/serial.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh`, `tests/flush.sh` |
 
 The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `tar` and `unshare`:
 

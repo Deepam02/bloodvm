@@ -1,0 +1,122 @@
+/// Threads that make disks durable, one for each drive with a write cache.
+///
+/// A flush can take as long as the host's disk likes, so the vCPU that asks for it
+/// must not wait. It leaves the flush with the drive's model and calls the thread,
+/// which holds no lock while it syncs. `vmm.block.Flushes` has the state; the lock
+/// of the device protects it.
+namespace bloodvm
+
+// Orders. FLUSH says that flushes wait, SETTLE asks for an answer once none do.
+const FLUSH: u64 = 1
+const SETTLE: u64 = 2
+// Answers. REFUSED carries an error code.
+const READY: u64 = 1
+const REFUSED: u64 = 2
+
+/// How to reach the thread of one drive. At most two calls and one SETTLE are in
+/// `orders`, so sending one never blocks.
+@derive(Copy)
+pub struct FlushLine { orders: host.Pipe, answers: host.Pipe }
+
+/// The threads, each with its line.
+pub linear struct Flushers { lines: Vec<FlushLine>, threads: Vec<std.sys.Thread<()>> }
+
+/// What a flushing thread works on.
+@derive(Copy)
+priv struct FlushSeat { vm: host.Vm, panel: host.Panel, ram: host.Memory, index: u64, line: FlushLine, filter: host.seccomp.Filter }
+
+/// Starts the threads that `board` needs, before it is shared with any vCPU.
+/// Later the filters would forbid it.
+pub fn Flushers.start(mut board: Board, vm: host.Vm, panel: host.Panel, ram: host.Memory, filter: host.seccomp.Filter) -> Flushers needs { Host } fails { BootError, std.os.Errno } {
+    let all = Flushers { lines: [], threads: Vec.new_linear<std.sys.Thread<()>>() }
+    errdefer all.dismiss()
+    for index in 0..board.blocks.len() {
+        let cached = std.sync.Shared.with_mutex(board.blocks[index]) { mut p => p.model.writeback && p.model.backend is .None }
+        board.flushers.push(.None)
+        if !cached { continue }
+        let line = FlushLine { orders: host.Pipe.new()?, answers: host.Pipe.new()? }
+        all.lines.push(line)
+        board.flushers[index] = .Some(line)
+        all.threads.push_linear(spawn_flusher(FlushSeat { vm, panel, ram, index, line, filter }, board.share())?)
+    }
+    for line in all.lines {
+        let answer = line.answers.receive()?
+        if answer.tag == REFUSED { fail std.os.Errno { code: answer.a.to_i32() } }
+    }
+    all
+}
+
+/// Ends the threads once they have done what they were called for. Nobody may
+/// call them any more.
+pub fn Flushers.dismiss(move f: Flushers) needs { host.PipeSys } {
+    let Flushers { lines, threads } = move f
+    // A thread whose line is cut reads what is left there, and ends.
+    for line in lines { let _ = host.PipeSys.close(line.orders.into) }
+    Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+    for line in lines {
+        let _ = host.PipeSys.close(line.orders.out)
+        line.answers.close()
+    }
+}
+
+/// Calls the thread of drive `index` if flushes wait there and it doesn't know yet.
+/// The caller holds the lock of the device.
+fn Board.call_flusher(b: Board, index: u64, mut model: vmm.block.Block) needs { host.PipeSys } {
+    if !model.needs_call() { return }
+    if b.flushers[index] is .Some(line) { let _ = try line.orders.send(host.Message { tag: FLUSH }) }
+}
+
+/// Waits until every flush so far is done and answered. No vCPU may run, or there
+/// could be new ones at once.
+pub fn Board.finish_flushes(b: Board) needs { host.PipeSys } fails { std.os.Errno } {
+    for one in b.flushers { if one is .Some(line) { line.orders.send(host.Message { tag: SETTLE })? } }
+    for one in b.flushers { if one is .Some(line) { let _ = line.answers.receive()? } }
+}
+
+priv fn spawn_flusher(seat: FlushSeat, move board: Board) -> std.sys.Thread<()> needs { Host } fails { BootError } {
+    let thread = std.sys.Thread.spawn((seat, board), std.sys.Thread.Options { name: .Some("flush ${seat.index}"), stack_bytes: .Some(CPU_STACK) }, { move a =>
+        let (s, devices) = move a
+        flush_thread(s, move devices)
+    })
+    match move thread {
+        .Ok(t) => t
+        .Err(refused) => {
+            let (_, devices) = move refused.arg
+            devices.release()
+            fail BootError.BadConfig { why: "the host refused a thread for a disk" }
+        }
+    }
+}
+
+priv fn flush_thread(s: FlushSeat, move devices: Board) needs { Host } {
+    let ready = match try s.filter.install() { .Ok(_) => host.Message { tag: READY }, .Err(e) => host.Message { tag: REFUSED, a: e.code.to_u64() } }
+    let _ = try s.line.answers.send(ready)
+    provide { vmm.Ram.Mapped(s.ram), vmm.Irq.Vm(s.vm, s.panel), vmm.Disk.Files(s.ram) } {
+        // It fails once `Flushers.dismiss` has cut the line.
+        while (try s.line.orders.receive()) is .Ok(order) {
+            if order.tag == SETTLE { let _ = try s.line.answers.send(host.Message { tag: READY }) } else { devices.flush_all(s.index) }
+        }
+    }
+    devices.release()
+}
+
+/// Flushes drive `index` until nobody waits for it.
+priv fn Board.flush_all(b: Board, index: u64) needs { vmm.Ram, vmm.Irq, vmm.Disk, host.PipeSys } {
+    loop {
+        let next = std.sync.Shared.with_mutex(b.blocks[index]) { mut p => p.model.begin_flush() }
+        let .Some(sync) = next else { return }
+        let durable = true
+        for old in sync.replaced {
+            if (try vmm.Disk.flush(old)) is .Err(_) { durable = false }
+            let _ = host.PipeSys.close(old.id.to_i32())
+        }
+        if sync.disk is .Some(disk) && (try vmm.Disk.flush(disk)) is .Err(_) { durable = false }
+        std.sync.Shared.with_mutex(b.blocks[index]) { mut p =>
+            let model = p.model.take()
+            let count: u64 = 0
+            p.device.answer(0) { mut q => try { count = model.end_flush(mut q, durable)? } }
+            p.model = move model
+            b.meters.count_disk(index, if durable { vmm.DiskTally { flushes: count } } else { vmm.DiskTally { fails: count } })
+        }
+    }
+}

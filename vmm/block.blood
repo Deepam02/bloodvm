@@ -41,6 +41,7 @@ pub struct Block {
     pub backend: Option<vmm.vhost_user.Backend> = .None
     /// The backend has the queue.
     pub handed_over: bool = false
+    pub flushes: Flushes = Flushes {}
 }
 
 /// What the monitor would have a backend offer.
@@ -63,6 +64,69 @@ pub fn Block.device(b: Block, line: u32) -> vmm.virtio.Device {
     }
 }
 
+/// The flushes a guest waits for. They take long, so another thread carries them
+/// out: it takes files from `begin_flush`, syncs them without a lock, and then
+/// calls `end_flush`, until there is nothing left to take.
+pub struct Flushes {
+    /// Not begun yet.
+    waiting: Vec<vmm.virtio.Chain> = []
+    /// Answered once the files taken last are synced.
+    running: Vec<vmm.virtio.Chain> = []
+    /// Images that were replaced while flushes were under way. That thread syncs
+    /// them with the next one, and closes them.
+    replaced: Vec<vmm.DiskId> = []
+    /// That thread was called and will look here again.
+    called: bool = false
+}
+
+/// What to sync: `disk` if there is one, and `replaced`, which to close as well.
+pub struct Sync { pub disk: Option<vmm.DiskId>, pub replaced: Vec<vmm.DiskId> }
+
+/// Whether the flushing thread must be called now. It is then as good as called.
+pub fn Block.needs_call(mut b: Block) -> bool {
+    if b.flushes.called || b.flushes.waiting.is_empty() { return false }
+    b.flushes.called = true
+    true
+}
+
+/// Takes all flushes that wait. One sync covers them, since every write answered
+/// before them has been made. `.None` ends the call.
+pub fn Block.begin_flush(mut b: Block) -> Option<Sync> {
+    b.flushes.running = std.mem.take(mut b.flushes.waiting)
+    let sync = Sync { disk: if b.flushes.running.is_empty() { .None } else { .Some(b.disk) }, replaced: std.mem.take(mut b.flushes.replaced) }
+    b.flushes.called = sync.disk is .Some(_) || !sync.replaced.is_empty()
+    if b.flushes.called { .Some(sync) } else { .None }
+}
+
+/// Answers the flushes begun last, if the driver hasn't reset the device since.
+/// Returns how many there were.
+pub fn Block.end_flush(mut b: Block, mut q: vmm.virtio.Queue, durable: bool) -> u64 needs { vmm.Ram } fails { vmm.virtio.Broken } {
+    let done = std.mem.take(mut b.flushes.running)
+    for chain in done { q.push(chain.head, answer(chain, if durable { S_OK } else { S_IOERR }, 0))? }
+    done.len()
+}
+
+/// The driver reset the device and no longer waits for anything.
+pub fn Block.reset(mut b: Block) {
+    b.flushes.waiting.clear()
+    b.flushes.running.clear()
+}
+
+/// Puts another image behind the device. Returns whether the flushing thread
+/// still needs the old one, and will close it.
+pub fn Block.replace(mut b: Block, disk: vmm.DiskId, size: u64, id: str) -> bool {
+    let needed = b.flushes.called
+    if needed { b.flushes.replaced.push(b.disk) }
+    b.disk = disk
+    b.size = size
+    b.id = id.clone()
+    needed
+}
+
+/// Takes the model from where it is, to be put back: a closure that serves the
+/// queue can't borrow it beside its device, and a copy costs time.
+pub fn Block.take(mut b: Block) -> Block { std.mem.replace(mut b, Block { disk: b.disk, size: 0, id: "" }) }
+
 pub fn Block.features(b: Block) -> u64 {
     F_SEG_MAX | (if b.read_only { F_RO } else { 0 }) | (if b.writeback { F_FLUSH } else { 0 })
 }
@@ -78,39 +142,63 @@ pub fn Block.config(b: Block) -> Vec<u8> {
 
 /// Serves queued requests until none is left or `limiter` runs dry, but only
 /// for one turn: whoever waits for the device or its thread must get one too.
-pub fn Block.serve(b: Block, mut q: vmm.virtio.Queue, mut limiter: vmm.RateLimiter) -> bool needs { vmm.Ram, vmm.Disk, vmm.Clock } fails { vmm.virtio.Broken } {
+/// Flushes are only noted, see `Flushes`.
+pub fn Block.serve(mut b: Block, mut q: vmm.virtio.Queue, mut limiter: vmm.RateLimiter) -> bool needs { vmm.Ram, vmm.Disk, vmm.Clock } fails { vmm.virtio.Broken } {
     let end = vmm.Clock.now() + TURN_NS
     for _ in 0..q.size {
         let .Some(chain) = q.pop()? else { return true }
-        let .Some(written) = b.request(chain, mut limiter) else {
-            q.undo_pop()
-            return false
+        match b.request(chain, mut limiter) {
+            .Done { written } => q.push(chain.head, written)?
+            .Throttled => {
+                q.undo_pop()
+                return false
+            }
+            .Flush => {
+                // An honest driver can't have more under way than the queue holds.
+                if b.flushes.waiting.len() + b.flushes.running.len() >= q.size.to_u64() { fail vmm.virtio.Broken.AvailIndex }
+                b.flushes.waiting.push(move chain)
+            }
         }
-        q.push(chain.head, written)?
         if vmm.Clock.now() >= end { break }
     }
     true
 }
 
-/// Runs one request and returns how many bytes it wrote to the guest, or
-/// `.None` if the rate limiter puts it off.
-priv fn Block.request(b: Block, chain: vmm.virtio.Chain, mut limiter: vmm.RateLimiter) -> Option<u32> needs { vmm.Ram, vmm.Disk, vmm.Clock } {
+/// What became of a request.
+@derive(Copy)
+priv enum Outcome {
+    /// It wrote this many bytes to the guest.
+    Done { written: u32 }
+    /// The rate limiter puts it off. Nothing was done yet.
+    Throttled
+    /// It asks for a flush, which is still to be done.
+    Flush
+}
+
+priv fn Block.request(b: Block, chain: vmm.virtio.Chain, mut limiter: vmm.RateLimiter) -> Outcome needs { vmm.Ram, vmm.Disk, vmm.Clock } {
     // The last writable byte is the status. Without one there is no way to answer.
     let room = chain.writable_len()
-    if room == 0 { return .Some(0) }
+    if room == 0 { return .Done { written: 0 } }
     let data_room = room - 1
     let status = S_OK
     let filled: u64 = 0
     try { filled = b.transfer(chain, data_room, mut limiter)? } catch {
-        Throttled {} => return .None
+        Throttled {} => return .Throttled
+        Flush {} => return .Flush
         Refused { status: s } => { status = s }
     }
-    let put = try vmm.virtio.scatter(chain.writable, data_room, [status])
-    .Some(match put {
+    .Done { written: answer(chain, status, filled) }
+}
+
+/// Writes the status of a request that filled `filled` bytes. Returns how many
+/// bytes to report.
+priv fn answer(chain: vmm.virtio.Chain, status: u8, filled: u64) -> u32 needs { vmm.Ram } {
+    let room = chain.writable_len()
+    match try vmm.virtio.scatter(chain.writable, room - 1, [status]) {
         // Reported length covers the whole buffer only if the data was filled.
-        .Ok(1) => (if filled == data_room { room } else { filled }).to_u32()
+        .Ok(1) => (if filled == room - 1 { room } else { filled }).to_u32()
         _ => 0
-    })
+    }
 }
 
 /// The request failed with virtio block `status`.
@@ -121,11 +209,15 @@ priv struct Refused { pub status: u8 }
 @derive(Copy)
 priv struct Throttled {}
 
+/// The request is a flush that takes a while.
+@derive(Copy)
+priv struct Flush {}
+
 priv fn charge(mut limiter: vmm.RateLimiter, bytes: u64) needs { vmm.Clock } fails { Throttled } {
     if !limiter.take(bytes) { fail Throttled {} }
 }
 
-priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64, mut limiter: vmm.RateLimiter) -> u64 needs { vmm.Ram, vmm.Disk, vmm.Clock } fails { Refused, Throttled } {
+priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64, mut limiter: vmm.RateLimiter) -> u64 needs { vmm.Ram, vmm.Disk, vmm.Clock } fails { Refused, Throttled, Flush } {
     try {
         let header = vmm.virtio.gather(chain.readable, HEADER_SIZE)?
         if header.len() != HEADER_SIZE { fail Refused { status: S_IOERR } }
@@ -148,7 +240,7 @@ priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64, mut li
             }
             T_FLUSH => {
                 charge(mut limiter, 0)?
-                if b.writeback { vmm.Disk.flush(b.disk)? }
+                if b.writeback { fail Flush {} }
                 0
             }
             T_GET_ID => {
@@ -169,6 +261,7 @@ priv fn Block.transfer(b: Block, chain: vmm.virtio.Chain, data_room: u64, mut li
         vmm.DiskError.Address { .. } => fail Refused { status: S_IOERR }
         Refused { status } => fail Refused { status }
         Throttled {} => fail Throttled {}
+        Flush {} => fail Flush {}
     }
 }
 

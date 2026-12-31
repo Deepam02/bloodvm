@@ -128,6 +128,13 @@ pub fn Device.report(mut d: Device, index: u64) needs { vmm.Ram, vmm.Irq } {
     }
 }
 
+/// Lets `give` push requests that were popped in an earlier `serve`, then
+/// interrupts the driver if it wants that.
+pub fn Device.answer(mut d: Device, index: u64, give: |mut Queue| -> Result<(), Broken>) needs { vmm.Ram, vmm.Irq } {
+    if !d.is_active() || index >= d.queues.len() || !d.queues[index].is_valid() { return }
+    if give(mut d.queues[index]) is .Err(_) { d.stop() } else { d.report(index) }
+}
+
 /// Buffers used since the last report.
 pub fn Device.unreported(d: Device, index: u64) -> u16 { d.queues[index].next_used.wrapping_sub(d.queues[index].signalled) }
 

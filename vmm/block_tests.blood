@@ -30,19 +30,20 @@ test "a limited disk puts a request off without touching the disk or its status"
     provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
         let d = vmm.testing.Driver { at: BASE }
         let q = d.queue()
+        let b = disk()
         let limit = limiter(4096)
         vmm.Ram.write(STATUS, [0xee])?
         offer_read(mut d, 4096)?
-        assert disk().serve(mut q, mut limit)?
+        assert b.serve(mut q, mut limit)?
         offer_read(mut d, 512)?
         vmm.Ram.write(STATUS, [0xee])?
-        assert !disk().serve(mut q, mut limit)?
+        assert !b.serve(mut q, mut limit)?
         assert Moves.count() == 1 && d.used_count()? == 1
         let status: [u8; 1] = [0]
         vmm.Ram.read(STATUS, mut status)?
         assert status[0] == 0xee
         vmm.testing.Time.advance(100_000_000)
-        assert disk().serve(mut q, mut limit)?
+        assert b.serve(mut q, mut limit)?
         assert Moves.count() == 2 && d.used_count()? == 2
     }
 }
@@ -51,13 +52,14 @@ test "a request past the end of the disk fails without using up tokens" {
     provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
         let d = vmm.testing.Driver { at: BASE }
         let q = d.queue()
+        let b = disk()
         let limit = limiter(4096)
         vmm.Ram.store32(HEAD + 8, 0xffff_ffff)?
         offer_read(mut d, 4096)?
-        assert disk().serve(mut q, mut limit)?
+        assert b.serve(mut q, mut limit)?
         vmm.Ram.store32(HEAD + 8, 0)?
         offer_read(mut d, 4096)?
-        assert disk().serve(mut q, mut limit)?
+        assert b.serve(mut q, mut limit)?
         assert Moves.count() == 1 && d.used_count()? == 2
     }
 }
@@ -79,11 +81,12 @@ test "a slow disk gives others a turn between requests" {
     provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.testing.Clock.Manual, vmm.Disk.Slow } {
         let d = vmm.testing.Driver { at: BASE }
         let q = d.queue()
+        let b = disk()
         let limit = vmm.RateLimiter.none()
         for _ in 0..2 { offer_read(mut d, 512)? }
-        assert disk().serve(mut q, mut limit)?
+        assert b.serve(mut q, mut limit)?
         assert d.used_count()? == 1
-        assert disk().serve(mut q, mut limit)?
+        assert b.serve(mut q, mut limit)?
         assert d.used_count()? == 2
     }
 }
@@ -103,5 +106,112 @@ test "a request for more data than any honest driver wants fails" {
         assert huge.serve(mut q, mut limit)?
         vmm.Ram.read(STATUS, mut status)?
         assert Moves.count() == 1 && status[0] == S_OK
+    }
+}
+
+/// Queues a flush whose status byte is number `n`.
+priv fn offer_flush(mut d: vmm.testing.Driver, n: u64) needs { vmm.Ram } fails { vmm.BadAddress } {
+    vmm.Ram.store32(HEAD + 0x40, T_FLUSH)?
+    vmm.Ram.write(STATUS + n, [0xee])?
+    d.offer([vmm.virtio.Segment { at: HEAD + 0x40, len: 16 }, vmm.virtio.Segment { at: STATUS + n, len: 1 }], 1)?
+}
+priv fn status(n: u64) -> u8 needs { vmm.Ram } fails { vmm.BadAddress } {
+    let out: [u8; 1] = [0]
+    vmm.Ram.read(STATUS + n, mut out)?
+    out[0]
+}
+
+test "flushes wait for the sync that begins after them, and others overtake them" {
+    provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
+        let d = vmm.testing.Driver { at: BASE }
+        let q = d.queue()
+        let b = Block { writeback: true, ..disk() }
+        let limit = vmm.RateLimiter.none()
+        offer_flush(mut d, 1)?
+        offer_flush(mut d, 2)?
+        assert !b.needs_call()
+        assert b.serve(mut q, mut limit)?
+        assert b.needs_call() && !b.needs_call()
+        assert Moves.count() == 0 && d.used_count()? == 0
+        assert b.begin_flush() is .Some(first) && first.disk == .Some(b.disk) && first.replaced.is_empty()
+        // One that comes now isn't covered by the sync under way.
+        offer_flush(mut d, 3)?
+        offer_read(mut d, 512)?
+        assert b.serve(mut q, mut limit)? && !b.needs_call()
+        assert Moves.count() == 1 && d.used_count()? == 1
+        assert b.end_flush(mut q, true)? == 2 && d.used_count()? == 3
+        assert status(1)? == S_OK && status(2)? == S_OK && status(3)? == 0xee
+        assert b.begin_flush() is .Some(_)
+        assert b.end_flush(mut q, false)? == 1 && d.used_count()? == 4 && status(3)? == S_IOERR
+        assert b.begin_flush() is .None
+        offer_flush(mut d, 1)?
+        assert b.serve(mut q, mut limit)? && b.needs_call()
+    }
+}
+
+test "a reset forgets flushes, and the ones after it get their own sync" {
+    provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
+        let d = vmm.testing.Driver { at: BASE }
+        let q = d.queue()
+        let b = Block { writeback: true, ..disk() }
+        let limit = vmm.RateLimiter.none()
+        offer_flush(mut d, 1)?
+        assert b.serve(mut q, mut limit)? && b.needs_call() && b.begin_flush() is .Some(_)
+        offer_flush(mut d, 2)?
+        assert b.serve(mut q, mut limit)?
+        b.reset()
+        offer_flush(mut d, 3)?
+        assert b.serve(mut q, mut limit)? && !b.needs_call()
+        assert b.end_flush(mut q, true)? == 0 && d.used_count()? == 0
+        assert status(1)? == 0xee && status(2)? == 0xee && status(3)? == 0xee
+        assert b.begin_flush() is .Some(_)
+        assert b.end_flush(mut q, true)? == 1 && status(3)? == S_OK && b.begin_flush() is .None
+    }
+}
+
+test "an image replaced during a flush is synced and closed by the flushing thread" {
+    provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
+        let d = vmm.testing.Driver { at: BASE }
+        let q = d.queue()
+        let b = Block { writeback: true, ..disk() }
+        let limit = vmm.RateLimiter.none()
+        assert !b.replace(vmm.DiskId { id: 1 }, 512, "one") && b.id == "one" && b.size == 512
+        offer_flush(mut d, 1)?
+        assert b.serve(mut q, mut limit)? && b.needs_call()
+        // The flush is for what was written to the old one.
+        assert b.replace(vmm.DiskId { id: 2 }, 512, "two")
+        assert b.begin_flush() is .Some(sync) && sync.replaced == [vmm.DiskId { id: 1 }] && sync.disk == .Some(vmm.DiskId { id: 2 })
+        assert b.replace(vmm.DiskId { id: 3 }, 512, "three")
+        assert b.end_flush(mut q, true)? == 1
+        assert b.begin_flush() is .Some(last) && last.replaced == [vmm.DiskId { id: 2 }] && last.disk is .None
+        assert b.end_flush(mut q, true)? == 0 && b.begin_flush() is .None
+        assert !b.replace(vmm.DiskId { id: 4 }, 512, "four")
+    }
+}
+
+test "a driver can't have more flushes under way than its queue holds" {
+    provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
+        let d = vmm.testing.Driver { at: BASE }
+        let q = d.queue()
+        let b = Block { writeback: true, ..disk() }
+        let limit = vmm.RateLimiter.none()
+        let broken = false
+        for n in 0..q.size.to_u64() + 1 {
+            offer_flush(mut d, 1)?
+            match try b.serve(mut q, mut limit) { .Ok(_) => { assert n < q.size.to_u64() }, .Err(_) => { broken = true } }
+        }
+        assert broken
+    }
+}
+
+test "without a write cache a flush is answered at once" {
+    provide { vmm.Ram.Memory(BASE, 0x1_0000), vmm.Disk.Counting, vmm.testing.Clock.Manual } {
+        let d = vmm.testing.Driver { at: BASE }
+        let q = d.queue()
+        let b = disk()
+        let limit = vmm.RateLimiter.none()
+        offer_flush(mut d, 1)?
+        assert b.serve(mut q, mut limit)? && !b.needs_call()
+        assert Moves.count() == 0 && d.used_count()? == 1 && status(1)? == S_OK
     }
 }
