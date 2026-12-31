@@ -19,7 +19,7 @@ pub fn Machine.describe(m: Machine, k: Kernel) -> u64 needs { vmm.Ram } fails { 
     let line = std.bytes.Bytes.new()
     line.push_str(m.command_line)
     line.push_byte(0)
-    if line.len() > COMMAND_LINE_SIZE { fail CommandLineTooLong { limit: COMMAND_LINE_SIZE } }
+    if line.len() > vmm.layout.COMMAND_LINE_SIZE { fail CommandLineTooLong { limit: vmm.layout.COMMAND_LINE_SIZE } }
     vmm.Ram.write(COMMAND_LINE, line.view_of())?
 
     let mp = mp_table(SYSTEM_START, m.cpus)

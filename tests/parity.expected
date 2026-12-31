@@ -56,3 +56,6 @@ bloodvm     Content-Type: application/json
 bloodvm     
 bloodvm     {"fault_message":"BloodVM does not support cpu_template yet."}
 firecracker HTTP/1.1 204 
+>>> PUT /actions {"action_type": "InstanceStart"}
+bloodvm     {"fault_message":"Start microvm error: the kernel command line contains a NUL"}
+firecracker {"fault_message":"Start microvm error: Could not attach device: Cmdline error"}

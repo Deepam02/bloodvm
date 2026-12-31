@@ -20,7 +20,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Network and rate limiters | verified on Linux |
 | Vsock | verified |
 | Balloon, pmem, memory hotplug | verified, with resizing, statistics and hinting through the API |
-| API, logger, metrics | verified: 17 of 312 test requests are answered differently, see `tests/parity.expected` |
+| API, logger, metrics | verified: 16 of 320 test requests are answered differently, see `tests/parity.expected` |
 | Jailer, seccomp filters | verified. A filter file is JSON from our `seccompiler`, not Firecracker's format |
 | Metadata service (MMDS) | verified on Linux: V1 and V2 answer a guest as Firecracker does. The Mac has no network to reach it by |
 | Huge pages (`2M`, `Transparent`) | verified on Linux |

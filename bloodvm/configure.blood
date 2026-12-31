@@ -114,6 +114,9 @@ priv fn Control.set_boot_source(mut c: Control, source: vmm.config.BootSource) n
     if source.initrd_path is .Some(path) && can_open(path, false) is .Err(e) {
         fail vmm.api.Refused { why: "Boot source error: The initrd file cannot be opened due to invalid path or invalid permissions. ${os_error(e)}" }
     }
+    if source.boot_args is .Some(args) && args.len() >= vmm.layout.COMMAND_LINE_SIZE {
+        fail vmm.api.Refused { why: "Boot source error: The kernel command line is invalid: Invalid cmdline capacity provided." }
+    }
     c.config.boot_source = .Some(source.clone())
 }
 

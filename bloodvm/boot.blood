@@ -49,6 +49,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     let entry: u64 = 0
     // The device tree goes here, and the initrd right below.
     let fdt_at: u64 = ram.size
+    let kernel_end: u64 = 0
     if x86 {
         x86_kernel = .Some(load_x86_kernel(kernel, all_ram)?)
     } else {
@@ -58,6 +59,7 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
         let place = vmm.image.place(header.view_of(), kernel_size, vmm.layout.DRAM_START, ram_size)?
         ram.fill(place.load, kernel.borrow().raw_fd(), kernel_size)?
         entry = place.load
+        kernel_end = place.load + place.size
         fdt_at = vmm.layout.DRAM_START + ram_size - vmm.layout.FDT_MAX_SIZE
     }
     let initrd: Option<(u64, u64)> = .None
@@ -65,8 +67,9 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
         let file = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move file)
         let size = std.sys.Fs.size(file)?
-        if size > ram.size / 2 { fail BootError.BadConfig { why: "the initrd doesn't fit in guest memory" } }
-        let at = (fdt_at - size) & ~0xffff
+        // Where an x86-64 kernel ends is checked when the tables are built.
+        let at = fdt_at.saturating_sub(size) & ~0xffff
+        if size > fdt_at || at < kernel_end { fail BootError.BadConfig { why: "the initrd doesn't fit in guest memory" } }
         ram.fill(at, file.borrow().raw_fd(), size)?
         initrd = .Some((at, size))
     }
@@ -79,6 +82,9 @@ pub fn run_vm(mut control: Control, filters: host.seccomp.Filters, nested: bool)
     defer extras.unmap()
     let ran = false
     args = vmm.x86.with_arg(args, board.attach(c, mut extras)?.trim())
+    // The guest would never see what comes after a NUL, such as its root device.
+    if args.contains("\0") { fail BootError.BadConfig { why: "the kernel command line contains a NUL" } }
+    if args.len() >= vmm.layout.COMMAND_LINE_SIZE { fail BootError.BadConfig { why: "the kernel command line is too long" } }
     // Firecracker leaves the socket of a VM that ran, too.
     defer { if !ran && c.vsock is .Some(v) { let _ = try std.sys.Fs.remove(v.uds_path) } }
 
