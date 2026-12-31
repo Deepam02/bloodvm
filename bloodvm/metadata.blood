@@ -15,7 +15,7 @@ priv fn open_mmds(o: Options) -> vmm.mmds.Mmds needs { std.sys.Random } fails { 
 /// Fills the store from the file that `--metadata` names.
 pub fn Control.load_metadata(mut c: Control, path: str) needs { ControlHost } fails { vmm.api.Refused } {
     let data = try { std.json.Value.parse(std.sys.Fs.read_text(path)?)? } catch {
-        std.sys.IoError { kind, .. } => fail vmm.api.Refused { why: "$path: ${kind.message()}" }
+        std.sys.IoError { kind, .. } => fail vmm.api.Refused { why: "Unable to open or read from the mmds content file: $path: ${kind.message()}" }
         std.Malformed { .. } | std.json.Bad { .. } => fail vmm.api.Refused { why: "MMDS error: metadata provided not valid json" }
     }
     if (try c.mmds.put(data)) is .Err(e) { fail e.refusal() }

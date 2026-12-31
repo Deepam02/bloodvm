@@ -62,6 +62,7 @@ monitor --config-file /tmp/wait.json; sleep 1; grep -a ready /tmp/out
 request PATCH /vm '{"state": "Paused"}'; request PUT /snapshot/create '{"snapshot_path": "/tmp/state", "mem_file_path": "/tmp/memory"}' || echo "not ok create"
 kill $(pidof bloodvm); wait
 restored yes '' | sed 's/^/[bloodvm restored] /'
+restored yes ', "huge_pages": "Transparent"' | sed 's/^/[bloodvm restored-transparent] /'
 restored no ', "huge_pages": "None"' | sed 's/^/[bloodvm restored-small] /'
 restored no ', "track_dirty_pages": true' | sed 's/^/[bloodvm restored-tracking] /'
 rm /tmp/state /tmp/memory
@@ -78,4 +79,4 @@ S
 tools/nested/run.sh "$work/script" 120 guest/test-initrd="$work/initrd" guest/None.json="$work/None.json" guest/Transparent.json="$work/Transparent.json" \
   guest/2M.json="$work/2M.json" > "$work/out"
 grep -aE '^\[(blood|fire|too)' "$work/out" || cat "$work/out"
-[ "$(grep -ac '^\[.*\] ok' "$work/out")" = 30 ] && ! grep -aqE '^\[(blood|fire).*(not ok|rror|anic)' "$work/out" && grep -aq 'too few.*too few free huge pages' "$work/out" && echo PASS || { echo FAIL; exit 1; }
+[ "$(grep -ac '^\[.*\] ok' "$work/out")" = 32 ] && ! grep -aqE '^\[(blood|fire).*(not ok|rror|anic)' "$work/out" && grep -aq 'too few.*too few free huge pages' "$work/out" && echo PASS || { echo FAIL; exit 1; }

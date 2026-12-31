@@ -27,7 +27,8 @@ idle=$(threads)
 put /drives/data "{\"drive_id\": \"data\", \"is_root_device\": false, \"path_on_host\": \"$work/disk.img\"}" > /dev/null
 put /entropy '{}' > /dev/null
 echo precious > "$work/precious"
-put /vsock "{\"guest_cid\": 3, \"uds_path\": \"$work/precious\"}" > /dev/null
+got=$(put /vsock "{\"guest_cid\": 3, \"uds_path\": \"$work/precious\"}")
+check taken-vsock-path-refused sh -c 'case "$1" in *"Error binding to the host-side Unix socket"*400) ;; *) false ;; esac' x "$got"
 boot_source "$kernel" 1 > /dev/null; sleep 0.3
 check taken-vsock-path-kept grep -q precious "$work/precious"
 put /vsock "{\"guest_cid\": 3, \"uds_path\": \"$work/v.sock\"}" > /dev/null; sleep 0.3

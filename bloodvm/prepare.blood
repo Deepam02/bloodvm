@@ -23,7 +23,7 @@ priv fn unprepared(why: str) -> vmm.api.Refused { vmm.api.Refused { why: "Prepar
 
 /// Begins to copy the VM's memory for client `i`. `go_on_preparing` does the rest
 /// and gives the answer.
-fn Control.prepare(mut c: Control, i: u64, p: vmm.api.PrepareSnapshot, crew: Crew) needs { ControlHost, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } fails { vmm.api.Refused } {
+fn Control.prepare(mut c: Control, i: u64, p: vmm.api.PrepareSnapshot, board: Board, crew: Crew) needs { ControlHost, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } fails { vmm.api.Refused } {
     if c.preparing is .Some(_) { fail unprepared("another snapshot is being prepared") }
     if !crew.vm.track_dirty { fail unprepared("this needs a microVM on Linux with track_dirty_pages") }
     if crew.vm.nested { fail vmm.api.not_built("snapshots of a microVM started with --nested") }
@@ -34,7 +34,7 @@ fn Control.prepare(mut c: Control, i: u64, p: vmm.api.PrepareSnapshot, crew: Cre
         .Err(e) => fail unprepared(e.why)
     }
     let preparing = Preparing { client: .Some(i), file, ahead: p.sync_snapshot_files, rounds: [], began: std.perf.now_ns() }
-    match try c.next_round(mut preparing, crew, host.Saving { changed_only: false, sync: false, empty, ahead: p.sync_snapshot_files }) {
+    match try c.next_round(mut preparing, board, crew, host.Saving { changed_only: false, sync: false, empty, ahead: p.sync_snapshot_files }) {
         .Ok(_) => { c.preparing = .Some(move preparing) }
         .Err(e) => {
             let _ = host.PipeSys.close(file)
@@ -44,11 +44,11 @@ fn Control.prepare(mut c: Control, i: u64, p: vmm.api.PrepareSnapshot, crew: Cre
 }
 
 /// Holds the guest for the moment it takes to learn what it has changed.
-priv fn Control.next_round(c: Control, mut p: Preparing, crew: Crew, how: host.Saving) needs { host.PipeSys, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } fails { vmm.api.Refused } {
+priv fn Control.next_round(c: Control, mut p: Preparing, board: Board, crew: Crew, how: host.Saving) needs { host.PipeSys, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } fails { vmm.api.Refused } {
     let start = std.perf.now_ns()
     let running = c.state == .Running
     // If the VM ended, the main loop hears of it.
-    if running && lost(try crew.pause())? is .Some(_) { fail unprepared("the microVM has ended") }
+    if running && lost(try board.quiesce(crew))? is .Some(_) { fail unprepared("the microVM has ended") }
     let copy: Option<host.Copy> = try crew.ram.copy_to(crew.vm, p.file, how)
     if running { if (try crew.resume()) is .Err(e) { fail unprepared("the hypervisor refused ${e.op} with ${e.code}") } }
     match move copy {
@@ -60,11 +60,11 @@ priv fn Control.next_round(c: Control, mut p: Preparing, crew: Crew, how: host.S
 
 /// Does one step of the copy, if there is one, and answers once it is complete.
 /// Returns whether there is more to do.
-fn Control.go_on_preparing(mut c: Control, crew: Crew) -> bool needs { ControlHost, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } {
+fn Control.go_on_preparing(mut c: Control, board: Board, crew: Crew) -> bool needs { ControlHost, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } {
     let Option.Some(p) = std.mem.replace(mut c.preparing, .None) else { return false }
     let result = try {
         if p.client is .None { fail unprepared("the client hung up") }
-        c.copy_on(mut p, crew)?
+        c.copy_on(mut p, board, crew)?
     }
     match result {
         .Ok(true) => {
@@ -87,7 +87,7 @@ fn Control.go_on_preparing(mut c: Control, crew: Crew) -> bool needs { ControlHo
     false
 }
 
-priv fn Control.copy_on(c: Control, mut p: Preparing, crew: Crew) -> bool needs { host.PipeSys, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } fails { vmm.api.Refused } {
+priv fn Control.copy_on(c: Control, mut p: Preparing, board: Board, crew: Crew) -> bool needs { host.PipeSys, host.IoSys, host.RamSys, host.Hypervisor, std.os.Libc } fails { vmm.api.Refused } {
     let n = p.rounds.len()
     match try p.rounds[n - 1].step() {
         .Ok(true) => return true
@@ -97,7 +97,7 @@ priv fn Control.copy_on(c: Control, mut p: Preparing, crew: Crew) -> bool needs 
     let size = p.rounds[n - 1].size()
     if n == ROUNDS_MAX || n > 1 && (size <= SMALL_ROUND || size > p.rounds[n - 2].size() / 2) { return false }
     let how = host.Saving { changed_only: true, sync: false, empty: false, ahead: p.ahead }
-    c.next_round(mut p, crew, how)?
+    c.next_round(mut p, board, crew, how)?
     true
 }
 

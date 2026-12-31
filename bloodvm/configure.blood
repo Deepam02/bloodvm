@@ -21,7 +21,7 @@ pub fn Control.configure(mut c: Control, a: vmm.api.Action) -> str needs { Contr
             c.console = fd
         }
         .SetNetwork { interface } => c.set_network(interface)?
-        .SetVsock { vsock } => { c.config.vsock = .Some(vsock.clone()) }
+        .SetVsock { vsock } => c.set_vsock(vsock)?
         .SetBalloon { balloon } => c.set_balloon(balloon)?
         .SetPmem { pmem } => c.set_pmem(pmem)?
         .SetMemoryHotplug { hotplug } => {
@@ -71,17 +71,45 @@ priv fn Control.set_machine(mut c: Control, new: vmm.config.Machine) fails { vmm
     c.config.machine = new
 }
 
-priv fn Control.set_network(mut c: Control, one: vmm.config.NetworkInterface) fails { vmm.api.Refused } {
+priv fn Control.set_network(mut c: Control, one: vmm.config.NetworkInterface) needs { ControlHost } fails { vmm.api.Refused } {
+    let all = c.config.network.clone()
     let why = try {
-        vmm.config.add_interface(mut c.config.network, one.clone())?
-        c.forget_service(one.iface_id)
+        vmm.config.add_interface(mut all, one.clone())?
+        // An interface that takes the place of another may use the same tap.
+        c.drop_network(one.iface_id)
+        c.opened.keep(.Net, one.iface_id, host.open_tap(one.host_dev_name)?.id.to_i32())
+        c.config.network = move all
         return
     } catch {
         vmm.config.NetworkError.BadMac { mac } => "$mac is not a MAC address"
         vmm.config.NetworkError.MacInUse { mac } => "The MAC address is already in use: $mac"
-        vmm.config.NetworkError.BadMtu { mtu } => "the MTU $mtu is not 68 to 65535"
+        vmm.config.NetworkError.BadMtu { mtu } => {
+            c.drop_network(one.iface_id)
+            "Could not create the network device: MTU $mtu is out of range [68, 65535]"
+        }
+        e => "Could not create the network device: ${tap_error(e)}"
     }
     fail vmm.api.Refused { why: "Network config error: $why" }
+}
+
+/// Like Firecracker, removes the old interface even if the new one is no good.
+priv fn Control.drop_network(mut c: Control, id: str) needs { host.PipeSys } {
+    c.config.network.retain({ n => n.iface_id != id })
+    c.opened.drop(.Net, id)
+    c.forget_service(id)
+}
+
+/// Listens where the guest's vsock connections come and go. As in Firecracker,
+/// this first removes the socket of the device it replaces.
+priv fn Control.set_vsock(mut c: Control, vsock: vmm.api.Vsock) needs { ControlHost } fails { vmm.api.Refused } {
+    let old = std.mem.replace(mut c.config.vsock, .None)
+    c.opened.drop_hub()
+    let result = try {
+        if old is .Some(v) { std.os.unlink(v.uds_path)? }
+        c.opened.open_hub(vsock.uds_path)?
+    }
+    if result is .Err(e) { fail vmm.api.Refused { why: "Vsock config error: Cannot create backend for vsock device: Error binding to the host-side Unix socket: ${os_error(e)}" } }
+    c.config.vsock = .Some(vsock.clone())
 }
 
 priv fn Control.set_balloon(mut c: Control, balloon: vmm.balloon.Config) fails { vmm.api.Refused } {
@@ -90,11 +118,13 @@ priv fn Control.set_balloon(mut c: Control, balloon: vmm.balloon.Config) fails {
 }
 
 /// Adds persistent memory, or replaces the device with the same ID.
-priv fn Control.set_pmem(mut c: Control, one: vmm.pmem.Config) needs { std.os.Libc } fails { vmm.api.Refused } {
+priv fn Control.set_pmem(mut c: Control, one: vmm.pmem.Config) needs { std.os.Libc, host.PipeSys } fails { vmm.api.Refused } {
     if one.rate_limiter is .Some(_) { fail vmm.api.not_built("pmem rate limiters") }
-    if can_open(one.path_on_host, !one.read_only) is .Err(e) {
-        fail vmm.api.Refused { why: "Pmem config error: Error accessing underlying file: ${os_error(e)}" }
+    let fd = match try open_file(one.path_on_host, !one.read_only) {
+        .Ok(it) => it
+        .Err(e) => fail vmm.api.Refused { why: "Pmem config error: Error accessing underlying file: ${os_error(e)}" }
     }
+    errdefer { let _ = host.PipeSys.close(fd) }
     let all = c.config.pmem.clone()
     let old = all.find_index { p => p.id == one.id }
     match old {
@@ -105,39 +135,41 @@ priv fn Control.set_pmem(mut c: Control, one: vmm.pmem.Config) needs { std.os.Li
         fail vmm.api.Refused { why: "Pmem config error: ${e.message()}" }
     }
     c.config.pmem = move all
+    c.opened.keep(.Pmem, one.id, fd)
 }
 
-priv fn Control.set_boot_source(mut c: Control, source: vmm.config.BootSource) needs { std.os.Libc } fails { vmm.api.Refused } {
-    if can_open(source.kernel_image_path, false) is .Err(e) {
-        fail vmm.api.Refused { why: "Boot source error: The kernel file cannot be opened: ${os_error(e)}" }
+priv fn Control.set_boot_source(mut c: Control, source: vmm.config.BootSource) needs { std.os.Libc, host.PipeSys } fails { vmm.api.Refused } {
+    let new = Opened {}
+    errdefer new.close()
+    match try open_file(source.kernel_image_path, false) {
+        .Ok(fd) => new.keep(.Kernel, "", fd)
+        .Err(e) => fail vmm.api.Refused { why: "Boot source error: The kernel file cannot be opened: ${os_error(e)}" }
     }
-    if source.initrd_path is .Some(path) && can_open(path, false) is .Err(e) {
-        fail vmm.api.Refused { why: "Boot source error: The initrd file cannot be opened due to invalid path or invalid permissions. ${os_error(e)}" }
+    if source.initrd_path is .Some(path) {
+        match try open_file(path, false) {
+            .Ok(fd) => new.keep(.Initrd, "", fd)
+            .Err(e) => fail vmm.api.Refused { why: "Boot source error: The initrd file cannot be opened due to invalid path or invalid permissions. ${os_error(e)}" }
+        }
     }
     if source.boot_args is .Some(args) && args.len() >= vmm.layout.COMMAND_LINE_SIZE {
         fail vmm.api.Refused { why: "Boot source error: The kernel command line is invalid: Invalid cmdline capacity provided." }
     }
     c.config.boot_source = .Some(source.clone())
+    c.opened.drop(.Initrd, "")
+    for f in new.files { c.opened.keep(f.role, f.id, f.fd) }
 }
 
-priv fn Control.set_drive(mut c: Control, drive: vmm.config.Drive) needs { std.os.Libc } fails { vmm.api.Refused } {
+priv fn Control.set_drive(mut c: Control, drive: vmm.config.Drive) needs { std.os.Libc, host.PipeSys } fails { vmm.api.Refused } {
     drive.check()?
     let path = drive.path_on_host ?? ""
-    if can_open(path, !(drive.is_read_only ?? false)) is .Err(e) {
-        fail vmm.api.Refused { why: "Drive config error: Unable to create the virtio block device: ${backing_error(e, path)}" }
+    let fd = match try open_file(path, !(drive.is_read_only ?? false)) {
+        .Ok(it) => it
+        .Err(e) => fail vmm.api.Refused { why: "Drive config error: Unable to create the virtio block device: ${backing_error(e, path)}" }
     }
+    errdefer { let _ = host.PipeSys.close(fd) }
     c.config.set_drive(drive.clone())?
+    c.opened.keep(.Drive, drive.drive_id, fd)
 }
 
 pub fn backing_error(e: std.os.Errno, path: str) -> str { "Virtio backend error: Error manipulating the backing file: ${os_error(e)} $path" }
 
-/// Whether the monitor may use a file. It is opened again at the start.
-priv fn can_open(path: str, writes: bool) -> Result<(), std.os.Errno> needs { std.os.Libc } {
-    match move (try std.os.open(path, if writes { std.os.O_RDWR } else { std.os.O_RDONLY }, 0)) {
-        .Ok(fd) => {
-            std.os.close_quiet(move fd)
-            .Ok(())
-        }
-        .Err(e) => .Err(e)
-    }
-}

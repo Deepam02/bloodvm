@@ -71,9 +71,10 @@ test "features that every guest sees" {
 test "Intel: topology, caches and brand" {
     let c = host_table(true)
     c.adjust(3, 4, true)?
-    // One bit of thread ID and two threads a core, then five bits and four threads.
+    assert 1u64 << MAX_CPUS_LOG2 == vmm.config.MAX_CPUS
+    // One bit of thread ID and two threads a core, then six bits and four threads.
     assert c.at(0xb, 0)? == Leaf { function: 0xb, index: 0, flags: 1, eax: 1, ebx: 2, ecx: 0x100, edx: 3 }
-    assert c.at(0xb, 1)? == Leaf { function: 0xb, index: 1, flags: 1, eax: 5, ebx: 4, ecx: 0x201, edx: 3 }
+    assert c.at(0xb, 1)? == Leaf { function: 0xb, index: 1, flags: 1, eax: 6, ebx: 4, ecx: 0x201, edx: 3 }
     assert c.at(0x1f, 1)? == Leaf { function: 0x1f, ..c.at(0xb, 1)? }
     // Two threads share the first level and four the last; two cores.
     assert c.at(4, 0)?.eax == 0x0400_4121

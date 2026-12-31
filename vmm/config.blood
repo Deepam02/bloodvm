@@ -108,12 +108,26 @@ pub struct Logger {
     pub module: Option<str> = .None
 }
 
+/// Unlike its neighbours, this ignores fields it doesn't know, as Firecracker does.
 @derive(std.Json)
-@std.Json(deny_unknown_fields)
 pub struct Metrics {
     pub metrics_path: str
     pub emit_id: bool = false
-    pub properties: Option<std.json.Value> = .None
+    pub properties: Option<std.Map<str, str>> = .None
+}
+
+/// What the user wants to see on every line, in Firecracker's order: `id`, then
+/// the properties by name.
+pub fn Metrics.labels(m: Metrics, id: str) -> str {
+    let out = if m.emit_id { ",\"id\":${std.json.encode(id)}" } else { "" }
+    if m.properties is .Some(p) {
+        let sorted = p.entries()
+        sorted.sort_by_key({ one => one.0.clone() })
+        let shown: std.Map<str, str> = std.Map.new()
+        for (name, value) in sorted { let _ = shown.put(name.clone(), value.clone()) }
+        out.push(",\"properties\":${std.json.encode(shown)}")
+    }
+    out
 }
 
 @derive(std.Json)
@@ -122,6 +136,9 @@ pub struct Serial {
     pub serial_out_path: Option<str> = .None
     pub rate_limiter: Option<TokenBucket> = .None
 }
+
+/// The most vCPUs a guest can have, as in Firecracker.
+pub const MAX_CPUS: u64 = 64
 
 /// The largest guest, in MiB. Its memory ends before the address space for
 /// hotplugged memory starts.
@@ -146,6 +163,8 @@ pub fn Machine.update(m: Machine, u: MachineUpdate) -> Machine fails { vmm.api.R
         cpus
     } else if new.mem_size_mib == 0 || new.mem_size_mib > most || new.huge_pages != .None && new.mem_size_mib % 2 != 0 {
         "The memory size (MiB) is either 0, not a multiple of the configured page size, or exceeds the architectural maximum."
+    } else if new.pcie_hotplug_ports > 31 {
+        "The number of PCIe hot-plug ports must be at most 31."
     } else if new.pcie_hotplug_ports != 0 {
         "PCIe hot-plug ports require `--enable-pci`."
     } else {

@@ -88,7 +88,9 @@ priv fn vectors(m: Memory, segments: [vmm.virtio.Segment]) -> Vec<u64> needs { R
 /// The serial number the guest sees on a disk: its device, special device and
 /// inode numbers run together, as kvmtool and Firecracker do. Empty if the host
 /// won't say.
-pub fn disk_serial(file: std.os.Fd) -> str needs { std.os.Libc } {
+pub fn disk_serial(fd: i32) -> str needs { std.os.Libc } {
+    let file = std.os.from_raw(fd)
+    defer { let _ = std.os.into_raw(move file) }
     try {
         let s = file.fstat()?
         "${std.sys.stat_dev(s)}${std.sys.stat_rdev(s)}${std.sys.stat_ino(s)}"

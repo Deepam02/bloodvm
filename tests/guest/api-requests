@@ -79,6 +79,13 @@ req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "huge_pages": "3
 req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "cpu_template": "T2"}'
 req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "cpu_template": "None"}'
 req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "pcie_hotplug_ports": 1}'
+req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "pcie_hotplug_ports": 0}'
+req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "pcie_hotplug_ports": 31}'
+req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "pcie_hotplug_ports": 32}'
+req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "pcie_hotplug_ports": 255}'
+req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "pcie_hotplug_ports": 256}'
+req PUT /machine-config '{"vcpu_count": 64, "mem_size_mib": 256}'
+req PUT /machine-config '{"vcpu_count": 65, "mem_size_mib": 256}'
 req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "vcpu_count": 3}'
 req PUT /machine-config '{"vcpu_count": 2, "mem_size_mib": 256, "track_dirty_pages": true}'
 req GET /machine-config
@@ -123,6 +130,22 @@ req PUT /network-interfaces/eth0 '{"iface_id": "eth1", "host_dev_name": "tap0"}'
 req PUT /network-interfaces/eth0 '{"iface_id": "eth0"}'
 req PUT /network-interfaces/eth0 '{"iface_id": "eth0", "host_dev_name": "tap0", "guest_mac": "zz"}'
 req PUT /vsock '{"guest_cid": 3}'
+# Taps, sockets and files are opened, and refused, by the request that names them.
+req PUT /network-interfaces/a '{"iface_id": "a", "host_dev_name": "tap0", "guest_mac": "06:00:00:00:00:01"}'
+req PUT /network-interfaces/b '{"iface_id": "b", "host_dev_name": "tap0"}'
+req PUT /network-interfaces/b '{"iface_id": "b", "host_dev_name": "tap0", "guest_mac": "06:00:00:00:00:01"}'
+req PUT /network-interfaces/a '{"iface_id": "a", "host_dev_name": "tap0"}'
+req PUT /network-interfaces/a '{"iface_id": "a", "host_dev_name": "tap0", "mtu": 5}'
+req PUT /network-interfaces/a '{"iface_id": "a", "host_dev_name": "tap0"}'
+req PUT /network-interfaces/a '{"iface_id": "a", "host_dev_name": "atapnamethatistoolong"}'
+req PUT /network-interfaces/a '{"iface_id": "a", "host_dev_name": "tap0"}'
+req PUT /vsock '{"guest_cid": 3, "uds_path": "/none/v"}'
+req PUT /vsock '{"guest_cid": 3, "uds_path": "/tmp/v1"}'
+req PUT /vsock '{"guest_cid": 4, "uds_path": "/tmp/v1"}'
+req PUT /vsock '{"guest_cid": 4, "uds_path": "/tmp/v2"}'
+ls /tmp/v1 /tmp/v2 2>&1
+req PUT /vsock '{"guest_cid": 4, "uds_path": "/guest/vm1.json"}'
+req GET /vm/config
 req PUT /balloon '{"amount_mib": 1}'
 req PUT /balloon '{"amount_mib": 100000, "deflate_on_oom": true}'
 req PATCH /balloon '{"amount_mib": 1}'
@@ -167,6 +190,8 @@ req PUT /logger '{"level": "Loud"}'
 req PUT /logger '{"level": "debug", "show_level": true, "show_log_origin": false}'
 req PUT /metrics '{}'
 req PUT /metrics '{"metrics_path": "/none/x"}'
+req PUT /metrics '{"metrics_path": "/none/x", "properties": {"b": "2", "a": 1}}'
+req PUT /metrics '{"metrics_path": "/none/x", "unknown": 1}'
 req PUT /metrics "{\"metrics_path\": \"$metrics\"}"
 req PUT /metrics "{\"metrics_path\": \"$metrics\"}"
 req GET /vm/config
@@ -178,6 +203,9 @@ req PUT /actions '{"action_type": "FlushMetrics"}'
 req GET /machine-config
 req GET /vm/config
 req PATCH /machine-config '{"mem_size_mib": 200}'
+req GET /balloon/hinting/status
+req PATCH /balloon/hinting/start
+req PATCH /balloon/hinting/stop
 req PUT /boot-source '{"kernel_image_path": "/guest/Image"}'
 req PUT /drives/late '{"drive_id": "late", "is_root_device": false, "path_on_host": "/guest/disk.img"}'
 req DELETE /drives/data

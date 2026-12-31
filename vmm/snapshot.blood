@@ -59,7 +59,6 @@ pub const KVM_ARM64: u32 = 1
 pub const HVF_ARM64: u32 = 2
 pub const KVM_X86_64: u32 = 3
 
-const MAX_CPUS: u64 = 32
 const MAX_EXTENTS: u64 = 4
 const MAX_DEVICES: u64 = 256
 /// Every host page size divides this many bytes.
@@ -121,7 +120,7 @@ priv fn read_state(mut r: std.bytes.Reader) -> Option<State> {
     let memory: Vec<Extent> = []
     for _ in 0..read_count(mut r, MAX_EXTENTS)? { memory.push(Extent { guest: r.u64_le()?, size: r.u64_le()? }) }
     let cpus: Vec<Cpu> = []
-    for _ in 0..read_count(mut r, MAX_CPUS)? {
+    for _ in 0..read_count(mut r, vmm.config.MAX_CPUS)? {
         cpus.push(Cpu { off: r.bool()?, clock: read_part(mut r)?.to_vec(), registers: read_part(mut r)?.to_vec() })
     }
     let gic = read_part(mut r)?.to_vec()

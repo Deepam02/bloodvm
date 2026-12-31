@@ -8,10 +8,10 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             let start = std.perf.now_ns()
             if c.state == .Running {
                 // If the VM ends meanwhile, the main loop hears of it.
-                let _ = lost(try crew.pause())?
+                let _ = lost(try board.quiesce(crew))?
                 c.state = .Paused
             }
-            c.report_latency("pause", start)
+            c.report_latency("pause vm", "pause_vm", start)
         }
         .Resume => {
             let start = std.perf.now_ns()
@@ -19,7 +19,7 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
                 if (try crew.resume()) is .Err(e) { fail vmm.api.Refused { why: "Internal VMM error: the hypervisor refused ${e.op} with ${e.code}" } }
                 c.state = .Running
             }
-            c.report_latency("resume", start)
+            c.report_latency("resume vm", "resume_vm", start)
         }
         .CreateSnapshot { create } => {
             let start = std.perf.now_ns()
@@ -27,10 +27,8 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             // It would take the changes that the copy still needs.
             if c.preparing is .Some(_) { fail vmm.api.Refused { why: "Create snapshot error: another snapshot is being prepared" } }
             create_snapshot(create, c.config, board, crew)?
-            let us = (std.perf.now_ns() - start) / 1000
             let kind = if create.snapshot_type == .Diff { "diff" } else { "full" }
-            for prefix in ["", "vmm_"] { c.meters.set(vmm.metrics.slot("latencies_us.$prefix${kind}_create_snapshot"), us) }
-            c.log("'create $kind snapshot' VMM action took $us us.")
+            c.report_latency("create $kind snapshot", "${kind}_create_snapshot", start)
         }
         .SaveWorkingSet { path } => {
             let loaded = c.loading
@@ -47,29 +45,31 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
             fail vmm.api.Refused { why: "Internal VMM error: The guest uses the power button's pin as an output." }
         }
         .PatchDrive { id, path, limited } => {
-            let index = c.config.drives.find_index { d => d.drive_id == id }
-            let result = try c.refresh_drive(index, path, limited, board)
-            if index is .Some(i) && result is .Err(_) { c.meters.add(vmm.metrics.drive_slot(i, vmm.metrics.BLOCK_UPDATE_FAILS), 1) }
+            let result = try c.refresh_drive(id, path, limited, board)
+            if board.find_drive(id) is .Some(i) && result is .Err(_) { c.meters.add(vmm.metrics.drive_slot(i, vmm.metrics.BLOCK_UPDATE_FAILS), 1) }
             result?
         }
         .PatchNetwork { update } => {
             let index = c.config.network.find_index { n => n.iface_id == update.iface_id }
             let .Some(i) = index else { fail vmm.api.Refused { why: "Network config error: Unable to update the net device: $ABSENT" } }
-            board.limit_net(i, update.rx_rate_limiter, update.tx_rate_limiter)
+            if board.find_net(update.iface_id) is .Some(at) { board.limit_net(at, update.rx_rate_limiter, update.tx_rate_limiter) }
             let n = c.config.network[i].clone()
             n.rx_rate_limiter = vmm.config.updated(n.rx_rate_limiter, update.rx_rate_limiter)
             n.tx_rate_limiter = vmm.config.updated(n.tx_rate_limiter, update.tx_rate_limiter)
             c.config.network[i] = move n
         }
-        .GetBalloon | .GetBalloonStatistics | .GetHinting | .StartHinting { .. } | .StopHinting => {
+        .GetBalloon | .GetBalloonStatistics => {
             match move (try balloon_call(a, board)) {
                 .Ok(json) => return json
                 .Err(e) => fail vmm.api.Refused { why: "Internal VMM error: ${balloon_error(e)}" }
             }
         }
-        .ResizeBalloon { .. } | .SetBalloonInterval { .. } => {
+        .ResizeBalloon { .. } | .SetBalloonInterval { .. } | .GetHinting | .StartHinting { .. } | .StopHinting => {
             match move (try balloon_call(a, board)) {
-                .Ok(_) => { c.config.balloon = (try board.balloon_config()).ok() }
+                .Ok(json) => {
+                    c.config.balloon = (try board.balloon_config()).ok()
+                    return json
+                }
                 .Err(e) => fail vmm.api.Refused { why: "Balloon update error: ${balloon_error(e)}" }
             }
         }
@@ -90,6 +90,13 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
     ""
 }
 
+/// Stops all work on the devices, for a pause or a snapshot. vCPUs stop between
+/// two instructions, so none is in a device. The main thread does the rest of the
+/// work, between requests, and `attend` leaves it be until the VM runs again.
+/// Returns `.Some` if the VM ended instead. Whatever else comes to serve devices
+/// must be stopped here.
+pub fn Board.quiesce(_b: Board, crew: Crew) -> Option<Stop> needs { host.PipeSys, host.Hypervisor } fails { std.os.Errno } { crew.pause()? }
+
 const ABSENT: str = "Failed perform action on device: Device not found"
 
 priv fn balloon_call(a: vmm.api.Action, board: Board) -> str needs { vmm.Ram, vmm.Irq, host.PipeSys } fails { vmm.balloon.Error } {
@@ -109,35 +116,27 @@ priv fn balloon_call(a: vmm.api.Action, board: Board) -> str needs { vmm.Ram, vm
 priv fn balloon_error(e: vmm.balloon.Error) -> str { if e is .NotFound { ABSENT } else { "Balloon: ${e.message()}" } }
 priv fn memory_error(e: vmm.hotplug.Error) -> str { if e is .NotFound { ABSENT } else { "Failed to create memory hotplug device: ${e.message()}" } }
 
-/// Both of Firecracker's threads time the action; here they are one.
-priv fn Control.report_latency(c: Control, verb: str, start: u64) needs { ControlHost } {
-    let us = (std.perf.now_ns() - start) / 1000
-    for prefix in ["", "vmm_"] { c.meters.set(vmm.metrics.slot("latencies_us.$prefix${verb}_vm"), us) }
-    c.log("'$verb vm' VMM action took $us us.")
-}
 
 /// Puts the file now at `path` behind a drive, or the same path again after
 /// its content changed.
-priv fn Control.refresh_drive(mut c: Control, index: Option<u64>, path: Option<str>, limited: bool, board: Board) needs { ControlHost, vmm.Irq } fails { vmm.api.Refused } {
-    let .Some(i) = index else { fail unpatched("Failed perform action on device: Device not found") }
+priv fn Control.refresh_drive(mut c: Control, id: str, path: Option<str>, limited: bool, board: Board) needs { ControlHost, vmm.Irq } fails { vmm.api.Refused } {
+    let index = c.config.drives.find_index { d => d.drive_id == id }
+    let .Some(i) = index else { fail unpatched(ABSENT) }
+    let .Some(at) = board.find_drive(id) else { fail unpatched(ABSENT) }
     if limited { fail vmm.api.not_built("rate_limiter") }
     let .Some(new) = path else { fail unpatched("Block: Running method expected different backend.") }
-    let how = if c.config.drives[i].is_read_only ?? false { std.os.O_RDONLY } else { std.os.O_RDWR }
-    let file = match move (try std.os.open(new, how, 0)) {
-        .Ok(fd) => fd
+    let fd = match try open_file(new, !(c.config.drives[i].is_read_only ?? false)) {
+        .Ok(it) => it
         .Err(e) => fail unpatched("Block: ${backing_error(e, new)}")
     }
-    let size = try file.lseek(0, std.os.SEEK_END)
-    let serial = host.disk_serial(file)
-    let fd = std.os.into_raw(move file)
-    let .Ok(bytes) = size else {
+    let .Ok(bytes) = try host.file_size(fd) else {
         let _ = host.PipeSys.close(fd)
         fail unpatched("Block: Virtio backend error: Getting a block's metadata fails for any reason: $new")
     }
-    let old = board.swap_disk(i, vmm.DiskId { id: fd.to_u32() }, bytes, serial)
-    let _ = host.PipeSys.close(old.id.to_i32())
+    board.swap_disk(at, vmm.DiskId { id: fd.to_u32() }, bytes, host.disk_serial(fd))
+    c.opened.keep(.Drive, id, fd)
     c.config.drives[i].path_on_host = .Some(new.clone())
-    c.meters.add(vmm.metrics.drive_slot(i, vmm.metrics.BLOCK_UPDATES), 1)
+    c.meters.add(vmm.metrics.drive_slot(at, vmm.metrics.BLOCK_UPDATES), 1)
 }
 
 priv fn unpatched(why: str) -> vmm.api.Refused {

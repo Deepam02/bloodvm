@@ -34,15 +34,10 @@ pub fn Extras.reserve(mut x: Extras, c: vmm.hotplug.Config, pages: vmm.config.Hu
     at
 }
 
-/// Opens and maps the file behind one persistent memory device.
-pub fn Extras.open(mut x: Extras, c: vmm.pmem.Config) -> vmm.pmem.Pmem needs { std.sys.Fs, host.RamSys, host.PipeSys } fails { BootError, std.os.Errno, std.sys.IoError } {
-    let file = std.sys.Fs.open(c.path_on_host, if c.read_only { .Read } else { .ReadWrite })?
-    // The file stays open as long as the process, like a disk.
-    let len = try std.sys.Fs.size(file)
-    let fd = std.os.into_raw(move file)
-    errdefer { let _ = host.PipeSys.close(fd) }
-    let bytes = len?
-    if bytes == 0 { fail BootError.BadConfig { why: "Error backing file size is 0" } }
+/// Maps the file behind one persistent memory device, open as `fd`.
+pub fn Extras.map_file(mut x: Extras, c: vmm.pmem.Config, fd: i32) -> vmm.pmem.Pmem needs { host.RamSys, host.IoSys } fails { BootError, std.os.Errno } {
+    let bytes = host.file_size(fd)?
+    if bytes == 0 { fail BootError.BadConfig { why: "Cannot create pmem device: Error backing file size is 0" } }
     let size = vmm.pmem.mapped_size(bytes)
     let at = x.take(size)?
     x.files.push(FileRegion { memory: host.Region.open_file(at, size, fd, bytes, c.read_only)?, read_only: c.read_only })

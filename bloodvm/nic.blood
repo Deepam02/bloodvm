@@ -2,6 +2,7 @@
 namespace bloodvm
 
 pub struct NetPart {
+    pub id: str
     pub device: vmm.virtio.Device
     pub model: vmm.net.Net
     /// The metadata service's end of the wire. Empty if it isn't on this interface.
@@ -9,15 +10,18 @@ pub struct NetPart {
 }
 
 /// Adds an interface. The metadata service answers there at `service`, if given.
-pub fn Board.add_net(mut b: Board, move model: vmm.net.Net, service: Option<u32>) {
+pub fn Board.add_net(mut b: Board, id: str, move model: vmm.net.Net, service: Option<u32>) {
     let device = vmm.virtio.Device.new(vmm.virtio.ID_NET, b.next_line(), model.features(), model.config(), [256, 256])
     b.slots.push(.Net { index: b.nets.len() })
     b.agenda.add_slot()
-    let part = NetPart { device, model }
+    let part = NetPart { id: id.clone(), device, model }
     if service is .Some(address) { part.service.push(vmm.mmds.Stack.new(address)) }
     b.nets.push_linear(std.sync.Shared.new_mutex(move part))
     b.doorbells.push(-1)
 }
+
+/// Which interface has the ID `id`.
+pub fn Board.find_net(b: Board, id: str) -> Option<u64> { b.nets.find_index { one => std.sync.Shared.with_mutex(one) { mut p => p.id == id } } }
 
 /// Leaves to the kernel what it can do without stopping a vCPU.
 ///
@@ -36,12 +40,12 @@ pub fn Board.connect_doorbells(mut b: Board, vm: host.Vm) needs { host.Hyperviso
     }
 }
 
-/// Builds the model of one configured interface.
-pub fn open_net(c: vmm.config.NetworkInterface) -> vmm.net.Net needs { host.TapSys } fails { host.TapOpenError, vmm.config.NetworkError } {
+/// Builds the model of one configured interface, whose tap is open as `fd`.
+pub fn net_model(c: vmm.config.NetworkInterface, fd: i32) -> vmm.net.Net fails { vmm.config.NetworkError } {
     let now = std.perf.now_ns()
     let mac: Option<[u8; 6]> = .None
     if c.guest_mac is .Some(text) { mac = .Some(vmm.config.parse_mac(text)?) }
-    let net = vmm.net.Net.new(host.open_tap(c.host_dev_name)?, mac, c.mtu.map { move m => m.to_u16() })
+    let net = vmm.net.Net.new(vmm.TapId { id: fd.to_u32() }, mac, c.mtu.map { move m => m.to_u16() })
     net.rx_limiter = vmm.RateLimiter.new(c.rx_rate_limiter, now)
     net.tx_limiter = vmm.RateLimiter.new(c.tx_rate_limiter, now)
     net

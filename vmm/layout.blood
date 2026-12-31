@@ -36,3 +36,6 @@ pub const GPIO_IRQ: u32 = 1
 pub const VMGENID_IRQ: u32 = 2
 pub const VMCLOCK_IRQ: u32 = 3
 pub const VIRTIO_IRQ: u32 = 4
+
+/// Has the kernel print on the serial port before it has a driver for it.
+pub const EARLY_CONSOLE: str = "earlycon=uart,mmio,0x40002000"

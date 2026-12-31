@@ -25,6 +25,9 @@ fn on_kick(_signal: i32) {}
 
 /// SIGUSR1 on Linux.
 const KICK_SIGNAL: i32 = 10
+/// SIGRTMIN + 1 as musl counts, which Firecracker kicks with. Tools written for
+/// it send this one from outside, and it must not end the process.
+const FIRECRACKER_KICK: i32 = 35
 
 /// Holds `v` until the caller's block ends.
 priv fn keep<T>(_v: T) {}
@@ -186,7 +189,7 @@ priv fn create_vm(config: host.VmConfig) -> host.Vm needs { KvmSys } fails { hos
         let slot = [i | log, r.guest, r.size, r.host(r.guest, r.size)?]
         let _ = on(.MapMemory, try KvmSys.ioctl_in(fd, KVM_SET_USER_MEMORY_REGION, slot))?
     }
-    let _ = KvmSys.signal(KICK_SIGNAL, KvmSys.kick_handler())
+    for number in [KICK_SIGNAL, FIRECRACKER_KICK] { let _ = KvmSys.signal(number, KvmSys.kick_handler()) }
     let page_size = on(.CreateVm, try KvmSys.ioctl(kvm, KVM_GET_VCPU_MMAP_SIZE, 0))?.to_u64()
     host.Vm { fd, kvm, nested: false, cpus: config.cpus, smt: config.smt, page_size, track_dirty: config.track_dirty }
 }

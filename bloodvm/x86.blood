@@ -38,8 +38,7 @@ priv fn load_x86_kernel(file: std.os.Fd, memory: host.Memory) -> vmm.x86.Kernel 
 /// boot vCPU is started with.
 priv fn describe_x86(m: vmm.x86.Machine, kernel: vmm.x86.Kernel) -> u64 needs { vmm.Ram } fails { BootError, vmm.BadAddress } {
     if m.initrd is .Some((at, _)) && at < kernel.end { fail BootError.BadConfig { why: "the kernel and the initrd don't fit in guest memory" } }
-    // There is no PCI bus to look for.
-    let line = vmm.x86.with_arg(m.command_line, "pci=off")
+    let line = m.command_line.clone()
     for i in 0..m.devices.virtio { line = vmm.x86.with_arg(line, vmm.x86.virtio_arg(i)) }
     try { vmm.x86.Machine { command_line: line, ..m }.describe(kernel)? } catch {
         vmm.x86.CommandLineTooLong { .. } => fail BootError.BadConfig { why: "the kernel command line is too long" }

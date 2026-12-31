@@ -28,7 +28,7 @@ cat > "$work/script" <<'S'
 expect() { name=$1; shift; if "$@"; then echo "ok $name"; else echo "not ok $name"; fi; }
 run() { rm -f /guest/v.sock; (sleep 3; echo hello; sleep 9) | timeout 12 bloodvm --no-api --config-file /guest/vm.json "$@" > /tmp/log 2>&1; echo $? > /tmp/code; }
 # KVM may add a thread of its own to the process.
-threads() { cat $(grep -l '^Name:.bloodvm' /proc/$(pidof bloodvm)/task/*/status) | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
+threads() { cat $(grep -l -E '^Name:.(bloodvm|fc_vcpu)' /proc/$(pidof bloodvm)/task/*/status) | grep "^$1:" | sort | uniq -c | tr -s ' \t' ' '; }
 
 run & sleep 2
 expect every-thread-filtered test "$(threads Seccomp)" = " 5 Seccomp: 2"

@@ -195,6 +195,17 @@ for cpus in 1 2; do
 
   # A snapshot of a clone leaves the holes in the file it runs from, even if
   # nothing is restored as huge pages. Restoring changes a few pages of devices.
+  # The file may be larger than the guest's memory, even one it then saves to.
+  if [ $cpus = 1 ]; then
+    e=larger; cp memory kept; printf more >> memory; rm -f v.sock; run $e
+    check $e-load load $e state3 false
+    check $e-create is 204 $e PUT /snapshot/create '{"snapshot_path": "state0", "mem_file_path": "memory"}'
+    resume $e
+    finish $e
+    check $e-cut test $(wc -c < memory) = $(wc -c < kept)
+    check $e-goes-on goes_on $e $c $second
+    mv kept memory
+  fi
   e=aside$cpus before=$(kib memory); rm -f v.sock; run $e
   check $e-load load $e state3 false "$([ $cpus = 2 ] || echo ', "huge_pages": "None"')"
   check $e-create is 204 $e PUT /snapshot/create '{"snapshot_path": "state0", "mem_file_path": "full"}'

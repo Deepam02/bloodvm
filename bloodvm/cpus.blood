@@ -252,9 +252,9 @@ priv fn decode_stop(m: host.Message) -> Stop {
 /// thread would use a few KiB.
 const CPU_STACK: u64 = 1 << 20
 
-/// Starts one vCPU thread.
+/// Starts one vCPU thread. Tools that pin Firecracker's vCPUs find them by name.
 priv fn spawn_cpu(seat: Seat, move siblings: Vec<host.Pipe>, move board: Board, move desk: std.sync.Shared<std.sync.Mutex<Saved>>) -> std.sys.Thread<()> needs { Host } fails { BootError } {
-    let thread = std.sys.Thread.spawn((seat, siblings, board, desk), std.sys.Thread.Options { stack_bytes: .Some(CPU_STACK) }, { move a =>
+    let thread = std.sys.Thread.spawn((seat, siblings, board, desk), std.sys.Thread.Options { name: .Some("fc_vcpu ${seat.index}"), stack_bytes: .Some(CPU_STACK) }, { move a =>
         let (s, others, devices, states) = move a
         cpu_thread(s, others, move devices, move states)
     })
@@ -345,7 +345,7 @@ const PSCI_ALREADY_ON: u64 = 0xffff_ffff_ffff_fffc
 
 /// Notes that vCPU `index` is on. Returns false if it was already.
 pub fn Board.power_on(b: Board, index: u64) -> bool {
-    let bit = 1u32 << index.to_u32()
+    let bit = 1u64 << index
     std.sync.Shared.with_mutex(b.powered) { mut on =>
         let was_off = on & bit == 0
         on |= bit
@@ -354,7 +354,7 @@ pub fn Board.power_on(b: Board, index: u64) -> bool {
 }
 
 priv fn Board.power_off(b: Board, index: u64) {
-    std.sync.Shared.with_mutex(b.powered) { mut on => on &= ~(1u32 << index.to_u32()) }
+    std.sync.Shared.with_mutex(b.powered) { mut on => on &= ~(1u64 << index) }
 }
 
 /// Follows orders until one lets the vCPU run. Returns false if it must stop.

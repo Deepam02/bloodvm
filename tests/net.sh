@@ -52,14 +52,12 @@ ticks() { awk '{ print $14 + $15 }' /proc/$vm/stat; }
 sleep 0.5; ping -c 1 -W 1 172.16.0.2 > /dev/null 2>&1
 before=$(ticks); sleep 1; used=$(($(ticks) - before))
 name=no-queue-no-work; result test $used -lt 20 | sed 's/^/[bloodvm idle] /'
-# Starts that fail because that VM has the tap leave nothing open.
+# That VM has the tap, which the request that names it says.
 bloodvm --api-sock /tmp/sock < /dev/null > /dev/null 2>&1 & other=$!
 request() { { printf 'PUT %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s' "$1" ${#2} "$2"; usleep 60000; } | timeout 5 nc local:/tmp/sock > /tmp/answer; }
 usleep 300000
-request /boot-source '{"kernel_image_path": "/guest/Image"}'
-request /network-interfaces/eth0 '{"iface_id": "eth0", "host_dev_name": "tap0"}'
-for _ in 1 2 3; do request /actions '{"action_type": "InstanceStart"}'; done
-name=busy-tap-refused; result grep -q 'HTTP/1.1 400' /tmp/answer | sed 's/^/[bloodvm busy] /'
+for _ in 1 2 3; do request /network-interfaces/eth0 '{"iface_id": "eth0", "host_dev_name": "tap0"}'; done
+name=busy-tap-refused; result grep -q 'Resource busy' /tmp/answer | sed 's/^/[bloodvm busy] /'
 name=busy-tap-closed; result test "$(ls -l /proc/$other/fd | grep -c net/tun)" = 0 | sed 's/^/[bloodvm busy] /'
 kill $vm $other
 S

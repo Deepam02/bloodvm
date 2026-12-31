@@ -1,0 +1,10 @@
+namespace vmm
+
+test "Firecracker's device limits" {
+    for (places, most) in [(Places.arm64(), 91u64), (Places.x86(), 17)] {
+        assert places.lacks(most) is .None
+        assert places.lacks(most + 1) is .Some(a) && a.contains("VMClock: Could not allocate GSI: The requested")
+        assert places.lacks(most + 2) is .Some(b) && b.contains("VMGenID: Could not allocate GSI: The requested")
+        assert places.lacks(most + 3) is .Some(c) && c.contains("Failed to allocate requested resource: The requested")
+    }
+}

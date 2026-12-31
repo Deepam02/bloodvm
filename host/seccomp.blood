@@ -63,6 +63,19 @@ pub fn Filter.install(f: Filter) needs { SeccompSys } fails { std.os.Errno } {
     }
 }
 
+const PR_SET_SPECULATION_CTRL: i32 = 53
+const PR_SPEC_STORE_BYPASS: u64 = 0
+const PR_SPEC_FORCE_DISABLE: u64 = 8
+
+/// Keeps loads of this thread, and of those it starts, from being speculated
+/// past older stores, which Spectre variant 4 reads secrets with. Linux does it
+/// by itself for x86-64 processes with a filter, but not on arm64. Returns why
+/// it couldn't.
+pub fn forbid_store_bypass() -> Option<std.os.Errno> needs { SeccompSys } {
+    if !(std.os.target() is .Linux) || std.os.host_cpu() is .X86_64 { return .None }
+    (try SeccompSys.prctl(PR_SET_SPECULATION_CTRL, PR_SPEC_STORE_BYPASS, PR_SPEC_FORCE_DISABLE, 0, 0)).err()
+}
+
 /// Says which call was forbidden and ends the process. It may only use calls
 /// every filter allows.
 @c_fn("host_on_bad_call", signal_safe: true)

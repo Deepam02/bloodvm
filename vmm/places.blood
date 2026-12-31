@@ -31,7 +31,8 @@ pub fn Places.arm64() -> Places {
         serial_irq: vmm.layout.SERIAL_IRQ
         virtio: vmm.layout.VIRTIO_START
         virtio_irq: vmm.layout.VIRTIO_IRQ
-        slots: 92
+        // One of the GIC's 96 lines stays unused: Firecracker gives it to the RTC.
+        slots: 91
     }
 }
 
@@ -46,4 +47,15 @@ pub fn Places.x86() -> Places {
         // The last two lines are for `vmm.x86.AcpiDevices.after`.
         slots: (vmm.x86.LAST_IRQ - vmm.x86.FIRST_IRQ - 1).to_u64()
     }
+}
+
+/// Why `count` virtio devices are too many, in Firecracker's words. It gives the
+/// generation ID and the clock their interrupts last, so these lose out first.
+pub fn Places.lacks(p: Places, count: u64) -> Option<str> {
+    if count <= p.slots { return .None }
+    .Some("Could not attach device: ${match count - p.slots {
+        1 => "Error while registering ACPI with KVM: VMClock: Could not allocate GSI"
+        2 => "Error while registering ACPI with KVM: VMGenID: Could not allocate GSI"
+        _ => "MMIO transport error: Failed to allocate requested resource"
+    }}: The requested resource is not available.")
 }

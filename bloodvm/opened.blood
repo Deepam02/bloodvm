@@ -1,0 +1,90 @@
+/// What the VM has open on the host: its kernel, and the files, taps and sockets
+/// behind its devices. Each is opened by the request that names it, which thus
+/// can say what is wrong, and stays open until another takes its place or the
+/// process ends. A VM built ahead of the start borrows them, so building it again
+/// opens nothing again.
+namespace bloodvm
+
+@derive(Copy, Eq, Show)
+pub enum Role { Kernel, Initrd, Drive, Net, Pmem }
+
+priv struct OpenFile { role: Role, id: str, fd: i32 }
+
+pub struct Opened {
+    files: Vec<OpenFile> = []
+    /// Where the vsock device hears of its clients.
+    hub: Option<vmm.StreamHub> = .None
+}
+
+/// Takes over `fd` for the device `id`, in place of what it had.
+pub fn Opened.keep(mut o: Opened, role: Role, id: str, fd: i32) needs { host.PipeSys } {
+    o.drop(role, id)
+    o.files.push(OpenFile { role, id: id.clone(), fd })
+}
+
+pub fn Opened.drop(mut o: Opened, role: Role, id: str) needs { host.PipeSys } {
+    let Option.Some(i) = o.files.find_index({ f => f.role == role && f.id == id }) else { return }
+    let _ = host.PipeSys.close(o.files[i].fd)
+    let _ = try o.files.remove(i)
+}
+
+/// Lends the descriptor of a configured device.
+pub fn Opened.get(o: Opened, role: Role, id: str) -> i32 fails { BootError } {
+    match o.files.find_index({ f => f.role == role && f.id == id }) {
+        .Some(i) => o.files[i].fd
+        .None => fail BootError.BadConfig { why: "nothing is open for $role $id" }
+    }
+}
+
+pub fn Opened.hub(o: Opened) -> vmm.StreamHub fails { BootError } { o.hub ?? fail BootError.BadConfig { why: "the vsock device has no socket" } }
+
+pub fn Opened.open_hub(mut o: Opened, path: str) needs { host.SocketHost } fails { std.os.Errno } {
+    o.drop_hub()
+    o.hub = .Some(host.open_hub(path)?)
+}
+
+pub fn Opened.drop_hub(mut o: Opened) needs { host.PipeSys } {
+    if o.hub is .Some(hub) { for fd in [hub.listener.id, hub.queue] { let _ = host.PipeSys.close(fd.to_i32()) } }
+    o.hub = .None
+}
+
+/// Opens everything that the VM of a snapshot needs.
+pub fn Opened.open_all(mut o: Opened, c: vmm.config.Config) needs { std.os.Libc, host.TapSys, host.SocketHost } fails { BootError } {
+    for d in c.drives {
+        let path = d.path_on_host ?? ""
+        o.keep(.Drive, d.drive_id, opened(path, try open_file(path, !(d.is_read_only ?? false)))?)
+    }
+    for p in c.pmem { o.keep(.Pmem, p.id, opened(p.path_on_host, try open_file(p.path_on_host, !p.read_only))?) }
+    for n in c.network {
+        match try host.open_tap(n.host_dev_name) {
+            .Ok(tap) => o.keep(.Net, n.iface_id, tap.id.to_i32())
+            .Err(e) => fail BootError.BadConfig { why: tap_error(e) }
+        }
+    }
+    if c.vsock is .Some(v) { opened(v.uds_path, try o.open_hub(v.uds_path))? }
+}
+
+priv fn opened<T>(path: str, move r: Result<T, std.os.Errno>) -> T fails { BootError } {
+    match move r { .Ok(it) => it, .Err(e) => fail BootError.BadConfig { why: "$path: ${os_error(e)}" } }
+}
+
+pub fn Opened.close(mut o: Opened) needs { host.PipeSys } {
+    for f in o.files { let _ = host.PipeSys.close(f.fd) }
+    o.files.clear()
+    o.drop_hub()
+}
+
+pub fn open_file(path: str, writes: bool) -> i32 needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.into_raw(std.os.open(path, if writes { std.os.O_RDWR } else { std.os.O_RDONLY }, 0)?)
+}
+
+/// Why a tap interface can't be used, in Firecracker's words.
+pub fn tap_error(e: host.TapOpenError) -> str {
+    match e {
+        .Unsupported => "network interfaces need a Linux host"
+        .NoDriver { errno } => "Open tap device failed: Couldn't open /dev/net/tun: ${os_error(std.os.Errno { code: errno })}"
+        .BadName => "Open tap device failed: Invalid interface name"
+        .Refused { name, errno } => "Open tap device failed: Error while creating ifreq structure: ${os_error(std.os.Errno { code: errno })}. Invalid TUN/TAP Backend provided by $name. Check our documentation on setting up the network devices."
+        .NoHeader { errno } => "Setting vnet header size failed: Error while setting size of the vnet header: ${os_error(std.os.Errno { code: errno })}"
+    }
+}

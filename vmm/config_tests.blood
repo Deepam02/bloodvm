@@ -59,7 +59,8 @@ test "machine limits" {
     assert refusal(MachineUpdate { mem_size_mib: .Some(18446744073709551615) }).starts_with("Machine config error: The memory size")
     // One vCPU may have SMT on x86-64: Firecracker allows it, too.
     assert refusal(MachineUpdate { smt: .Some(true) }) == (if std.os.host_cpu() is .X86_64 { "" } else { "Machine config error: Enabling simultaneous multithreading is not supported on aarch64." })
-    assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(1) }).starts_with("Machine config error: PCIe")
+    assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(31) }).starts_with("Machine config error: PCIe")
+    assert refusal(MachineUpdate { pcie_hotplug_ports: .Some(32) }) == "Machine config error: The number of PCIe hot-plug ports must be at most 31."
     for pages in [HugePages.Huge2M, .Transparent] {
         assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(255) }).contains("page size")
         assert refusal(MachineUpdate { huge_pages: .Some(pages), mem_size_mib: .Some(256) }) == ""
@@ -82,4 +83,11 @@ test "a file's machine is as strict as a request's" {
     assert s.machine is .Some(m) && m.vcpu_count == .Some(2) && m.mem_size_mib is .None
     assert (try std.json.decode<MachineSection>("{\"machine-config\": {\"cpus\": 2}}")) is .Err(_)
     assert std.json.decode<MachineSection>("{}")?.machine is .None
+}
+
+test "metrics properties are strings" {
+    let m = std.json.decode<Metrics>("{\"metrics_path\": \"/m\", \"new\": 1, \"properties\": {\"b\": \"2\", \"a\": \"1\"}}")?
+    assert m.labels("vm") == ",\"properties\":{\"a\":\"1\",\"b\":\"2\"}"
+    assert (Metrics { metrics_path: "/m", emit_id: true }).labels("vm") == ",\"id\":\"vm\""
+    assert (try std.json.decode<Metrics>("{\"metrics_path\": \"/m\", \"properties\": {\"a\": 1}}")) is .Err(_)
 }

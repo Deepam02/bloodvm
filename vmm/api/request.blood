@@ -148,7 +148,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
                 let interface = decode<vmm.config.NetworkInterface>(body)?
                 same_interface(id, interface.iface_id)?
                 if interface.guest_mac is .Some(mac) && (try vmm.config.parse_mac(mac)) is .Err(_) {
-                    fail Refused { why: "An error occurred when deserializing the json body of a request: The provided MAC address is invalid." }
+                    fail Refused { why: "${BAD_JSON}The provided MAC address is invalid." }
                 }
                 Action.SetNetwork { interface }
             }
@@ -162,7 +162,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
             "logger" => {
                 let logger = decode<vmm.config.Logger>(body)?
                 if logger.level is .Some(name) && vmm.log.Level.read(name) is .None {
-                    fail Refused { why: "An error occurred when deserializing the json body of a request: Invalid LevelFilter." }
+                    fail Refused { why: "${BAD_JSON}Invalid LevelFilter." }
                 }
                 Action.SetLogger { logger }
             }
@@ -354,7 +354,7 @@ priv fn LoadSnapshot.check_backend(l: LoadSnapshot) fails { Refused } {
         (false, false) => "missing field: either `mem_backend` or `mem_file_path` is required."
         _ => return
     }
-    fail Refused { why: "An error occurred when deserializing the json body of a request: $why" }
+    fail Refused { why: "$BAD_JSON$why" }
 }
 
 @derive(std.Json)

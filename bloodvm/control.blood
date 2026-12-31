@@ -9,6 +9,8 @@ const VERSION: str = "0.1.0"
 const CLIENTS_MAX: u64 = 10
 const READ_SIZE: u64 = 4096
 const HERE: str = "bloodvm/control.blood"
+/// Linux's number for it.
+const ENOSYS: i64 = 38
 
 @derive(Copy, Eq, Show)
 pub enum VmState { NotStarted, Running, Paused }
@@ -25,6 +27,8 @@ priv struct Client {
     pub deprecated: bool = false
     /// Nothing more will be read.
     pub done: bool = false
+    /// When the request being answered was read.
+    pub asked_ns: u64 = 0
 }
 
 pub linear struct Control {
@@ -33,6 +37,8 @@ pub linear struct Control {
     clients: Vec<Client> = []
     body_limit: u64
     pub config: vmm.config.Config
+    /// What `config` names, or the snapshot that was loaded.
+    pub opened: Opened = Opened {}
     pub mmds: vmm.mmds.Mmds
     pub state: VmState = .NotStarted
     pub journal: Journal
@@ -62,7 +68,7 @@ pub linear struct Control {
 }
 
 /// Every service the control plane needs besides the VM's.
-pub bundle ControlHost = { JournalHost, std.sys.Fs, host.ClockSys }
+pub bundle ControlHost = { JournalHost, std.sys.Fs, host.ClockSys, host.IoSys, host.TapSys, host.SocketHost }
 
 pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } fails { vmm.api.Refused } {
     // The console and the log share standard output. A reader that falls behind
@@ -82,7 +88,6 @@ pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } 
     })?
     c.log("Running BloodVM v$VERSION")
     if o.metrics_path is .Some(path) { c.journal.set_metrics(vmm.config.Metrics { metrics_path: path.clone() })? }
-    if o.metadata is .Some(path) { c.load_metadata(path)? }
     if o.start_time_us is .Some(us) {
         // The jailer reads the same clock.
         let now = std.perf.now_ns() / 1000
@@ -92,25 +97,34 @@ pub fn Control.new(o: Options) -> Control needs { ControlHost, std.sys.Random } 
         let used = host.cpu_time_ns() / 1000
         if used > us { c.meters.set(vmm.metrics.slot("api_server.process_startup_time_cpu_us"), used - us + (o.parent_cpu_time_us ?? 0)) }
     }
+    c
+}
+
+/// Opens the API socket and reads the metadata, as `o` says.
+pub fn Control.open(mut c: Control, o: Options) needs { ControlHost } fails { vmm.api.Refused } {
     if !o.no_api {
         c.listener = match try host.open_socket(o.api_sock) {
             .Ok(fd) => fd
-            .Err(_) => fail vmm.api.Refused { why: "Failed to open the API socket at: ${o.api_sock}. Check that it is not already used." }
+            .Err(_) => fail vmm.api.Refused { why: "RunWithApiError error: Failed to open the API socket at: ${o.api_sock}. Check that it is not already used." }
         }
         c.log("Listening on API socket (${std.json.encode(o.api_sock)}).")
+        c.log("API server started.")
     }
-    c
+    if o.metadata is .Some(path) { c.load_metadata(path)? }
 }
 
 pub fn Control.close(move c: Control) needs { host.PipeSys } {
     for client in c.clients { let _ = host.PipeSys.close(client.fd) }
     if c.listener >= 0 { let _ = host.PipeSys.close(c.listener) }
+    c.opened.close()
     let Control { meters, .. } = move c
     meters.release()
 }
 
 pub fn Control.log(c: Control, message: str) needs { JournalHost } { c.write(.Info, message) }
+pub fn Control.debug(c: Control, message: str) needs { JournalHost } { c.write(.Debug, message) }
 pub fn Control.warn(c: Control, message: str) needs { JournalHost } { c.write(.Warn, message) }
+pub fn Control.error(c: Control, message: str) needs { JournalHost } { c.write(.Error, message) }
 
 priv fn Control.write(c: Control, level: vmm.log.Level, message: str) needs { JournalHost } {
     if !c.journal.write(level, HERE, message) { c.meters.add(vmm.metrics.slot("logger.missed_log_count"), 1) }
@@ -234,6 +248,7 @@ priv fn Control.invite(mut c: Control, i: u64) needs { host.PipeSys } {
 }
 
 priv fn Control.understand(mut c: Control, i: u64, r: vmm.api.Request) -> Option<vmm.api.Action> needs { ControlHost } {
+    c.clients[i].asked_ns = std.perf.now_ns()
     c.log("The API server received a ${r.describe()}.")
     let counter = r.counter()
     if !counter.is_empty() { c.meters.add(vmm.metrics.slot("${counter}_count"), 1) }
@@ -268,10 +283,22 @@ pub fn Control.answer(mut c: Control, i: u64, result: Result<str, vmm.api.Refuse
     }
     match result {
         .Ok(_) => c.log("The request was executed successfully. Status code: ${if r.status == 204 { "204 No Content" } else { "200 OK" }}.")
-        .Err(e) => c.write(.Error, "Received Error. Status code: ${e.status} ${status_name(e.status)}. Message: ${e.why}")
+        .Err(e) => c.error("Received Error. Status code: ${e.status} ${status_name(e.status)}. Message: ${e.why}")
     }
     r.deprecated = c.clients[i].deprecated
     c.respond(i, r)
+    // Firecracker's test harness wants this after every request.
+    c.debug("Total previous API call duration: ${since_us(c.clients[i].asked_ns)} us.")
+}
+
+priv fn since_us(start: u64) -> u64 { (std.perf.now_ns() - start) / 1000 }
+
+/// Reports how long `action`, begun at `start`, took. Both of Firecracker's
+/// threads time it; here they are one.
+pub fn Control.report_latency(c: Control, action: str, metric: str, start: u64) needs { JournalHost } {
+    let us = since_us(start)
+    for prefix in ["", "vmm_"] { c.meters.set(vmm.metrics.slot("latencies_us.$prefix$metric"), us) }
+    for side in ["VMM action", "API request"] { c.log("'$action' $side took $us us.") }
 }
 
 priv fn status_name(status: u16) -> str {
@@ -328,10 +355,9 @@ pub fn Control.await_start(mut c: Control, staged: bool) -> Wish needs { Control
         if stale { return .Changed }
         c.sweep()
         let buildable = !staged && !c.hopeless && c.config.boot_source is .Some(_)
-        let ready = host.wait_any(c.watches(), if buildable { QUIET_MS } else { c.journal.wait_ms() })?
+        let ready = host.wait_any(c.watches(), if buildable { QUIET_MS } else { -1 })?
         if buildable && !ready.any({ one => one }) { return .Quiet }
         c.exchange(ready)
-        if c.journal.is_due() { c.flush_metrics() }
     }
 }
 
@@ -347,6 +373,7 @@ pub fn Control.begin(mut c: Control) needs { host.ClockSys } {
 /// The guest runs: tells whoever asked for it.
 pub fn Control.started(mut c: Control) needs { ControlHost } {
     c.state = .Running
+    if c.from_file { c.log("Successfully started microvm that was configured from one single json") }
     if c.starting is .Some(i) {
         c.starting = .None
         c.answer(i, .Ok(""))
@@ -357,11 +384,17 @@ pub fn Control.started(mut c: Control) needs { ControlHost } {
 /// The snapshot is loaded, and runs unless it stays paused.
 pub fn Control.loaded(mut c: Control, move config: vmm.config.Config, running: bool) needs { ControlHost } {
     c.config = config
+    c.report_latency("load snapshot", "load_snapshot", c.start_ns)
     c.started()
     if !running { c.state = .Paused }
-    let us = (std.perf.now_ns() - c.start_ns) / 1000
-    for slot in ["latencies_us.load_snapshot", "latencies_us.vmm_load_snapshot"] { c.meters.set(vmm.metrics.slot(slot), us) }
-    c.log("'load snapshot' VMM action took $us us.")
+}
+
+/// Logs why the VM ended.
+pub fn Control.tell_stop(c: Control, stop: Stop) needs { JournalHost } {
+    if stop is .Failed { error } {
+        c.error(if error.op == .Run && error.code == ENOSYS { "Received ENOSYS error because KVM failed to emulate an instruction." } else { "Failure during vcpu run: error ${error.code}" })
+    }
+    c.log("Vmm is stopping.")
 }
 
 /// The start failed: tells whoever asked for it.

@@ -193,3 +193,15 @@ test "the console keeps what was typed" {
     assert (try vmm.serial.Uart.restore([1, 2])) is .Err(_)
     assert (try vmm.serial.Uart.restore(std.bytes.Bytes.zeroed(8000).view_of())) is .Err(_)
 }
+
+test "every vCPU a guest may have survives the round trip" {
+    let most = vmm.config.MAX_CPUS
+    let state = sample()
+    state.config = config(most.to_u16())
+    state.cpus = [Cpu { registers: [i.to_u8()], off: i == most - 1 } for i in 0..most]
+    let back = decode(state.encode(KVM), KVM)?
+    assert back.cpus.len() == most && back.cpus[most - 1].off
+    assert back.cpus[most - 1].registers == [(most - 1).to_u8()]
+    state.cpus.push(Cpu {})
+    assert (try decode(state.encode(KVM), KVM)) is .Err(_)
+}

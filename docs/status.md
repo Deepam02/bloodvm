@@ -20,13 +20,16 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Network and rate limiters | verified on Linux |
 | Vsock | verified |
 | Balloon, pmem, memory hotplug | verified, with resizing, statistics and hinting through the API |
-| API, logger, metrics | verified: 16 of 320 test requests are answered differently, see `tests/parity.expected` |
+| API, logger, metrics | verified: 16 of 346 test requests are answered differently, see `tests/parity.expected` |
+| Up to 64 vCPUs; device order, kernel command line, limits, vCPU thread names, reasons for failures in the log | verified on arm64 and x86-64: as in Firecracker, see `tests/process.sh` |
+| Files, taps and the vsock socket are opened by the request that names them | verified: refusals read as in Firecracker, see `tests/parity.sh` |
+| A paused VM does no device work | verified: its memory doesn't change while frames arrive |
 | Jailer, seccomp filters | verified. A filter file is JSON from our `seccompiler`, not Firecracker's format |
 | Metadata service (MMDS) | verified on Linux: V1 and V2 answer a guest as Firecracker does. The Mac has no network to reach it by |
 | Huge pages (`2M`, `Transparent`) | verified on Linux |
 | Snapshots: `Full` and `Diff`, all devices, overrides, memory from a file | verified on arm64, on both hypervisors, and on x86-64 |
 | Snapshots: `Full` ones leave out empty memory, and leave a clone's own memory file sparse | verified on arm64, on both hypervisors |
-| Snapshots: empty memory is restored as huge pages | verified on KVM, arm64 and x86-64 |
+| Snapshots: empty memory is restored as huge pages, also with `"huge_pages": "Transparent"` in the load | verified on KVM, arm64 and x86-64 |
 | Snapshots: copying memory while the VM runs (`PUT /snapshot/prepare`), which Firecracker doesn't have | verified on KVM, arm64 and x86-64; refused on macOS and without `track_dirty_pages` |
 | Snapshots: working sets, which Firecracker doesn't have | verified on KVM, arm64 and x86-64, also a list used in a jail, where recording one is refused |
 | Snapshots: memory from a page fault handler (`Uffd`) | verified on x86-64; built on arm64, where the test host's kernel has no userfaultfd |
@@ -47,7 +50,7 @@ Status words: **verified** (a test ran and passed), **built** (compiles, not exe
 | Snapshots of a busy guest, on KVM next to Firecracker | `tests/live.sh` |
 | Python and Node.js on Ubuntu, on Linux next to Firecracker | `tests/workload/image.sh`, `tests/workload/run.py` |
 | The README's quickstart, and the terminal, on Linux | `tests/quickstart.sh`, `tests/terminal.sh` |
-| On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
+| On nested KVM next to Firecracker | `tests/kvm.sh`, `tests/process.sh`, `tests/net.sh`, `tests/parity.sh`, `tests/mmds.sh`, `tests/hugepages.sh`, `tests/jailer.sh`, `tests/seccomp.sh` |
 
 The nested suites and benchmarks also run on any Linux machine with KVM that you reach by SSH. There they need root or `sudo`, `tar` and `unshare`:
 
@@ -65,6 +68,8 @@ On that machine itself, `tests/ci.sh kvm net` runs them. GitHub Actions does so 
 
 - The missing rows above.
 - Metrics count frames and bytes per interface, but not queue events, missing buffers or the latency of tap writes.
-- A configuration file is refused in the words of a bad request, not in Firecracker's.
+- A configuration file with a bad value is refused in the words of a bad request, not always in Firecracker's.
+- The log doesn't have Firecracker's `Received KVM_SYSTEM_EVENT` line when an arm64 guest resets.
+- arm64 guests see virtio interrupts four lines higher than under Firecracker.
 - Serial output has no rate limit. What a stalled reader leaves no room for is lost, as in Firecracker.
 - Runs on bare-metal Linux and on Intel processors.

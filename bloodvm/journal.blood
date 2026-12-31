@@ -49,8 +49,7 @@ pub fn Journal.set_metrics(mut j: Journal, to: vmm.config.Metrics) needs { Journ
     }
     j.metrics = fd
     j.due = std.perf.now_ns() + METRICS_PERIOD_NS
-    if to.emit_id { j.head.push(",\"id\":${std.json.encode(j.format.id)}") }
-    if to.properties is .Some(p) { j.head.push(",\"properties\":${std.json.encode(p)}") }
+    j.head = to.labels(j.format.id)
 }
 
 /// Logs `message` if its level is wanted. Returns false if the line was lost.
@@ -92,5 +91,9 @@ priv fn open_for(path: str, prefix: str) -> i32 needs { std.os.Libc } fails { vm
     }
 }
 
-/// An operating system error the way Rust prints it.
-pub fn os_error(e: std.os.Errno) -> str { "${e.message()} (os error ${e.code})" }
+/// An operating system error the way Rust prints it, with musl's words where
+/// Blood has others.
+pub fn os_error(e: std.os.Errno) -> str {
+    let words = if e.code == std.os.EBUSY { "Resource busy" } else if e.code == std.os.EADDRINUSE { "Address in use" } else { e.message() }
+    "$words (os error ${e.code})"
+}

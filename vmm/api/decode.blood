@@ -2,6 +2,9 @@
 /// Firecracker's users know.
 namespace vmm.api
 
+/// What every complaint about a body's JSON starts with.
+pub const BAD_JSON: str = "An error occurred when deserializing the json body of a request: "
+
 /// A request that can't be carried out, and why.
 @derive(Eq, Show)
 pub struct Refused { pub why: str, pub status: u16 = 400 }
@@ -9,14 +12,14 @@ pub struct Refused { pub why: str, pub status: u16 = 400 }
 pub fn decode<T: std.Json>(body: [u8]) -> T fails { Refused } {
     try { std.json.decode_bytes<T>(body)? } catch {
         std.json.Bad { at, field, expected, found } => fail Refused {
-            why: "An error occurred when deserializing the json body of a request: ${explain(std.json.Bad { at, field, expected, found }, body)}."
+            why: "$BAD_JSON${explain(std.json.Bad { at, field, expected, found }, body)}."
         }
     }
 }
 
 /// What a missing field sounds like where decoding can't tell by itself.
 pub fn missing(field: str, body: [u8]) -> Refused {
-    Refused { why: "An error occurred when deserializing the json body of a request: missing field `$field` at ${place(body, body.len())}." }
+    Refused { why: "${BAD_JSON}missing field `$field` at ${place(body, body.len())}." }
 }
 
 /// `bad` as serde would put it.
