@@ -259,6 +259,14 @@ req PATCH /drives/data '{"drive_id": "data", "path_on_host": "/none"}'
 req PATCH /drives/none '{"drive_id": "none", "path_on_host": "/guest/disk.img"}'
 req PATCH /drives/data '{"drive_id": "data"}'
 req PATCH /drives/data '{"drive_id": "data", "path_on_host": "/guest/small.img"}'
+req PATCH /drives/none '{"drive_id": "none", "rate_limiter": {"ops": {"size": 1000, "refill_time": 100}}}'
+req PATCH /drives/data '{"drive_id": "data", "rate_limiter": {"bandwidth": {"size": 1000000, "one_time_burst": 5, "refill_time": 100}, "ops": {"size": 1000, "refill_time": 100}}}'
+req GET /vm/config
+req PATCH /drives/data '{"drive_id": "data", "path_on_host": "/none", "rate_limiter": {"bandwidth": {"size": 0, "refill_time": 0}}}'
+req PATCH /drives/data '{"drive_id": "data", "path_on_host": "/guest/small.img", "rate_limiter": {"bandwidth": {"size": 0, "refill_time": 0}}}'
+req GET /vm/config
+req PATCH /drives/data '{"drive_id": "data", "rate_limiter": {"ops": {"size": 0, "refill_time": 0}}}'
+req GET /vm/config
 req PATCH /network-interfaces/eth0 '{"iface_id": "eth0"}'
 req PATCH /vm '{"state": "Paused"}'
 req GET /

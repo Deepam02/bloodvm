@@ -343,6 +343,11 @@ priv fn limiter_errand<M>(p: Part<M>) -> Errand {
     if p.device.is_active() && !p.device.is_unfinished() { Errand { at: due(p.limiter) } } else { turn_errand(p.device) }
 }
 
+/// Changes the rate limits of drive number `index`. What `change` leaves out stays as it is.
+pub fn Board.limit_block(b: Board, index: u64, change: vmm.config.RateLimiter) {
+    std.sync.Shared.with_mutex(b.blocks[index]) { mut p => p.limiter.update(change, std.perf.now_ns()) }
+}
+
 /// Puts another image behind drive number `index` and tells the guest its new
 /// size. Returns whether the old image is still being flushed, and closed after
 /// that; otherwise nothing uses it any more.

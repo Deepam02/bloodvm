@@ -10,7 +10,7 @@ pub enum Action {
     PatchMachine { update: vmm.config.MachineUpdate }
     SetBootSource { source: vmm.config.BootSource }
     SetDrive { drive: vmm.config.Drive }
-    PatchDrive { id: str, path: Option<str>, limited: bool }
+    PatchDrive { id: str, path: Option<str>, limits: Option<vmm.config.RateLimiter> }
     SetNetwork { interface: vmm.config.NetworkInterface }
     PatchNetwork { update: NetworkUpdate }
     SetEntropy { entropy: vmm.config.Entropy }
@@ -221,7 +221,7 @@ pub fn route(r: Request) -> Call fails { Refused } {
                 check_id(id)?
                 let update = decode<DriveUpdate>(body)?
                 same_id(id, update.drive_id)?
-                Action.PatchDrive { id, path: update.path_on_host, limited: update.rate_limiter is .Some(_) }
+                Action.PatchDrive { id, path: update.path_on_host, limits: update.rate_limiter }
             }
             "network-interfaces" => {
                 check_id(id)?
