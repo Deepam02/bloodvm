@@ -15,6 +15,20 @@ serial=$(stat -c '%d0%i' /guest/disk.img | cut -c1-20)
 vsock serve /guest/v.sock_52 &
 # The host's side of the checks: calls into the guest while it runs.
 call() { rm -f /guest/v.sock; { vsock call /guest/v.sock 1000000 8 70 && echo "[$1] ok vsock-host-side" || echo "[$1] not ok vsock-host-side"; } & }
+# An initrd may take more than half of the guest's memory, but must leave room for the kernel.
+cat > /guest/large.json <<'J'
+{"boot-source": {"kernel_image_path": "/guest/Image", "initrd_path": "/guest/large-initrd", "boot_args": "console=ttyS0 reboot=k panic=1 quiet rdinit=/bin/busybox -- echo initrd-ran"},
+ "drives": [], "machine-config": {"vcpu_count": 1, "mem_size_mib": 128}}
+J
+cp /guest/test-initrd /guest/large-initrd
+# large MIB WANT: pads the initrd to MIB and checks that BloodVM prints WANT.
+large() {
+  truncate -s "$1M" /guest/large-initrd
+  timeout 5 bloodvm --no-api --config-file /guest/large.json < /dev/null > /guest/large.out 2>&1
+  if grep -aq "$2" /guest/large.out; then echo "[bloodvm] ok initrd-$1-of-128"; else echo "[bloodvm] not ok initrd-$1-of-128"; tail -n 5 /guest/large.out; fi
+}
+large 65 '^initrd-ran'
+large 125 'fit in guest memory'
 for n in 1 2; do
   sed -i "s/SERIAL/$serial/" /guest/vm$n.json
   call "bloodvm $n"
