@@ -50,8 +50,8 @@ pub fn Control.operate(mut c: Control, a: vmm.api.Action, board: Board, crew: Cr
         } else if (try board.press_power()) is .Err(_) {
             fail vmm.api.Refused { why: "Internal VMM error: The guest uses the power button's pin as an output." }
         }
-        .PatchDrive { id, path, limited } => {
-            let result = try c.refresh_drive(id, path, limited, board)
+        .PatchDrive { id, path, limits } => {
+            let result = try c.refresh_drive(id, path, limits, board)
             if board.find_drive(id) is .Some(i) && result is .Err(_) { c.meters.add(vmm.metrics.drive_slot(i, vmm.metrics.BLOCK_UPDATE_FAILS), 1) }
             result?
         }
@@ -131,18 +131,27 @@ priv fn memory_error(e: vmm.hotplug.Error) -> str { if e is .NotFound { ABSENT }
 
 
 /// Puts the file now at `path` behind a drive, or the same path again after
-/// its content changed.
-priv fn Control.refresh_drive(mut c: Control, id: str, path: Option<str>, limited: bool, board: Board) needs { ControlHost, vmm.Irq, vmm.Vhost } fails { vmm.api.Refused } {
+/// its content changed, and changes its rate limits.
+priv fn Control.refresh_drive(mut c: Control, id: str, path: Option<str>, limits: Option<vmm.config.RateLimiter>, board: Board) needs { ControlHost, vmm.Irq, vmm.Vhost } fails { vmm.api.Refused } {
     let index = c.config.drives.find_index { d => d.drive_id == id }
     let .Some(i) = index else { fail unpatched(ABSENT) }
     let .Some(at) = board.find_drive(id) else { fail unpatched(ABSENT) }
     if c.config.drives[i].socket is .Some(_) {
-        if path is .Some(_) || limited { fail unpatched("Block: Running method expected different backend.") }
+        if path is .Some(_) || limits is .Some(_) { fail unpatched("Block: Running method expected different backend.") }
         board.refresh_served(at)?
         return
     }
-    if limited { fail vmm.api.not_built("rate_limiter") }
-    let .Some(new) = path else { fail unpatched("Block: Running method expected different backend.") }
+    if path is .None && limits is .None { fail unpatched("Block: Running method expected different backend.") }
+    if path is .Some(new) { c.replace_image(i, at, new, board)? }
+    if limits is .Some(change) {
+        board.limit_block(at, change)
+        c.config.drives[i].rate_limiter = vmm.config.updated(c.config.drives[i].rate_limiter, limits)
+    }
+}
+
+/// Opens `new` and puts it behind drive `i`, which the board has at `at`.
+priv fn Control.replace_image(mut c: Control, i: u64, at: u64, new: str, board: Board) needs { ControlHost, vmm.Irq } fails { vmm.api.Refused } {
+    let id = c.config.drives[i].drive_id.clone()
     let fd = match try open_file(new, !(c.config.drives[i].is_read_only ?? false)) {
         .Ok(it) => it
         .Err(e) => fail unpatched("Block: ${backing_error(e, new)}")
